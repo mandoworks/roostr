@@ -1,0 +1,502 @@
+'use strict';
+// src/board/model.js
+// Part of the modular board (zero external dependencies). See src/board.js for
+// the backward-compatible barrel that re-exports every symbol.
+
+
+const fs = require('fs');
+const { parseScreen, hasAdapter } = require('../adapters');
+const checks = require('../checks');
+const ram = require('../ram');
+const advisor = require('../advisor');
+const orchestrator = require('../orchestrator');
+const { VERSION, COMMIT, label: buildLabel } = require('../version');
+const pricing = require('../pricing');
+const state = require('../state');
+const sessions = require('../sessions');
+const ui = require('../ui');
+const surge = require('../surge');
+const summary = require('../summary');
+const { C, bold } = ui;
+
+const _state = require('./state');
+
+// Heaviest RAM first; a row with no reading sinks below every row that has one.
+function sortRowsByRam(rows) {
+  return rows.sort((a, b) => {
+    const av = a && a.ram && Number.isFinite(a.ram.v) ? a.ram.v : null;
+    const bv = b && b.ram && Number.isFinite(b.ram.v) ? b.ram.v : null;
+    if (av === null && bv === null) return 0;
+    if (av === null) return 1;
+    if (bv === null) return -1;
+    return bv - av;
+  });
+}
+
+
+// A worker with no Herdr pane: a headless run from the standalone registry.
+// Everything a normal row carries is filled in, so the shared renderer treats
+// it like any other pane.
+function headlessRow(entry, rss, now) {
+  const status = entry.state === 'waiting-approval' ? 'blocked' : (entry.state || 'working');
+  const heartbeatAt = entry.lastHeartbeat || entry.updatedAt || null;
+  const hb = typeof heartbeatAt === 'number' ? heartbeatAt : (heartbeatAt ? Date.parse(heartbeatAt) : NaN);
+  const statusFor = Number.isFinite(hb) ? Math.max(0, now - hb) : 0;
+  return {
+    paneId: entry.id,
+    workspaceId: null,
+    workspace: entry.owner || entry.host || 'headless',
+    tabId: null,
+    tabNumber: 1,
+    tab: null,
+    tag: null,
+    displayAgent: null,
+    label: null,
+    name: entry.id,
+    agentName: null,
+    displayName: entry.id,
+    isNamed: true,
+    labelName: null,
+    role: null,
+    about: null,
+    task: entry.task || null,
+    taskSrc: entry.task ? 'exact' : 'unknown',
+    kind: entry.kind || 'headless',
+    model: { v: entry.model || null, src: entry.model ? 'exact' : 'unknown' },
+    effort: entry.effort || null,
+    advisory: null,
+    advisoryKind: null,
+    modelStats: null,
+    status,
+    statusFor,
+    statusExact: false,
+    ctx: { v: null, src: 'unknown' },
+    tokens: { v: null, src: 'unknown' },
+    cost: { v: null, src: 'unknown' },
+    price: null,
+    ram: { v: Number.isFinite(rss) ? rss : null, src: 'reported' },
+    budget: null,
+    session: entry.session || null,
+    cwd: entry.cwd || null,
+    crewTags: null,
+    badges: [],
+    crew: null,
+    surge: false,
+    surgeMarker: null,
+    owner: entry.owner || null,
+    orchestrator: entry.orchestrator || null,
+    host: entry.host || 'ovh',
+    mode: 'headless',
+    source: 'reported',
+    pid: entry.pid || null,
+    command: entry.command || null,
+    heartbeatAt,
+    workspaceTabCount: 1,
+  };
+}
+
+
+function isBoardAgent(a, myPaneId) {
+  if (myPaneId && a.pane_id === myPaneId) return true;
+  const title = (a.terminal_title_stripped || '').trim();
+  if (title === 'crew-board' || title === '🐓ROOSTR🐓') return true;
+  const stripped = (a.label || '').replace(/^[^\s\w]+/, '').trim();
+  if (stripped === '🐓ROOSTR🐓' || stripped === 'crew-board') return true;
+  return false;
+}
+
+
+function selectAgents(snap, workspace, opts = {}) {
+  const workspaces = Array.isArray(snap && snap.workspaces) ? snap.workspaces : [];
+  const rawAgents = Array.isArray(snap && snap.agents) ? snap.agents : [];
+  const panes = Array.isArray(snap && snap.panes) ? snap.panes : [];
+  const tabs = Array.isArray(snap && snap.tabs) ? snap.tabs : [];
+
+  const wsLabel = new Map(workspaces.map((w) => [w.workspace_id, w.label]));
+  const paneById = new Map(panes.filter((p) => p && p.pane_id).map((p) => [p.pane_id, p]));
+  const myPaneId = (opts && opts.myPaneId) || null;
+  const reports = (opts && opts.reports) || null;
+  const savedByPane = (opts && opts.savedByPane) || null;
+  const detectedByPane = (opts && opts.detectedByPane) || null;
+
+  const agentByPane = new Map();
+  for (const a of rawAgents) if (a && a.pane_id) agentByPane.set(a.pane_id, a);
+
+  let agents = rawAgents.filter((a) => a && a.pane_id && !isBoardAgent(a, myPaneId));
+
+  for (const p of panes) {
+    if (!p || !p.pane_id || agentByPane.has(p.pane_id) || isBoardAgent(p, myPaneId)) continue;
+    const hasAgentField = (typeof p.agent === 'string' && p.agent.trim() !== '') || Boolean(p.agent_session && p.agent_session.agent);
+    const hasRestoreError = Boolean(p.restore_error);
+    const hasSavedOrReport = Boolean((reports && reports[p.pane_id]) || (savedByPane && savedByPane.has(p.pane_id)));
+    const hasCrewTag = typeof p.label === 'string' && _state.TAG_RE.test(p.label);
+    const hasDetected = Boolean(detectedByPane && detectedByPane.has(p.pane_id));
+    if (!hasAgentField && !hasRestoreError && !hasSavedOrReport && !hasCrewTag && !hasDetected) continue;
+
+    const rep = reports && reports[p.pane_id];
+    const saved = savedByPane && typeof savedByPane.get === 'function' ? savedByPane.get(p.pane_id) : null;
+    const detected = detectedByPane && typeof detectedByPane.get === 'function' ? detectedByPane.get(p.pane_id) : null;
+    const inferredKind = (typeof p.agent === 'string' && p.agent.trim())
+      || (p.agent_session && typeof p.agent_session.agent === 'string' && p.agent_session.agent.trim())
+      || (typeof detected === 'string' && detected.trim())
+      || (saved && typeof saved.agent === 'string' && saved.agent.trim())
+      || (rep && typeof rep.agent === 'string' && rep.agent.trim())
+      || null;
+
+    agents.push({
+      ...p,
+      pane_id: p.pane_id,
+      workspace_id: p.workspace_id,
+      tab_id: p.tab_id,
+      agent: inferredKind,
+      name: p.name || null,
+      agent_status: p.restore_error ? 'blocked' : (p.agent_status || 'unknown'),
+    });
+  }
+
+  if (workspace) agents = agents.filter((a) => a.workspace_id === workspace || wsLabel.get(a.workspace_id) === workspace);
+
+  const wsOrder = new Map(workspaces.map((w, i) => [w.workspace_id, i]));
+  const tabOrder = new Map();
+  tabs.forEach((t, i) => {
+    if (t && t.tab_id) tabOrder.set(t.tab_id, typeof t.number === 'number' ? t.number : i);
+  });
+  const paneOrder = new Map(panes.map((p, i) => [p.pane_id, i]));
+
+  return agents
+    .map((a, i) => {
+      const pane = paneById.get(a.pane_id);
+      const tabId = a.tab_id || (pane && pane.tab_id) || null;
+      const tOrd = tabId != null && tabOrder.has(tabId) ? tabOrder.get(tabId) : 1e9;
+      const pOrd = paneOrder.has(a.pane_id) ? paneOrder.get(a.pane_id) : 1e9;
+      return { a, i, tOrd, pOrd };
+    })
+    .sort((x, y) => (wsOrder.get(x.a.workspace_id) ?? 1e9) - (wsOrder.get(y.a.workspace_id) ?? 1e9)
+      || x.tOrd - y.tOrd
+      || x.pOrd - y.pOrd
+      || x.i - y.i)
+    .map((x) => x.a);
+}
+
+
+// Fields a report did not cover, so the screen is worth reading.
+function needsScreen(agent, report) {
+  if (!hasAdapter(agent.agent)) return false;
+  return !report || report.ctx == null || report.tokens == null || report.cost == null || report.model == null;
+}
+
+
+// The terminal title as a task line. Claude Code and opencode keep it set to a
+// short summary of the session; their default titles say nothing.
+const DEFAULT_TITLES = /^(claude code|claude|opencode|oc|kilo|kilo code|agy|antigravity|gemini|codex|zsh|bash|fish|sh)$/i;
+
+function titleTask(a) {
+  const t = ui.clean(a.terminal_title_stripped).replace(/^[A-Za-z]{2,12} \| /, '').trim();
+  return t && !DEFAULT_TITLES.test(t) ? t : null;
+}
+
+
+// Pure: Herdr snapshot + screens + reports + crew files -> board model.
+// `budget` is the --budget default; `trust` maps crew files to the content
+// hash you allowed (a crew file runs commands, so a new or changed one runs
+// none until you allow it).
+function buildModel({
+  snap, agents, screens = {}, reports = {}, events = {}, rss = {}, crewFor = () => null, mem, now, budget = null, trust = {}, tagScope = null,
+  registry = [], hostMem = null, herdrOnline = true, sort = null,
+}) {
+  const paneById = new Map(snap.panes.map((p) => [p.pane_id, p]));
+  const tabById = new Map((snap.tabs || []).map((t) => [t.tab_id, t]));
+  const wsTabIds = new Map();
+  for (const t of snap.tabs || []) {
+    if (!t || !t.workspace_id || !t.tab_id) continue;
+    if (!wsTabIds.has(t.workspace_id)) wsTabIds.set(t.workspace_id, new Set());
+    wsTabIds.get(t.workspace_id).add(t.tab_id);
+  }
+  const wsLabel = new Map(snap.workspaces.map((w) => [w.workspace_id, ui.clean(w.label) || w.workspace_id]));
+  const live = new Set([...snap.panes.map((p) => p.pane_id), ...snap.agents.map((a) => a.pane_id)]);
+  _state.assignTags(mem, agents.map((a) => a.pane_id), live);
+  for (const id of Object.keys(mem.status)) if (!live.has(id)) delete mem.status[id];
+
+  const crews = new Map();
+  const checkList = [];
+  const trusted = (crew) => Boolean(crew.hash) && trust[crew.file] === crew.hash;
+  const advice = new Map();
+  const inSurge = surge.isSurgeWindow(now);
+  const recommend = (task, effort, model, crew = null) => {
+    const key = JSON.stringify([task, effort, model, crew && crew.hash]);
+    if (!advice.has(key)) advice.set(key, advisor.recommend(task, effort, model, { crew }));
+    return advice.get(key);
+  };
+  const rows = agents.map((a) => {
+    const pane = paneById.get(a.pane_id) || {};
+    const label = typeof pane.label === 'string' ? pane.label : null;
+    const parsed = _state.parseLabel(label);
+    const agentKind = (a.agent || '').toLowerCase();
+    const cleanLabelName = parsed.name ? parsed.name.toLowerCase() : null;
+    const isDefaultAgentLabel = cleanLabelName && (cleanLabelName === agentKind || ['claude', 'opencode', 'agy', 'kilo', 'gemini'].includes(cleanLabelName)) && !parsed.task;
+    // The Herdr agent name is the lowercase machine name. The panel label is
+    // the human name and wins when it is not just the agent kind.
+    const agentName = ui.clean(a.name) || null;
+    const humanName = !isDefaultAgentLabel && parsed.name ? parsed.name : null;
+    const displayName = humanName || agentName || parsed.name || a.pane_id;
+    const isNamed = Boolean(humanName || agentName);
+    const name = displayName;
+    const crew = crewFor(a.cwd || pane.cwd) || null;
+    if (crew && !crews.has(crew.file)) {
+      crews.set(crew.file, crew);
+      if (trusted(crew)) for (const c of crew.checks) checkList.push({ run: c.run, cwd: crew.dir });
+    }
+    // An unallowed crew file runs nothing and supplies nothing but its name.
+    const ok = crew ? trusted(crew) : false;
+    const extra = ok ? crew.panes[parsed.name] || crew.panes[name] || null : null;
+    const rep = reports[a.pane_id] || {};
+    const scr = screens[a.pane_id] != null ? parseScreen(a.agent, screens[a.pane_id]) : {};
+    const st = _state.trackStatus(mem, a, now, events[a.pane_id]);
+    const task = _state.pick([parsed.task, 'label'], [rep.task, 'exact'], [titleTask(a), 'screen']);
+
+    const badges = [];
+    if (extra && extra.report && fs.existsSync(extra.report)) badges.push({ name: 'REPORT READY', kind: 'report' });
+    if (extra) {
+      for (const c of extra.checks) {
+        checkList.push({ run: c.run, cwd: crew.dir });
+        const state = checks.state(c.run, crew.dir);
+        if (state === true) badges.push({ name: c.name, kind: 'check' });
+        else if (state === null) badges.push({ name: c.name, kind: 'unknown' });
+      }
+    }
+
+    const modelField = _state.pick([rep.model, 'exact'], [extra && extra.model, 'crew'], [scr.model, 'screen']);
+    const ctxField = _state.pick([rep.ctx, 'exact'], [scr.ctx, 'screen']);
+    if (ctxField.v !== null && typeof ctxField.v === 'number' && ctxField.v >= 50) {
+      badges.push({ name: 'COMPACT', kind: 'compact', level: ctxField.v >= 85 ? 'critical' : (ctxField.v >= 75 ? 'high' : 'warn') });
+    }
+    const effortVal = rep.effort || (scr && scr.effort) || null;
+    const apiEstimate = pricing.estimate(modelField.v, rep);
+    const costField = _state.pick([rep.cost, 'exact'], [scr.cost, 'screen'], [apiEstimate && apiEstimate.cost, 'estimate']);
+    const rec = recommend(task.v, effortVal, modelField.v, ok ? crew : null);
+    const isSurging = inSurge && surge.isDeepSeekModel(modelField.v);
+    const tabId = a.tab_id || pane.tab_id || null;
+    const tab = tabId ? tabById.get(tabId) : null;
+    if (tabId && a.workspace_id) {
+      if (!wsTabIds.has(a.workspace_id)) wsTabIds.set(a.workspace_id, new Set());
+      wsTabIds.get(a.workspace_id).add(tabId);
+    }
+
+    return {
+      paneId: a.pane_id,
+      workspaceId: a.workspace_id || null,
+      workspace: wsLabel.get(a.workspace_id) || a.workspace_id || '?',
+      tabId,
+      tabNumber: (tab && tab.number) || 1,
+      tab: (tab && tab.label) || null,
+      tag: mem.tags[a.pane_id],
+      displayAgent: a.display_agent || pane.display_agent || null,
+      label,
+      name,
+      agentName,
+      displayName,
+      isNamed,
+      labelName: parsed.name,
+      role: rep.role || null,
+      about: rep.about || null,
+      task: task.v,
+      taskSrc: task.src,
+      kind: a.agent || '?',
+      model: modelField,
+      effort: effortVal,
+      advisory: rec.advisory,
+      advisoryKind: rec.kind,
+      modelStats: rec.modelStats,
+      status: st.status,
+      statusFor: now - st.since,
+      statusExact: st.exact,
+      ctx: ctxField,
+      tokens: _state.pick([rep.tokens, 'exact'], [scr.tokens, 'screen']),
+      cost: costField,
+      price: costField.src === 'estimate' && apiEstimate ? apiEstimate.rate : null,
+      ram: _state.pick([rss[a.pane_id], 'exact']),
+      budget: (extra && extra.budget) || budget || (ok && crew && crew.budget) || null,
+      session: sessions.validSession(a.agent, rep.session) ? rep.session
+        : (sessions.validSession(a.agent, a.session_id) ? a.session_id
+          : (a.agent_session && sessions.validSession(a.agent, a.agent_session.value) ? a.agent_session.value : null)),
+      cwd: a.cwd || pane.cwd || null,
+      crewTags: ok && crew ? crew.tags : null,
+      badges,
+      crew,
+      surge: isSurging,
+      surgeMarker: isSurging ? '2×' : null,
+    };
+  });
+
+  for (const r of rows) {
+    r.workspaceTabCount = (r.workspaceId && wsTabIds.has(r.workspaceId)) ? wsTabIds.get(r.workspaceId).size : 1;
+  }
+
+  // Blocked panes first within their workspace; otherwise Herdr's order.
+  const wsOrder = new Map();
+  for (const r of rows) if (!wsOrder.has(r.workspace)) wsOrder.set(r.workspace, wsOrder.size);
+
+  // The standalone registry joins the Herdr rows: an entry with a live pane
+  // enriches that row, a headless entry with no pane becomes a row of its own.
+  const byPane = new Map(rows.map((r) => [r.paneId, r]));
+  const censusProcs = hostMem && Array.isArray(hostMem.processes) ? hostMem.processes : null;
+  const reportedRss = (entry) => {
+    if (censusProcs) {
+      const hit = censusProcs.find((p) => (Number.isFinite(entry.pid) && Number(p.pid) === Number(entry.pid))
+        || (entry.command && p.command === entry.command));
+      if (hit && Number.isFinite(hit.rssKb)) return hit.rssKb;
+    }
+    return Number.isFinite(entry.rssKb) ? entry.rssKb : null;
+  };
+  const registryList = Array.isArray(registry) ? registry : [];
+  for (const entry of registryList) {
+    if (!_state.plainObject(entry)) continue;
+    const id = entry.paneId || entry.id;
+    const target = id ? byPane.get(id) : null;
+    const rss = reportedRss(entry);
+    if (target) {
+      target.owner = entry.owner || null;
+      target.orchestrator = entry.orchestrator || null;
+      target.host = entry.host || null;
+      target.heartbeatAt = entry.lastHeartbeat || entry.updatedAt || null;
+      target.mode = entry.mode || 'pane';
+      target.source = 'reported';
+      if (Number.isFinite(rss)) {
+        target.rssKb = rss;
+        if (!Number.isFinite(target.ram.v) || rss > target.ram.v) target.ram = { v: rss, src: 'reported' };
+      }
+      continue;
+    }
+    if (entry.mode !== 'headless') continue;
+    const row = headlessRow(entry, rss, now);
+    byPane.set(row.paneId, row);
+    rows.push(row);
+  }
+
+  rows.sort((x, y) => wsOrder.get(x.workspace) - wsOrder.get(y.workspace) || (y.status === 'blocked') - (x.status === 'blocked'));
+  if (sort === 'ram' || sort === true) sortRowsByRam(rows);
+
+  const crewChecks = [];
+  for (const crew of crews.values()) {
+    if (!trusted(crew)) continue;
+    for (const c of crew.checks) crewChecks.push({ name: c.name, state: checks.state(c.run, crew.dir) });
+  }
+  const all = [...crews.values()];
+  const trustedCrews = all.filter(trusted);
+  const daily = trustedCrews.map((c) => c.dailyBudget).filter(Boolean);
+  const crewTagScope = trustedCrews.some((c) => c.tagScope === 'all') ? 'all' : 'here';
+  const resolvedTagScope = tagScope === 'all' || tagScope === 'here' ? tagScope : crewTagScope;
+  const primaryCrew = trustedCrews[0] || null;
+  return {
+    rows,
+    crews: all,
+    untrusted: all.filter((c) => !trusted(c) && (
+      c.checks.length || Object.keys(c.panes).length || c.budget !== null || c.dailyBudget !== null || c.tags !== null
+    )),
+    dailyBudget: daily.length ? Math.min(...daily) : null,
+    crewChecks,
+    checkList,
+    now,
+    workspaces: wsLabel,
+    live,
+    tagScope: resolvedTagScope,
+    checkConcurrency: primaryCrew ? primaryCrew.checkConcurrency : 3,
+    checkTimeoutMs: primaryCrew ? primaryCrew.checkTimeoutMs : 2000,
+    explabsEnabled: trustedCrews.some((c) => c.explabsEnabled),
+    hostMem,
+    herdrOnline,
+  };
+}
+
+
+function fmtDuration(ms) {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m`;
+  return `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}`;
+}
+
+
+function fmtTokens(n) {
+  if (n < 1000) return String(n);
+  if (n < 1e6) return `${(n / 1e3).toFixed(1).replace(/\.0$/, '')}K`;
+  return `${(n / 1e6).toFixed(1).replace(/\.0$/, '')}M`;
+}
+
+
+function fmtCost(n) {
+  return n >= 100 ? `$${Math.round(n)}` : `$${n.toFixed(2)}`;
+}
+
+
+// How full a budget is: 'over' at 100%, 'near' from 80%, else null.
+function budgetState(cost, budget) {
+  if (cost === null || !budget) return null;
+  if (cost >= budget) return 'over';
+  return cost >= budget * 0.8 ? 'near' : null;
+}
+
+const BUDGET_PAINT = { over: C.red, near: C.amber };
+
+
+function fmtCtx(n) {
+  return `${Math.round(n)}%`;
+}
+
+
+// KiB as megabytes, or gigabytes from 1000M up.
+function fmtRam(kb) {
+  const mb = kb / 1024;
+  return mb < 1000 ? `${Math.round(mb)}M` : `${(mb / 1024).toFixed(1)}G`;
+}
+
+
+// A model name short enough for the agent column: "claude-opus-5-5" and
+// "Claude Opus 5.5" become "Opus 5.5"; a provider prefix ("openai/...") goes.
+function shortModel(m) {
+  const s = String(m).replace(/\[.*?\]/g, '').trim().replace(/^[^/\s]+\//, '');
+  const id = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?!\d)/i.exec(s);
+  if (id) return `${id[1][0].toUpperCase()}${id[1].slice(1)} ${id[2]}${id[3] ? `.${id[3]}` : ''}`;
+  return s.replace(/^claude\s+/i, '');
+}
+
+
+function toJsonRows(model) {
+  return model.rows.map((r) => {
+    const { crew, ...rest } = r;
+    return { ...rest, crewFile: crew ? crew.file : null };
+  });
+}
+
+
+function toJson(model) {
+  const summary = { total: model.rows.length, working: 0, idle: 0, blocked: 0, done: 0, unknown: 0 };
+  let totalCost = null;
+  for (const r of model.rows) {
+    if (['working', 'idle', 'blocked', 'done'].includes(r.status)) summary[r.status]++;
+    else summary.unknown++;
+    if (r.cost && Number.isFinite(r.cost.v)) {
+      totalCost = (totalCost === null ? 0 : totalCost) + r.cost.v;
+    }
+  }
+  summary.totalCost = totalCost;
+  const scope = model.scopeLabel || 'all';
+  return {
+    schema: 1,
+    version: VERSION,
+    commit: COMMIT || null,
+    generatedAt: new Date(Number.isFinite(model.now) ? model.now : Date.now()).toISOString(),
+    scope,
+    workspace: scope === 'all' ? null : scope,
+    summary,
+    hostMem: model.hostMem || null,
+    panes: toJsonRows(model),
+  };
+}
+
+// ------------------------------------------------------------------ runtime
+
+
+
+Object.assign(module.exports, { BUDGET_PAINT, DEFAULT_TITLES, budgetState, buildModel, fmtCost, fmtCtx, fmtDuration, fmtRam, fmtTokens, headlessRow, isBoardAgent, needsScreen, selectAgents, shortModel, sortRowsByRam, titleTask, toJson, toJsonRows });
