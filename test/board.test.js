@@ -2749,3 +2749,165 @@ test('registry: a live pane joins its reported owner, host and RAM', () => {
   assert.deepEqual(lighter.rows.find((r) => r.paneId === 'w1:p1').ram, { v: 1572864, src: 'exact' }, 'the pane reading stays when it is heavier');
 });
 
+
+// ---------------------------------------------------------------- viewer
+// The standalone log-tail split and the native CLI attach live in
+// src/board/viewer.js; the board re-exports them through the barrel.
+
+test('LogTailViewer: byte-offset reads fill a bounded ring buffer and strip ANSI', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'roostr-log-'));
+  const file = path.join(dir, 'w1.log');
+  fs.writeFileSync(file, Array.from({ length: 8 }, (_, i) => `line ${i}\n`).join(''));
+  const v = new board.LogTailViewer(5);
+  v.open('w1', file, null);
+  assert.deepEqual(v.lines, ['line 3', 'line 4', 'line 5', 'line 6', 'line 7'], 'only the last 5 lines are kept');
+
+  // Re-opening the same worker is a no-op; a different one restarts at byte 0.
+  fs.appendFileSync(file, '\x1b[31mline 8\x1b[0m\nline 9\n');
+  v._readNewBytes();
+  assert.deepEqual(v.lines, ['line 5', 'line 6', 'line 7', 'line 8', 'line 9'], 'the ANSI escapes are stripped and the ring wraps');
+  assert.deepEqual(v.visibleLines(2), ['line 8', 'line 9'], 'visibleLines returns the tail');
+
+  // Log rotation (the file shrinks) resets the view.
+  fs.writeFileSync(file, 'fresh\n');
+  v._readNewBytes();
+  assert.deepEqual(v.lines, ['fresh']);
+  v.close();
+  assert.equal(v.workerId, null);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('LogTailViewer: a trailing partial line is shown but only buffered once complete', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'roostr-log-'));
+  const file = path.join(dir, 'w2.log');
+  fs.writeFileSync(file, 'a\nb');
+  const v = new board.LogTailViewer();
+  v.open('w2', file, null);
+  assert.deepEqual(v.lines, ['a'], 'the incomplete line is held aside');
+  assert.equal(v.partial, 'b');
+  assert.deepEqual(v.visibleLines(10), ['a', 'b'], 'but it is still visible');
+  fs.appendFileSync(file, 'c\n');
+  v._readNewBytes();
+  assert.deepEqual(v.lines, ['a', 'bc']);
+  assert.equal(v.partial, '');
+  v.close();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('viewer split: bottom and right panels are sized, padded and collapsible', () => {
+  const v = new board.LogTailViewer();
+  v.workerId = 'w1:p1';
+  v.lines = ['a', 'b', 'c', 'd', 'e'];
+  v.partial = '';
+
+  const bottom = board.renderLogSplit(v, { width: 40, height: 20, side: 'bottom', ratio: 0.3 });
+  assert.equal(bottom.length, 6, 'a 30% bottom panel of a 20 row frame');
+  assert.ok(bottom.every((l) => l.length === 40), 'every line is padded to the frame width');
+  assert.match(bottom[0], /logs: w1:p1/);
+  assert.match(bottom[bottom.length - 1], /e/);
+
+  assert.deepEqual(board.renderLogSplit(v, { width: 40, height: 20, side: 'bottom', collapsed: true }), [], 'collapsed hides the panel');
+  assert.deepEqual(board.renderLogSplit(null, { width: 40, height: 20 }), [], 'no viewer, no panel');
+
+  const right = board.renderLogSplit(v, { width: 80, height: 24, side: 'right', ratio: 0.25 });
+  assert.equal(right.length, 24);
+  const pw = right[0].length;
+  assert.ok(pw >= 20 && pw < 80, 'the right column is a fraction of the width');
+  assert.ok(right.every((l) => l.length === pw), 'and is padded to the column width');
+  assert.ok(right.some((l) => /logs: w1:p1/.test(l)));
+
+  // fitPanel truncates over-wide content and pads short content.
+  const fitted = board.fitPanel(['abcdefghij'], 4, 2);
+  assert.deepEqual(fitted, ['abcd', '    ']);
+});
+
+test('viewer attach: resume argv per tool, and a spawned CLI restores the TUI', async () => {
+  assert.deepEqual(board.buildResumeArgv({ tool: 'opencode', sessionId: 'ses_1' }), { bin: 'opencode', args: ['--session', 'ses_1'] });
+  assert.deepEqual(board.buildResumeArgv({ tool: 'claude', sessionId: 'ses_2' }), { bin: 'claude', args: ['--resume', 'ses_2'] });
+  assert.deepEqual(board.buildResumeArgv({ tool: 'kilo', session: 'ses_3' }), { bin: 'kilo', args: ['--session', 'ses_3'] });
+  assert.deepEqual(board.buildResumeArgv({ tool: 'agy', sessionId: 'ses_4' }), { bin: 'agy', args: ['--session', 'ses_4'] });
+  assert.deepEqual(board.buildResumeArgv({ tool: 'mystery', sessionId: 'ses_5' }), { bin: 'opencode', args: ['--session', 'ses_5'] });
+  assert.equal(board.buildResumeArgv({ tool: 'opencode' }), null, 'no sessionId means nothing to attach');
+
+  const none = await board.attachInteractiveSession({ tool: 'opencode' });
+  assert.equal(none.ok, false);
+  assert.match(none.reason, /sessionId/);
+
+  // A fake `opencode` on PATH records its argv and exits 0.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'roostr-bin-'));
+  const fake = path.join(dir, 'opencode');
+  const argFile = path.join(dir, 'args.txt');
+  fs.writeFileSync(fake, `#!/bin/sh\nprintf '%s ' "$@" > ${JSON.stringify(argFile)}\nexit 0\n`);
+  fs.chmodSync(fake, 0o755);
+  const savedPath = process.env.PATH;
+  process.env.PATH = `${dir}:${savedPath}`;
+  const calls = [];
+  try {
+    const r = await board.attachInteractiveSession(
+      { tool: 'opencode', sessionId: 'ses_x', cwd: dir },
+      { onBeforeSpawn: () => calls.push('before'), onAfterExit: () => calls.push('after') }
+    );
+    assert.equal(r.ok, true);
+    assert.equal(r.code, 0);
+    assert.deepEqual(calls, ['before', 'after'], 'the pause and resume hooks bracket the session');
+
+    // The two-function form (ttyPauseFn, ttyResumeFn) is accepted too.
+    const r2 = await board.attachInteractiveSession(
+      { tool: 'opencode', sessionId: 'ses_y', cwd: dir },
+      () => calls.push('pause'),
+      () => calls.push('resume')
+    );
+    assert.equal(r2.ok, true);
+    assert.deepEqual(calls.slice(2), ['pause', 'resume']);
+  } finally {
+    process.env.PATH = savedPath;
+  }
+  assert.match(fs.readFileSync(argFile, 'utf8'), /--session ses_y/, 'the resume argv reaches the CLI');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('approvals: the [A approvals] view lists pending first and only decides routine items', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'roostr-apr-'));
+  const file = path.join(dir, 'approvals.json');
+  const saved = process.env.ROOSTR_APPROVALS_FILE;
+  process.env.ROOSTR_APPROVALS_FILE = file;
+  try {
+    const now = NOW;
+    fs.writeFileSync(file, JSON.stringify({ schema: 1, approvals: [
+      { id: 'apr_b', agentId: 'w1:p2', action: 'git push', command: ['git', 'push'], riskClass: 'routine', status: 'pending', requestedAt: new Date(now).toISOString(), context: { summary: 'push the branch' } },
+      { id: 'apr_a', agentId: 'w1:p1', action: 'rm -rf build', command: ['rm', '-rf', 'build'], riskClass: 'routine', status: 'pending', requestedAt: new Date(now - 60000).toISOString() },
+      { id: 'apr_c', agentId: 'w1:p3', action: 'deploy', riskClass: 'big-decision', status: 'pending', requestedAt: new Date(now - 30000).toISOString() },
+      { id: 'apr_d', agentId: 'w1:p4', action: 'done thing', riskClass: 'routine', status: 'approved', requestedAt: new Date(now - 90000).toISOString() },
+    ] }));
+
+    assert.equal(board.loadApprovals(file).length, 4);
+    const st = board.approvalState(board.loadApprovals(file));
+    assert.deepEqual(st.items.map((a) => a.id), ['apr_a', 'apr_c', 'apr_b', 'apr_d'], 'pending oldest-first, then decided');
+
+    ui.setColor(false);
+    const out = board.approvalLines(st, 100, now);
+    assert.match(out.lines.join('\n'), /w1:p1 .*rm -rf build/);
+    assert.match(out.lines.join('\n'), /big-decision/);
+
+    // Routine decides locally.
+    const ok = board.approvalAction(st, 'apr_a', 'approved', { actor: 'local-tui' });
+    assert.equal(ok.ok, true);
+    assert.equal(board.loadApprovals(file).find((a) => a.id === 'apr_a').status, 'approved');
+
+    // Big-decision is refused without the passkey.
+    const refused = board.approvalAction(st, 'apr_c', 'approved', { actor: 'local-tui' });
+    assert.equal(refused.ok, false);
+    assert.match(refused.reason, /passkey/);
+    assert.equal(board.loadApprovals(file).find((a) => a.id === 'apr_c').status, 'pending');
+
+    // Render the board with the tab open and find its click region.
+    const m = board.buildModel(sample());
+    const hits = [];
+    board.render(m, { width: 100, approvals: board.approvalState(board.loadApprovals(file)), hits });
+    assert.ok(hits.some((h) => h.action === 'approval-row'));
+  } finally {
+    if (saved === undefined) delete process.env.ROOSTR_APPROVALS_FILE;
+    else process.env.ROOSTR_APPROVALS_FILE = saved;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
