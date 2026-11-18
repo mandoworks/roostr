@@ -1,17 +1,31 @@
-# Orchestration plan: Roostr Standalone P1 (Execution Decoupling + Section 6 Monitor Board)
+# Orchestration Plan: Roostr Standalone P2 (Unified `roostrd`, Web Approvals, Board Split & Herdr Decoupling)
 
-Four parallel Hydrogen (`agy`) workers supervised by `roosty-argon` in `/home/ubuntu/workspace/roostr`.
-Spec: `docs/roostr-standalone.md` + `docs/spawn-policy.md` (`8c9ce8c`). Keep repo off public remotes.
+Five coordinated work packages in `$WORKSPACE/roostr` implementing the locked P2 architecture from `docs/roostr-standalone.md` and `docs/spawn-policy.md`.
 
-## Goal and done check
+## Locked Architecture Decisions
 
-1. **Registry, Token Auth & Resource Governor (`pkg-p1-registry-governor`)**:
-   - `src/registry.js` (`~/.roostr/registry.json`, `tokens.json`, `closed-sessions.jsonl`), `src/governor.js` (Mac `maxLivePanes=3`, swap threshold, OVH-by-default placement, 30m idle reaper, Swapy PID+command reap), and `bin/roostr` (`registry`, `governor`, `run`).
-2. **Detached Headless Runner (`pkg-p1-headless-runner`)**:
-   - `src/runner.js` (`roostr run`): detached execution (`< /dev/null`, `unref()`), log capture (`~/.roostr/logs/<id>.log`), PID/command/session capture, OVH `VmRSS` sampling, and health refresh.
-3. **Section 6 Monitor Board (`pkg-p1-monitor-board`)**:
-   - `src/board.js`: join `herdr` panes + `~/.roostr/registry.json` headless workers + RAM/swap census (`PhysMem free`, `swap used`), graceful `herdr`-stopped mode, and RAM sorting (`--sort ram` / `M`).
-4. **Web Registry, RAM Monitor & Reap API/UI (`pkg-p1-web-registry-api`)**:
-   - `dashboard/src/registry-bridge.js`, `dashboard/src/app.js`, and `dashboard/public/control/`: `/agents/api/register`, `/agents/api/status` (`X-Roostr-Token` or passkey), `/agents/api/registry`, `/agents/api/registry/:id/log`, `/agents/api/registry/:id/reap`, and sortable RAM monitor table in `/agents/control/`.
-5. **Done check**:
-   - All 4 branches pass `(cd dashboard && npm test)` and `env -u HERDR_ENV ./verify.sh` with 0 failures, merge into `main`, deploy to `/home/ubuntu/roostr-dashboard/`, and pass the P1 standalone verification (`herdr` stopped test + evidence report to `roman`).
+1. **Unified `roostrd` Control Plane (`src/roostrd.js`)**:
+   - Single writer for `~/.roostr` (`registry.json`, `approvals.json`, `decisions.jsonl`, `closed-sessions.jsonl`) listening on `~/.roostr/roostrd.sock` (`0600`).
+   - Owns the 10s RSS/Swapy sampler, dead-PID reconciliation, 30m idle reaper, and 60s approval TTL sweep.
+   - `dashboard/src/app.js` mounts and proxies to `roostrd` behind the WebAuthn passkey gate, while CLI/TUI commands retain lock-guarded file fallback when `roostrd` is offline.
+2. **Optional Herdr Viewer Adapter (`src/viewers/herdr.js`)**:
+   - Move `src/herdr.js` implementation into `src/viewers/herdr.js` (`src/herdr.js` remains a non-throwing compatibility re-export).
+   - Remove all hard `HERDR_ENV=1` and `herdr` binary requirements so `roostr` runs 100% standalone.
+3. **P2 Web Approvals (`src/approvals.js` + `dashboard/src/approvals-bridge.js`)**:
+   - Hybrid wait: 60s long-poll (`GET /agents/api/approvals/:id/wait?timeout=60`) for fast `routine` checks, then clean exit `0` (`state: "waiting-approval", hibernated: true, rssKb: 0`) with automatic session resume (`runner.resumeAfterApproval`) when decided.
+   - Governance: `routine` approvable by human passkey or by `Hermita` token on `host === "ovh"` only (Mac `routine` requires passkey). `big-decision` requires human passkey only (`403` on token auth), triggers Web Push / Pushover + Roman PioRelay notification, and supports 1-click escalation into a Chicken-Grill spec session (`POST /agents/api/approvals/:id/grill`).
+4. **Modular `src/board/*` Split & Standalone Worker TUI**:
+   - Split `src/board.js` into `src/board/{index,state,model,collect,render,views,viewer}.js` with `src/board.js` re-exporting all public symbols.
+   - Built-in collapsible split log-tail pane (`Enter` / `l`), native CLI interactive TTY attach (`i`), `[A approvals]` tab, and `[S spawn]` drawer wired to `src/advisor.js` (`recommend`).
+
+## Waves & Done Check
+
+- **Wave 1 (Parallel)**:
+  1. `pkg-p2-state-lock-and-hygiene`
+  2. `pkg-p2-approvals-engine-and-web`
+  3. `pkg-p2-board-split-and-tui-viewer`
+- **Wave 2 (After Wave 1)**:
+  4. `pkg-p2-spawn-drawer-and-advisor`
+  5. `pkg-p2-herdr-demotion-and-orchestrator`
+- **Done Check**:
+  - `(cd dashboard && npm test)` and `env -u HERDR_ENV ./verify.sh --public` both pass with 0 failures and 0 warnings.
