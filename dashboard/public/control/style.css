@@ -1034,3 +1034,92 @@ dialog input[type="text"] {
   flex-wrap: wrap;
   gap: 6px;
 }
+
+/* Approvals panel */
+.approval-card {
+  border: 1px solid var(--border, #2a2a35);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.approval-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.approval-agent {
+  font-weight: 600;
+}
+
+.risk-badge,
+.host-badge {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.risk-badge.risk-big {
+  background: #b3261e;
+  color: #fff;
+}
+
+.risk-badge.risk-routine {
+  background: #b26a00;
+  color: #1a1a1a;
+}
+
+.host-badge.host-ovh {
+  background: #1f6feb33;
+  color: #7fb3ff;
+  border: 1px solid #1f6feb;
+}
+
+.host-badge.host-mac {
+  background: #6e40c933;
+  color: #c9a6ff;
+  border: 1px solid #6e40c9;
+}
+
+.approval-action {
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.approval-detail {
+  margin: 4px 0;
+  padding: 8px;
+  background: rgba(0, 0, 0, 0.25);
+  border-radius: 6px;
+  font-size: 0.8rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.approval-context {
+  margin-bottom: 6px;
+}
+
+.approval-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin-top: 8px;
+}
+
+.approval-note {
+  flex: 1 1 220px;
+  min-width: 160px;
+}
+
+#approvals-count {
+  margin-left: 6px;
+}

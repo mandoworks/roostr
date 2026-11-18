@@ -212,7 +212,7 @@ function createHarness(opts = {}) {
 
   const rateLimiter = createRateLimiter({ maxRequests: 20, windowMs: 10000 });
   const audit = createAuditLogger(store.auditPath);
-  const handler = createApp({ config, store, auth, herdr, rateLimiter, audit, fetch: opts.fetch, execFile: opts.execFile, registryDeps: opts.registryDeps });
+  const handler = createApp({ config, store, auth, herdr, rateLimiter, audit, fetch: opts.fetch, execFile: opts.execFile, registryDeps: opts.registryDeps, approvalsDeps: opts.approvalsDeps });
 
   return {
     tmpBase,
@@ -1735,6 +1735,193 @@ describe('dashboard herdr client and HTTP app', () => {
       assert.ok(entries.some((e) => e.action === 'registry.status' && e.ok === true));
       assert.ok(entries.some((e) => e.action === 'registry.reap' && e.ok === true));
       assert.ok(entries.some((e) => e.action === 'registry.auth_denied' && e.ok === false));
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('files, decides, long-polls, and grills approvals with token vs passkey authority', async () => {
+    const relayed = [];
+    const grilled = [];
+    const h = createHarness({
+      approvalsDeps: {
+        sendRelay: async (msg) => { relayed.push(msg); return { ok: true }; },
+        pushUrl: '',
+        grilldUrl: 'http://127.0.0.1:7433',
+        fetchImpl: async (url, opts) => {
+          grilled.push({ url, body: JSON.parse(opts.body) });
+          return {
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify({
+              id: 'grill-1',
+              spec_path: '/specs/cooked.md',
+              coop_board_url: '/coop/grill-1',
+            }),
+          };
+        },
+      },
+    });
+    try {
+      const enrollToken = h.store.getEnrollToken();
+      const opt = await invokeHandler(h.handler, {
+        method: 'POST',
+        url: '/agents/api/auth/register/options',
+        headers: { 'x-roostr-csrf': '1', origin: h.config.origin },
+        body: { token: enrollToken },
+      });
+      const ver = await invokeHandler(h.handler, {
+        method: 'POST',
+        url: '/agents/api/auth/register/verify',
+        headers: { 'x-roostr-csrf': '1', origin: h.config.origin },
+        body: { token: enrollToken, challengeId: JSON.parse(opt.body).challengeId, response: { id: 'cred-1' } },
+      });
+      const cookie = ver.headers['set-cookie'].split(';')[0];
+
+      const rawToken = 'hermita-approval-token';
+      const hash = crypto.createHash('sha256').update(rawToken, 'utf8').digest('hex');
+      fs.writeFileSync(
+        path.join(h.config.roostrStateDir, 'tokens.json'),
+        JSON.stringify({ schema: 1, tokens: [{ label: 'hermita', hash, createdAt: new Date().toISOString() }] })
+      );
+      const csrf = { 'x-roostr-csrf': '1', origin: h.config.origin };
+
+      // List requires auth.
+      const listUnauth = await invokeHandler(h.handler, { url: '/agents/api/approvals' });
+      assert.equal(listUnauth.status, 401);
+
+      // A token agent files a routine OVH approval.
+      const createRoutine = await invokeHandler(h.handler, {
+        method: 'POST',
+        url: '/agents/api/approvals',
+        headers: { 'x-roostr-token': rawToken },
+        body: { agentId: 'worker-1', action: 'run tests', riskClass: 'routine', host: 'ovh', command: 'npm test', cwd: '/work' },
+      });
+      assert.equal(createRoutine.status, 200);
+      const routine = JSON.parse(createRoutine.body).approval;
+      assert.equal(routine.status, 'pending');
+      assert.equal(routine.riskClass, 'routine');
+
+      // A big-decision with a token is accepted but notifies Roman.
+      const createBig = await invokeHandler(h.handler, {
+        method: 'POST',
+        url: '/agents/api/approvals',
+        headers: { 'x-roostr-token': rawToken },
+        body: { agentId: 'worker-2', action: 'publish release', riskClass: 'big-decision', host: 'ovh' },
+      });
+      assert.equal(createBig.status, 200);
+      const big = JSON.parse(createBig.body).approval;
+      assert.equal(relayed.length, 1);
+      assert.equal(relayed[0].to, 'roman');
+
+      // A token cannot decide a big-decision.
+      const bigTokenDecide = await invokeHandler(h.handler, {
+        method: 'POST',
+        url: `/agents/api/approvals/${big.id}/decide`,
+        headers: { 'x-roostr-token': rawToken },
+        body: { decision: 'approved' },
+      });
+      assert.equal(bigTokenDecide.status, 403);
+      assert.match(JSON.parse(bigTokenDecide.body).error, /passkey/);
+
+      // A passkey session approves the big-decision.
+      const bigPasskey = await invokeHandler(h.handler, {
+        method: 'POST',
+        url: `/agents/api/approvals/${big.id}/decide`,
+        headers: { cookie, ...csrf },
+        body: { decision: 'approved', note: 'ship it' },
+      });
+      assert.equal(bigPasskey.status, 200);
+      assert.equal(JSON.parse(bigPasskey.body).approval.status, 'approved');
+
+      // Routine OVH token approval is allowed.
+      const routineTokenDecide = await invokeHandler(h.handler, {
+        method: 'POST',
+        url: `/agents/api/approvals/${routine.id}/decide`,
+        headers: { 'x-roostr-token': rawToken },
+        body: { decision: 'approved' },
+      });
+      assert.equal(routineTokenDecide.status, 200);
+      assert.equal(JSON.parse(routineTokenDecide.body).approval.decidedBy, 'hermita');
+
+      // Mac routine rejects a token.
+      const macCreate = await invokeHandler(h.handler, {
+        method: 'POST',
+        url: '/agents/api/approvals',
+        headers: { 'x-roostr-token': rawToken },
+        body: { agentId: 'worker-3', action: 'mac thing', riskClass: 'routine', host: 'mac' },
+      });
+      const mac = JSON.parse(macCreate.body).approval;
+      const macDecide = await invokeHandler(h.handler, {
+        method: 'POST',
+        url: `/agents/api/approvals/${mac.id}/decide`,
+        headers: { 'x-roostr-token': rawToken },
+        body: { decision: 'approved' },
+      });
+      assert.equal(macDecide.status, 403);
+
+      // Long-poll returns immediately when the passkey decides.
+      const waitCreate = await invokeHandler(h.handler, {
+        method: 'POST',
+        url: '/agents/api/approvals',
+        headers: { cookie, ...csrf },
+        body: { agentId: 'worker-4', action: 'wait for me', riskClass: 'routine', host: 'ovh' },
+      });
+      const waitId = JSON.parse(waitCreate.body).approval.id;
+      const waitP = invokeHandler(h.handler, {
+        url: `/agents/api/approvals/${waitId}/wait?timeout=2`,
+        headers: { cookie },
+      });
+      const decider = new Promise((r) => setTimeout(r, 20)).then(() => invokeHandler(h.handler, {
+        method: 'POST',
+        url: `/agents/api/approvals/${waitId}/decide`,
+        headers: { cookie, ...csrf },
+        body: { decision: 'denied', note: 'not now' },
+      }));
+      const [waitRes] = await Promise.all([waitP, decider]);
+      assert.equal(waitRes.status, 200);
+      assert.equal(JSON.parse(waitRes.body).approval.status, 'denied');
+
+      // Grill escalation opens a Chicken-Grill session and stores its id.
+      const grillCreate = await invokeHandler(h.handler, {
+        method: 'POST',
+        url: '/agents/api/approvals',
+        headers: { cookie, ...csrf },
+        body: { agentId: 'worker-5', action: 'sensitive change', riskClass: 'big-decision', host: 'ovh' },
+      });
+      const grillId = JSON.parse(grillCreate.body).approval.id;
+      const grillRes = await invokeHandler(h.handler, {
+        method: 'POST',
+        url: `/agents/api/approvals/${grillId}/grill`,
+        headers: { cookie, ...csrf },
+        body: {},
+      });
+      assert.equal(grillRes.status, 200);
+      const grillBody = JSON.parse(grillRes.body);
+      assert.equal(grillBody.grillSessionId, 'grill-1');
+      assert.equal(grillBody.coopBoardUrl, '/coop/grill-1');
+      assert.equal(grillBody.approval.grillSessionId, 'grill-1');
+      assert.equal(grillBody.approval.grillSpecPath, '/specs/cooked.md');
+      assert.equal(grilled.length, 1);
+      assert.equal(grilled[0].body.action, 'sensitive change');
+
+      // Grill requires a passkey session (token callers hit the CSRF gate).
+      const grillNoSession = await invokeHandler(h.handler, {
+        method: 'POST',
+        url: `/agents/api/approvals/${grillId}/grill`,
+        headers: { 'x-roostr-token': rawToken },
+        body: {},
+      });
+      assert.equal(grillNoSession.status, 403);
+
+      // The list endpoint returns sorted approvals plus the decision log.
+      const list = await invokeHandler(h.handler, { url: '/agents/api/approvals?status=all', headers: { cookie } });
+      assert.equal(list.status, 200);
+      const listed = JSON.parse(list.body);
+      assert.ok(listed.approvals.length >= 5);
+      assert.ok(listed.decisions.some((d) => d.id === big.id));
+      const ranks = listed.approvals.map((a) => (a.riskClass === 'big-decision' ? 0 : 1));
+      assert.deepEqual(ranks.slice().sort((x, y) => x - y), ranks);
     } finally {
       h.cleanup();
     }

@@ -37,6 +37,7 @@ const {
   tailWorkerLog,
   reapWorkerProcess,
 } = require('./registry-bridge');
+const { createApprovalsBridge } = require('./approvals-bridge');
 
 const MAX_JSON_BYTES = 64 * 1024;
 
@@ -206,7 +207,7 @@ function decodeSubpath(encoded) {
   }
 }
 
-function createApp({ config, store, auth, herdr, rateLimiter, audit, names, fetch: fetchImpl, execFile: execFileImpl, registryDeps }) {
+function createApp({ config, store, auth, herdr, rateLimiter, audit, names, fetch: fetchImpl, execFile: execFileImpl, registryDeps, approvalsDeps }) {
   const authPublicDir = path.join(config.publicDir, 'auth');
   const controlPublicDir = path.join(config.publicDir, 'control');
   const namesPublicDir = path.join(config.publicDir, 'names');
@@ -214,6 +215,15 @@ function createApp({ config, store, auth, herdr, rateLimiter, audit, names, fetc
     namesPath: config.namesPath || path.join(config.staticDir, 'names.json'),
     staticDir: config.staticDir,
     statusPath: config.statusPath || '',
+  });
+
+  const approvalsBridge = createApprovalsBridge({
+    roostrStateDir: config.roostrStateDir,
+    grilldUrl: config.grilldUrl,
+    pushUrl: config.pushUrl,
+    piorelayBase: config.piorelayBase,
+    fetchImpl,
+    ...(approvalsDeps || {}),
   });
 
   function getSession(req) {
@@ -323,6 +333,79 @@ function createApp({ config, store, auth, herdr, rateLimiter, audit, names, fetc
         ok: true,
       });
       return sendJson(res, 200, { ok: true, worker: result.worker });
+    }
+
+    // Web approvals. Creation may authenticate with X-Roostr-Token OR a passkey
+    // session (a headless agent files its own approval). A passkey caller must
+    // still carry the CSRF header, so browser-driven create/decide stays safe.
+    if (method === 'POST' && (pathname === '/agents/api/approvals' || /^\/agents\/api\/approvals\/[^/]+\/decide$/.test(pathname))) {
+      const decideMatch = /^\/agents\/api\/approvals\/([^/]+)\/decide$/.exec(pathname);
+      const tokenOk = authenticateToken(req, config.roostrStateDir);
+      const session = getSession(req);
+      if (!tokenOk && !session) {
+        audit.log({ ip: clientIp, action: 'approvals.auth_denied', summary: pathname, ok: false });
+        return sendJson(res, 401, { error: 'unauthorized' });
+      }
+      const authType = tokenOk ? 'token' : 'passkey';
+      if (authType === 'passkey') {
+        if (req.headers['x-roostr-csrf'] !== '1' || req.headers['origin'] !== config.origin) {
+          return sendJson(res, 403, { error: 'forbidden' });
+        }
+      }
+      let body;
+      try {
+        body = await readJsonBody(req);
+      } catch (err) {
+        return sendJson(res, err.statusCode || 400, { error: err.message });
+      }
+
+      if (!decideMatch) {
+        try {
+          const created = await approvalsBridge.create(body, {
+            via: authType,
+            actor: authType === 'passkey' ? (session.label || session.sub) : (body.owner || body.agentId || 'hermita'),
+          });
+          audit.log({
+            ip: clientIp,
+            action: 'approvals.create',
+            summary: `id=${created.approval.id} risk=${created.approval.riskClass} via=${authType}`,
+            ok: true,
+          });
+          return sendJson(res, 200, { ok: true, approval: created.approval });
+        } catch (err) {
+          audit.log({ ip: clientIp, action: 'approvals.create', summary: `via=${authType} err=${err.message}`, ok: false });
+          return sendJson(res, err.statusCode || 400, { error: err.message });
+        }
+      }
+
+      const rawId = decodeSubpath(decideMatch[1]);
+      if (rawId === null) {
+        return sendJson(res, 400, { error: 'invalid approval id' });
+      }
+      const actor = authType === 'passkey'
+        ? (session.label || session.sub)
+        : (body.actor || 'hermita');
+      const actorRole = authType === 'passkey' ? 'operator' : (body.actorRole || 'resident-operator');
+      try {
+        const decided = approvalsBridge.decide(rawId, {
+          decision: body.decision,
+          actor,
+          authType,
+          actorRole,
+          actorHostScope: body.actorHostScope || body.hostScope,
+          note: body.note,
+        });
+        audit.log({
+          ip: clientIp,
+          action: 'approvals.decide',
+          summary: `id=${rawId} decision=${body.decision} via=${authType}`,
+          ok: true,
+        });
+        return sendJson(res, 200, { ok: true, approval: decided.approval });
+      } catch (err) {
+        audit.log({ ip: clientIp, action: 'approvals.decide', summary: `id=${rawId} via=${authType} err=${err.message}`, ok: false });
+        return sendJson(res, err.statusCode || 400, { error: err.message });
+      }
     }
 
     if (method === 'POST') {
@@ -495,6 +578,67 @@ function createApp({ config, store, auth, herdr, rateLimiter, audit, names, fetc
 
     if (pathname === '/agents/api/registry' && method === 'GET') {
       return sendJson(res, 200, getRegistrySnapshot(config.roostrStateDir));
+    }
+
+    if (pathname === '/agents/api/approvals' && method === 'GET') {
+      const status = url.searchParams.get('status') === 'pending' ? 'pending' : 'all';
+      return sendJson(res, 200, approvalsBridge.list({ status }));
+    }
+
+    if (pathname.startsWith('/agents/api/approvals/')) {
+      const rest = pathname.slice('/agents/api/approvals/'.length);
+      const slash = rest.lastIndexOf('/');
+      if (slash === -1) {
+        return sendJson(res, 404, { error: 'not found' });
+      }
+      const rawId = decodeSubpath(rest.slice(0, slash));
+      const action = rest.slice(slash + 1);
+      if (rawId === null) {
+        return sendJson(res, 400, { error: 'invalid approval id' });
+      }
+
+      if (action === 'wait' && method === 'GET') {
+        const rawTimeout = url.searchParams.get('timeout');
+        let timeoutSec = 60;
+        if (rawTimeout !== null && rawTimeout !== '') {
+          const parsed = Number(rawTimeout);
+          if (!Number.isFinite(parsed) || parsed < 0 || parsed > 120) {
+            return sendJson(res, 400, { error: 'timeout must be between 0 and 120 seconds' });
+          }
+          timeoutSec = parsed;
+        }
+        const approval = await approvalsBridge.wait(rawId, Math.max(1, timeoutSec * 1000));
+        if (!approval) {
+          return sendJson(res, 404, { error: 'approval not found' });
+        }
+        return sendJson(res, 200, { approval });
+      }
+
+      if (action === 'grill' && method === 'POST') {
+        try {
+          const grilled = await approvalsBridge.grill(rawId, {
+            actor: session.label || session.sub,
+          });
+          audit.log({
+            ip: clientIp,
+            action: 'approvals.grill',
+            summary: `id=${rawId} grillSession=${grilled.grillSessionId || '-'}`,
+            ok: true,
+          });
+          return sendJson(res, 200, {
+            ok: true,
+            grillSessionId: grilled.grillSessionId,
+            coopBoardUrl: grilled.coopBoardUrl,
+            specPath: grilled.specPath,
+            approval: grilled.approval,
+          });
+        } catch (err) {
+          audit.log({ ip: clientIp, action: 'approvals.grill', summary: `id=${rawId} err=${err.message}`, ok: false });
+          return sendJson(res, err.statusCode || 502, { error: err.message });
+        }
+      }
+
+      return sendJson(res, 404, { error: 'not found' });
     }
 
     if (pathname.startsWith('/agents/api/registry/')) {
