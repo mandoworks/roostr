@@ -258,6 +258,23 @@
     </div>
   </details>
 
+  <details id="approvals-details" class="card audit-details" open>
+    <summary>Approvals <span id="approvals-count" class="badge">0</span></summary>
+    <div class="orch-toolbar">
+      <span id="approvals-status" class="muted" role="status" aria-live="polite"></span>
+      <button id="approvals-refresh-btn" type="button" class="small">Refresh Approvals</button>
+    </div>
+    <div id="approvals-content" class="orchestration-content">
+      <span class="muted">Pending approvals appear here.</span>
+    </div>
+    <details id="decision-log-details" class="audit-details">
+      <summary>Decision Log</summary>
+      <div id="decision-log-content" class="audit-list">
+        <span class="muted">Expand to load the decision log.</span>
+      </div>
+    </details>
+  </details>
+
   <details id="audit-details" class="card audit-details">
     <summary>Recent control audit (last 20)</summary>
     <div id="audit-list" class="audit-list">

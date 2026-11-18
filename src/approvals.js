@@ -1,0 +1,821 @@
+'use strict';
+// First-class approvals for Roostr Standalone P2.
+//
+// An approval is a durable object an agent files when it needs a human (or the
+// resident operator) to sign off before it acts. It lives in
+// ~/.roostr/approvals.json (active + recent) and every decision or timeout is
+// appended to ~/.roostr/decisions.jsonl as an audit trail.
+//
+// The lifecycle is the "hybrid 60s long-poll -> zero-RAM exit & wakeup":
+//   request  create the approval and mark the worker waiting-approval.
+//   wait     long-poll for up to 60s; if undecided, hibernate the worker
+//            (state waiting-approval, hibernated true, rssKb 0) and exit 0 so
+//            the heavy agent process dies and frees its RAM.
+//   decide   record the decision. If the worker was hibernated, auto-resume it
+//            from its stored session id with the signed decision (and any
+//            cooked Chicken-Grill spec path) injected into the prompt.
+//
+// Authority rules (see docs/roostr-standalone.md section 4):
+//   routine      passkey on any host, OR the Hermita resident-operator token when
+//                host === 'ovh'. Mac routine requires a human passkey.
+//   big-decision human passkey session only; a token is rejected with 403.
+//
+// Zero external dependencies (Node >= 22). Every write is atomic and mode 0600.
+
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { EventEmitter } = require('node:events');
+
+const stateDir = require('./state-dir');
+const runner = require('./runner');
+
+const DEFAULT_TTL_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_WAIT_MS = 60 * 1000;
+const VALID_RISK_CLASSES = new Set(['routine', 'big-decision']);
+const VALID_STATUSES = new Set(['pending', 'approved', 'denied', 'denied-timeout']);
+const VALID_DECISIONS = new Set(['approved', 'denied']);
+const VALID_AUTH_TYPES = new Set(['passkey', 'token']);
+
+const DIR_ENV_NAMES = ['ROOSTR_STATE_DIR', 'CREW_BOARD_STATE_DIR'];
+
+// In-process fan-out for the dashboard long-poll. Every decision and TTL
+// expiry emits `decided:<id>`; creation emits `created`.
+const approvalBus = new EventEmitter();
+approvalBus.setMaxListeners(200);
+
+// Promises for in-flight auto-resumes, keyed by approval id, so a caller (or a
+// test) can await the wakeup spawned by decideApproval.
+const pendingResumes = new Map();
+
+// --- paths -----------------------------------------------------------------
+
+// Resolve one state file. Explicit options win so tests and the dashboard bridge
+// can point at an isolated dir without touching process.env:
+//   options.file  an exact path
+//   options.dir   a directory holding every file
+//   options.env   an env object to read ROOSTR_*/CREW_BOARD_* overrides from
+//   otherwise     src/state-dir.js resolvePath (process.env + ~/.roostr/)
+function resolveFile(relPath, fileEnvNames, options = {}) {
+  if (options.file) return options.file;
+  if (options.dir) return path.join(options.dir, relPath);
+  const env = options.env;
+  if (env) {
+    for (const name of fileEnvNames) {
+      if (env[name]) return env[name];
+    }
+    for (const name of DIR_ENV_NAMES) {
+      if (env[name]) return path.join(env[name], relPath);
+    }
+  }
+  return stateDir.resolvePath(relPath, fileEnvNames, { dirEnvNames: DIR_ENV_NAMES });
+}
+
+function approvalsFile(options = {}) {
+  return resolveFile('approvals.json', ['ROOSTR_APPROVALS', 'CREW_BOARD_APPROVALS'], options);
+}
+
+function decisionsFile(options = {}) {
+  return resolveFile('decisions.jsonl', ['ROOSTR_DECISIONS', 'CREW_BOARD_DECISIONS'], options);
+}
+
+function registryFile(options = {}) {
+  return resolveFile('registry.json', ['ROOSTR_REGISTRY', 'CREW_BOARD_REGISTRY'], options);
+}
+
+function logsDir(options = {}) {
+  return resolveFile('logs', [], options);
+}
+
+// --- storage ---------------------------------------------------------------
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function readJsonFile(file, fallback) {
+  try {
+    if (!fs.existsSync(file)) return fallback;
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return fallback;
+  }
+}
+
+// Atomic, owner-only write: temp file in the same dir, chmod 0600, rename.
+function writeAtomic(file, text) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = `${file}.${process.pid}.${Date.now()}.${crypto.randomBytes(3).toString('hex')}.tmp`;
+  try {
+    fs.writeFileSync(tmp, text, { mode: 0o600 });
+    try { fs.chmodSync(tmp, 0o600); } catch { /* non-POSIX fs */ }
+    fs.renameSync(tmp, file);
+  } catch (err) {
+    try { fs.unlinkSync(tmp); } catch { /* already gone */ }
+    throw err;
+  }
+}
+
+function loadApprovals(options = {}) {
+  const data = readJsonFile(approvalsFile(options), null);
+  if (Array.isArray(data)) return data.filter(isPlainObject);
+  if (data && Array.isArray(data.approvals)) return data.approvals.filter(isPlainObject);
+  return [];
+}
+
+function saveApprovals(approvals, options = {}) {
+  const body = JSON.stringify(
+    { schema: 1, updatedAt: new Date().toISOString(), approvals },
+    null,
+    2
+  ) + '\n';
+  writeAtomic(approvalsFile(options), body);
+}
+
+function appendDecisionLog(entry, options = {}) {
+  const file = decisionsFile(options);
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const exists = fs.existsSync(file);
+  fs.appendFileSync(file, JSON.stringify(entry) + '\n', { mode: 0o600 });
+  if (!exists) {
+    try { fs.chmodSync(file, 0o600); } catch { /* non-POSIX fs */ }
+  }
+}
+
+// The most recent decision/expiry records, oldest first within the returned
+// window. `limit <= 0` returns every record. Bad lines are skipped.
+function readDecisionLog(limit = 50, options = {}) {
+  const file = decisionsFile(options);
+  let text;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const line of text.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (isPlainObject(parsed)) out.push(parsed);
+    } catch {
+      // Skip a torn line.
+    }
+  }
+  if (!Number.isFinite(limit) || limit <= 0) return out;
+  return out.slice(-Math.floor(limit));
+}
+
+// --- lifecycle -------------------------------------------------------------
+
+function getApproval(id, options = {}) {
+  if (typeof id !== 'string' || !id) return null;
+  return loadApprovals(options).find((a) => a.id === id) || null;
+}
+
+// Transition any pending approval whose TTL has elapsed to denied-timeout.
+// Never a silent approval: an unanswered request expires as a denial.
+function expireStaleApprovals(now = Date.now(), options = {}) {
+  const list = loadApprovals(options);
+  let changed = false;
+  for (const item of list) {
+    if (item.status !== 'pending') continue;
+    const expiresMs = Date.parse(item.expiresAt);
+    if (!Number.isFinite(expiresMs) || now < expiresMs) continue;
+    item.status = 'denied-timeout';
+    item.decidedAt = new Date(now).toISOString();
+    item.decidedBy = 'system:ttl';
+    item.decisionNote = 'Expired after TTL without approval';
+    changed = true;
+    appendDecisionLog({ event: 'decision', ...item }, options);
+    approvalBus.emit(`decided:${item.id}`, item);
+  }
+  if (changed) saveApprovals(list, options);
+  return list;
+}
+
+function normalizeCommand(command) {
+  if (Array.isArray(command)) return command.map(String).filter((c) => c !== '');
+  if (command === undefined || command === null || command === '') return [];
+  return [String(command)];
+}
+
+function normalizeContext(context) {
+  if (isPlainObject(context)) return context;
+  if (context === undefined || context === null) return { summary: '' };
+  return { summary: String(context) };
+}
+
+function createApproval(input = {}, options = {}) {
+  if (!isPlainObject(input)) throw new Error('createApproval requires an input object');
+  const now = Number.isFinite(options.now) ? options.now : Date.now();
+  const riskClass = input.riskClass || 'routine';
+  if (!VALID_RISK_CLASSES.has(riskClass)) {
+    const err = new Error(`Invalid riskClass: ${riskClass} (expected routine or big-decision)`);
+    err.statusCode = 400;
+    throw err;
+  }
+  if (!input.agentId || !input.action) {
+    const err = new Error('agentId and action are required');
+    err.statusCode = 400;
+    throw err;
+  }
+  const ttlMs = Number(input.ttlMs) > 0 ? Number(input.ttlMs) : DEFAULT_TTL_MS;
+  const host = String(input.host || 'ovh').toLowerCase();
+  const item = {
+    id: `apr_${now}_${crypto.randomBytes(3).toString('hex')}`,
+    agentId: String(input.agentId),
+    owner: String(input.owner || 'orchestrator'),
+    host,
+    action: String(input.action),
+    command: normalizeCommand(input.command),
+    cwd: String(input.cwd || process.cwd()),
+    riskClass,
+    context: normalizeContext(input.context),
+    status: 'pending',
+    requestedAt: new Date(now).toISOString(),
+    expiresAt: new Date(now + ttlMs).toISOString(),
+    decidedAt: null,
+    decidedBy: null,
+    decisionNote: null,
+    grillSessionId: null,
+    grillSpecPath: input.grillSpecPath ? String(input.grillSpecPath) : null,
+  };
+  const list = expireStaleApprovals(now, options);
+  list.push(item);
+  saveApprovals(list, options);
+  approvalBus.emit('created', item);
+  return item;
+}
+
+// Patch mutable display fields (used by the Chicken-Grill bridge to attach a
+// grill session and, once cooked, a spec path).
+function updateApproval(id, patch = {}, options = {}) {
+  const list = loadApprovals(options);
+  const index = list.findIndex((a) => a.id === id);
+  if (index < 0) {
+    const err = new Error(`Approval not found: ${id}`);
+    err.statusCode = 404;
+    throw err;
+  }
+  const allowed = ['grillSessionId', 'grillSpecPath', 'context'];
+  for (const key of allowed) {
+    if (Object.prototype.hasOwnProperty.call(patch, key)) {
+      list[index][key] = patch[key];
+    }
+  }
+  saveApprovals(list, options);
+  return list[index];
+}
+
+// Resolve whether a token caller may decide this approval.
+function assertAuthority(item, { authType, actor, actorRole }) {
+  const type = String(authType || '');
+  if (!VALID_AUTH_TYPES.has(type)) {
+    const err = new Error(`unsupported authType: ${type || '(none)'}`);
+    err.statusCode = 403;
+    throw err;
+  }
+  if (type === 'passkey') return;
+  // Token authority from here down.
+  if (item.riskClass === 'big-decision') {
+    const err = new Error('big-decision approvals require human passkey session');
+    err.statusCode = 403;
+    throw err;
+  }
+  const normalizedActor = String(actor || '').toLowerCase();
+  const isResidentOperator = normalizedActor === 'hermita' || String(actorRole || '') === 'resident-operator';
+  if (item.host !== 'ovh') {
+    const err = new Error(`routine approvals on host=${item.host} require human passkey session`);
+    err.statusCode = 403;
+    throw err;
+  }
+  if (!isResidentOperator) {
+    const err = new Error('token approval requires the Hermita resident-operator token on host=ovh');
+    err.statusCode = 403;
+    throw err;
+  }
+}
+
+function decideApproval({
+  id,
+  decision,
+  actor,
+  authType,
+  actorRole,
+  actorHostScope,
+  note,
+  grillSpecPath,
+  now,
+  options = {},
+  deps = {},
+} = {}) {
+  if (!VALID_DECISIONS.has(decision)) {
+    const err = new Error('decision must be approved or denied');
+    err.statusCode = 400;
+    throw err;
+  }
+  const at = Number.isFinite(now) ? now : Date.now();
+  const list = expireStaleApprovals(at, options);
+  const item = list.find((a) => a.id === id);
+  if (!item) {
+    const err = new Error(`Approval not found: ${id}`);
+    err.statusCode = 404;
+    throw err;
+  }
+  if (item.status !== 'pending') {
+    const err = new Error(`Approval ${id} is already ${item.status}`);
+    err.statusCode = 409;
+    throw err;
+  }
+
+  assertAuthority(item, { authType, actor, actorRole });
+
+  item.status = decision;
+  item.decidedAt = new Date(at).toISOString();
+  item.decidedBy = String(
+    actor || (authType === 'passkey' ? 'operator-passkey' : 'unknown')
+  );
+  item.actorHostScope = actorHostScope ? String(actorHostScope) : null;
+  item.decisionNote = note ? String(note) : null;
+  if (grillSpecPath) item.grillSpecPath = String(grillSpecPath);
+  saveApprovals(list, options);
+  appendDecisionLog({ event: 'decision', ...item }, options);
+  approvalBus.emit(`decided:${item.id}`, item);
+
+  maybeResumeAfterDecision(item, { options, deps });
+  return item;
+}
+
+// If the worker behind this approval is hibernated, wake it up. Best-effort:
+// a resume failure must never undo or block the recorded decision.
+function maybeResumeAfterDecision(item, { options = {}, deps = {} } = {}) {
+  let worker = null;
+  try {
+    worker = findWorkerForApproval(item, options);
+  } catch {
+    worker = null;
+  }
+  const forced = Boolean(deps.forceResume);
+  if (!forced && !(worker && worker.hibernated === true)) return null;
+  const promise = resumeHibernatedWorker(item, { options, deps, worker });
+  pendingResumes.set(item.id, promise);
+  promise.catch(() => {});
+  return promise;
+}
+
+// --- worker registry patching ---------------------------------------------
+
+// Registry records may be a bare array or a { workers: [...] } object; preserve
+// whichever container the file already used and never touch unknown fields.
+function readRegistryDoc(options = {}) {
+  const file = registryFile(options);
+  const doc = readJsonFile(file, null);
+  if (Array.isArray(doc)) return { file, workers: doc, container: 'array', extra: {} };
+  if (doc && Array.isArray(doc.workers)) {
+    const extra = { ...doc };
+    delete extra.workers;
+    return { file, workers: doc.workers, container: 'object', extra };
+  }
+  return {
+    file,
+    workers: [],
+    container: 'object',
+    extra: doc && isPlainObject(doc) ? doc : {},
+  };
+}
+
+function writeRegistryDoc({ file, workers, container, extra }) {
+  const doc = container === 'array' ? workers : { ...extra, workers };
+  writeAtomic(file, JSON.stringify(doc, null, 2) + '\n');
+}
+
+function patchWorker(workerId, patch, options = {}) {
+  const doc = readRegistryDoc(options);
+  const index = doc.workers.findIndex((w) => w && w.id === workerId);
+  if (index < 0) return null;
+  const next = { ...doc.workers[index], ...patch };
+  doc.workers[index] = next;
+  writeRegistryDoc(doc);
+  return next;
+}
+
+function findWorkerForApproval(approval, options = {}) {
+  if (!approval) return null;
+  const doc = readRegistryDoc(options);
+  const byPending = doc.workers.find((w) => w && w.pendingApprovalId === approval.id);
+  if (byPending) return byPending;
+  return doc.workers.find((w) => w && w.id === approval.agentId) || null;
+}
+
+// Mark a worker as parked on an approval. Called by `request` (waiting-approval)
+// and again by `wait` with hibernated true once the 60s poll is exhausted.
+function markWorkerWaitingApproval(workerId, approval, options = {}) {
+  const id = String(workerId || (approval && approval.agentId) || '');
+  if (!id) return { ok: false, error: 'worker id is required' };
+  const now = Number.isFinite(options.now) ? options.now : Date.now();
+  const when = new Date(now).toISOString();
+  const doc = readRegistryDoc(options);
+  const index = doc.workers.findIndex((w) => w && w.id === id);
+  const patch = {
+    state: 'waiting-approval',
+    hibernated: options.hibernated === true,
+    rssKb: options.hibernated === true ? 0 : null,
+    pendingApprovalId: approval ? approval.id : null,
+    updatedAt: when,
+    lastHeartbeat: when,
+  };
+  let worker;
+  if (index >= 0) {
+    worker = { ...doc.workers[index], ...patch };
+    doc.workers[index] = worker;
+  } else {
+    worker = {
+      id,
+      owner: approval ? approval.owner : null,
+      host: approval ? approval.host : null,
+      task: approval ? approval.action : null,
+      session: null,
+      kind: null,
+      pid: null,
+      command: approval ? approval.command.join(' ') : null,
+      cwd: approval ? approval.cwd : null,
+      state: 'waiting-approval',
+      mode: 'headless',
+      hibernated: options.hibernated === true,
+      rssKb: options.hibernated === true ? 0 : null,
+      pendingApprovalId: approval ? approval.id : null,
+      startedAt: when,
+      lastHeartbeat: when,
+      updatedAt: when,
+      source: 'reported',
+    };
+    doc.workers.push(worker);
+  }
+  writeRegistryDoc(doc);
+  return { ok: true, worker };
+}
+
+function buildResumeTask(approval) {
+  const lines = [
+    `Approval ${approval.id} for "${approval.action}" was ${approval.status} by ${approval.decidedBy}.`,
+  ];
+  if (approval.decisionNote) lines.push(`Operator note: ${approval.decisionNote}`);
+  if (approval.grillSpecPath) {
+    lines.push(`Cooked Chicken-Grill spec: ${approval.grillSpecPath}`);
+    lines.push('Follow the spec above; it overrides the original action.');
+  }
+  lines.push('Continue your task with this decision applied.');
+  return lines.join('\n');
+}
+
+// Wake a hibernated worker from its stored session id. Prefers a
+// runner.resumeAfterApproval hook when present; otherwise falls back to the
+// public runner.spawnHeadless API.
+async function resumeHibernatedWorker(approval, { options = {}, deps = {}, worker = null } = {}) {
+  const w = worker || findWorkerForApproval(approval, options);
+  const task = buildResumeTask(approval);
+  const resumeFn = deps.resumeAfterApproval
+    || (runner && typeof runner.resumeAfterApproval === 'function' ? runner.resumeAfterApproval : null);
+
+  let out;
+  if (typeof resumeFn === 'function') {
+    out = await resumeFn(w, approval, { task });
+  } else {
+    const spawnFn = deps.spawnHeadless || (runner && runner.spawnHeadless);
+    if (typeof spawnFn !== 'function') {
+      return { ok: false, error: 'no headless runner available to resume the worker' };
+    }
+    const spawnOpts = {
+      id: approval.agentId,
+      kind: (w && w.kind) || 'opencode',
+      session: w ? w.session : null,
+      task,
+      cwd: (w && w.cwd) || approval.cwd,
+      host: (w && w.host) || approval.host,
+      owner: (w && w.owner) || approval.owner,
+      registryFile: registryFile(options),
+      logsDir: logsDir(options),
+    };
+    out = await spawnFn(spawnOpts, deps.spawnDeps || {});
+  }
+
+  if (!out || out.error) {
+    return { ok: false, error: (out && out.error) || 'resume failed' };
+  }
+
+  // Un-hibernate the worker and point it at the freshly spawned pid.
+  try {
+    patchWorker(approval.agentId, {
+      state: 'working',
+      hibernated: false,
+      pendingApprovalId: null,
+      pid: Number.isFinite(out.pid) ? out.pid : null,
+      rssKb: null,
+      updatedAt: new Date().toISOString(),
+      lastHeartbeat: new Date().toISOString(),
+    }, options);
+  } catch {
+    // The resume itself succeeded; a registry patch failure is not fatal.
+  }
+
+  return { ok: true, id: out.id || approval.agentId, pid: out.pid || null, task };
+}
+
+// --- waiting ---------------------------------------------------------------
+
+// In-process wait (used by the dashboard long-poll): resolve on the next
+// decision event for this id, on a file change if another process decides, or
+// when the timeout elapses (returning the still-pending approval).
+function waitForApproval(id, timeoutMs = DEFAULT_WAIT_MS, options = {}) {
+  return new Promise((resolve) => {
+    const list = expireStaleApprovals(Date.now(), options);
+    const existing = list.find((a) => a.id === id);
+    if (!existing || existing.status !== 'pending') {
+      return resolve(existing || null);
+    }
+
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearInterval(poller);
+      approvalBus.removeListener(`decided:${id}`, onDecide);
+      resolve(value);
+    };
+
+    function onDecide(updated) {
+      finish(updated);
+    }
+
+    const poller = setInterval(() => {
+      const current = expireStaleApprovals(Date.now(), options).find((a) => a.id === id);
+      if (current && current.status !== 'pending') finish(current);
+    }, Math.max(250, Math.min(1000, timeoutMs)));
+
+    const timer = setTimeout(() => {
+      const current = expireStaleApprovals(Date.now(), options).find((a) => a.id === id);
+      finish(current || existing);
+    }, timeoutMs);
+
+    approvalBus.once(`decided:${id}`, onDecide);
+  });
+}
+
+// Cross-process wait (used by the CLI): poll the approvals file so a decision
+// made by the dashboard or another CLI is observed. Returns the approval once
+// it is no longer pending, or the still-pending approval at the deadline.
+function waitForApprovalFile(id, { timeoutMs = DEFAULT_WAIT_MS, pollMs = 1000, options = {} } = {}) {
+  return new Promise((resolve) => {
+    const deadline = Date.now() + Math.max(0, timeoutMs);
+    const interval = Math.max(20, Number(pollMs) || 1000);
+
+    const check = () => {
+      const current = expireStaleApprovals(Date.now(), options).find((a) => a.id === id);
+      if (!current) {
+        clearInterval(timer);
+        return resolve(null);
+      }
+      if (current.status !== 'pending' || Date.now() >= deadline) {
+        clearInterval(timer);
+        return resolve(current);
+      }
+      return null;
+    };
+
+    const timer = setInterval(check, interval);
+    check();
+  });
+}
+
+// --- CLI -------------------------------------------------------------------
+
+const USAGE = [
+  'usage: roostr approval request --agent <id> --action <text> [--risk routine|big-decision] [--host ovh|mac]',
+  '       [--command <cmd>] [--cwd <dir>] [--context <text>] [--owner <name>] [--ttl-ms <n>] [--json]',
+  '       roostr approval wait <id> [--timeout-sec 60] [--worker <id>] [--poll-ms 1000] [--json]',
+  '       roostr approval decide <id> --decision approved|denied [--actor <name>] [--auth passkey|token]',
+  '       [--role resident-operator] [--host-scope ovh|mac] [--note <text>] [--grill-spec <path>] [--json]',
+  '       roostr approval list [--status pending|all] [--json]',
+].join('\n');
+
+function parseFlags(argv) {
+  const flags = { _: [] };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--json') { flags.json = true; continue; }
+    if (a === '-h' || a === '--help') { flags.help = true; continue; }
+    if (a.startsWith('--')) {
+      let key;
+      let val;
+      const eq = a.indexOf('=');
+      if (eq > 0) {
+        key = a.slice(2, eq);
+        val = a.slice(eq + 1);
+      } else {
+        key = a.slice(2);
+        val = argv[i + 1];
+        if (val === undefined || val.startsWith('--')) return { error: `${a} needs a value` };
+        i++;
+      }
+      flags[key] = val;
+      continue;
+    }
+    flags._.push(a);
+  }
+  return flags;
+}
+
+function sortApprovals(list) {
+  const rank = (a) => (a.riskClass === 'big-decision' ? 0 : 1);
+  return list.slice().sort((a, b) => {
+    const ra = rank(a);
+    const rb = rank(b);
+    if (ra !== rb) return ra - rb;
+    const ta = Date.parse(a.requestedAt || '') || 0;
+    const tb = Date.parse(b.requestedAt || '') || 0;
+    if (ta !== tb) return ta - tb;
+    return String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0;
+  });
+}
+
+function printApprovalLine(a) {
+  return [
+    a.id,
+    `risk=${a.riskClass}`,
+    `host=${a.host}`,
+    `status=${a.status}`,
+    `agent=${a.agentId}`,
+    `action=${a.action}`,
+  ].join(' ');
+}
+
+function parseOptions(deps) {
+  if (deps.dir) return { dir: deps.dir };
+  if (deps.env) return { env: deps.env };
+  return {};
+}
+
+async function cmdRequest(args, deps, out, err) {
+  const flags = parseFlags(args);
+  if (flags.error) { err.write(`roostr approval: ${flags.error}\n`); return 2; }
+  if (flags.help) { out.write(`${USAGE}\n`); return 0; }
+  const options = { ...parseOptions(deps) };
+  try {
+    const approval = createApproval({
+      agentId: flags.agent || flags['agent-id'],
+      action: flags.action,
+      owner: flags.owner,
+      host: flags.host,
+      riskClass: flags.risk || flags['risk-class'],
+      command: flags.command,
+      cwd: flags.cwd,
+      context: flags.context,
+      ttlMs: flags['ttl-ms'],
+    }, options);
+    // A worker is parked on the approval while it polls.
+    markWorkerWaitingApproval(approval.agentId, approval, { ...options, hibernated: false });
+    if (flags.json) out.write(`${JSON.stringify(approval, null, 2)}\n`);
+    else out.write(`${approval.id}\n`);
+    return 0;
+  } catch (e) {
+    err.write(`roostr approval request: ${e.message}\n`);
+    return e.statusCode === 400 ? 2 : 1;
+  }
+}
+
+async function cmdWait(args, deps, out, err) {
+  const flags = parseFlags(args);
+  if (flags.error) { err.write(`roostr approval: ${flags.error}\n`); return 2; }
+  if (flags.help) { out.write(`${USAGE}\n`); return 0; }
+  const id = flags._[0];
+  if (!id) { err.write(`roostr approval wait: <id> is required\n${USAGE}\n`); return 2; }
+  const options = { ...parseOptions(deps) };
+  const timeoutSec = Number(flags['timeout-sec']);
+  const timeoutMs = Number.isFinite(timeoutSec) && timeoutSec >= 0 ? timeoutSec * 1000 : DEFAULT_WAIT_MS;
+  const pollMs = Number(flags['poll-ms']) > 0 ? Number(flags['poll-ms']) : 1000;
+
+  let item = getApproval(id, options);
+  if (!item) { err.write(`roostr approval wait: unknown approval ${id}\n`); return 1; }
+
+  const hibernate = () => {
+    const workerId = flags.worker || item.agentId;
+    markWorkerWaitingApproval(workerId, item, { ...options, hibernated: true });
+    if (flags.json) {
+      out.write(`${JSON.stringify({ hibernated: true, id: item.id, worker: workerId }, null, 2)}\n`);
+    } else {
+      out.write(`HIBERNATED_FOR_APPROVAL ${item.id}\n`);
+    }
+    return 0;
+  };
+
+  // A big-decision never fast-polls: the heavy process exits immediately.
+  if (item.riskClass === 'big-decision') return hibernate();
+
+  const waiter = deps.waitForApprovalFile || waitForApprovalFile;
+  item = await waiter(id, { timeoutMs, pollMs, options }) || item;
+  if (item.status !== 'pending') {
+    if (flags.json) out.write(`${JSON.stringify(item, null, 2)}\n`);
+    else out.write(`${JSON.stringify(item)}\n`);
+    return item.status === 'approved' ? 0 : 2;
+  }
+  return hibernate();
+}
+
+async function cmdDecide(args, deps, out, err) {
+  const flags = parseFlags(args);
+  if (flags.error) { err.write(`roostr approval: ${flags.error}\n`); return 2; }
+  if (flags.help) { out.write(`${USAGE}\n`); return 0; }
+  const id = flags._[0];
+  if (!id) { err.write(`roostr approval decide: <id> is required\n${USAGE}\n`); return 2; }
+  const options = { ...parseOptions(deps) };
+  const decideFn = deps.decideApproval || decideApproval;
+  try {
+    const item = decideFn({
+      id,
+      decision: flags.decision,
+      actor: flags.actor,
+      authType: flags.auth || 'passkey',
+      actorRole: flags.role,
+      actorHostScope: flags['host-scope'],
+      note: flags.note,
+      grillSpecPath: flags['grill-spec'],
+      options,
+      deps,
+    });
+    const pending = pendingResumes.get(id);
+    if (pending) await pending.catch(() => {});
+    if (flags.json) out.write(`${JSON.stringify(item, null, 2)}\n`);
+    else out.write(`${item.id} ${item.status} by ${item.decidedBy}\n`);
+    return 0;
+  } catch (e) {
+    err.write(`roostr approval decide: ${e.message}\n`);
+    return e.statusCode ? 2 : 1;
+  }
+}
+
+async function cmdList(args, deps, out, err) {
+  const flags = parseFlags(args);
+  if (flags.error) { err.write(`roostr approval: ${flags.error}\n`); return 2; }
+  if (flags.help) { out.write(`${USAGE}\n`); return 0; }
+  const options = { ...parseOptions(deps) };
+  const status = flags.status === 'pending' ? 'pending' : 'all';
+  expireStaleApprovals(Date.now(), options);
+  let items = loadApprovals(options);
+  if (status === 'pending') items = items.filter((a) => a.status === 'pending');
+  items = sortApprovals(items);
+  const decisions = readDecisionLog(50, options);
+  if (flags.json) {
+    out.write(`${JSON.stringify({ approvals: items, decisions }, null, 2)}\n`);
+    return 0;
+  }
+  if (items.length === 0) out.write('no approvals\n');
+  else out.write(items.map(printApprovalLine).join('\n') + '\n');
+  return 0;
+}
+
+async function main(argv = [], deps = {}) {
+  const out = deps.stdout || process.stdout;
+  const err = deps.stderr || process.stderr;
+  const args = Array.isArray(argv) ? argv : [];
+  const sub = args[0] && !args[0].startsWith('-') ? args[0] : 'list';
+  const rest = sub === 'list' ? args : args.slice(1);
+  if (sub === 'request') return cmdRequest(rest, deps, out, err);
+  if (sub === 'wait') return cmdWait(rest, deps, out, err);
+  if (sub === 'decide') return cmdDecide(rest, deps, out, err);
+  if (sub === 'list') return cmdList(rest, deps, out, err);
+  err.write(`roostr approval: unknown subcommand ${sub}\n${USAGE}\n`);
+  return 2;
+}
+
+module.exports = {
+  DEFAULT_TTL_MS,
+  DEFAULT_WAIT_MS,
+  VALID_RISK_CLASSES,
+  VALID_STATUSES,
+  approvalBus,
+  pendingResumes,
+  approvalsFile,
+  decisionsFile,
+  registryFile,
+  loadApprovals,
+  saveApprovals,
+  appendDecisionLog,
+  readDecisionLog,
+  getApproval,
+  expireStaleApprovals,
+  createApproval,
+  updateApproval,
+  decideApproval,
+  waitForApproval,
+  waitForApprovalFile,
+  findWorkerForApproval,
+  markWorkerWaitingApproval,
+  resumeHibernatedWorker,
+  buildResumeTask,
+  sortApprovals,
+  main,
+  USAGE,
+};

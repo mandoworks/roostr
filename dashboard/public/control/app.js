@@ -49,6 +49,7 @@
     sessionsData: null,
     museData: null,
     registryData: null,
+    approvalsData: null,
     sortByRam: false,
     snapshotTimer: null,
     paneTimer: null,
@@ -1629,6 +1630,209 @@
     renderRegistry();
   }
 
+  function riskBadge(riskClass) {
+    const span = document.createElement('span');
+    const big = riskClass === 'big-decision';
+    span.className = `risk-badge ${big ? 'risk-big' : 'risk-routine'}`;
+    span.textContent = big ? 'BIG-DECISION' : 'ROUTINE';
+    return span;
+  }
+
+  function hostBadge(host) {
+    const span = document.createElement('span');
+    const mac = host === 'mac';
+    span.className = `host-badge ${mac ? 'host-mac' : 'host-ovh'}`;
+    span.textContent = mac ? 'MAC' : 'OVH';
+    return span;
+  }
+
+  function approvalCommandPreview(a) {
+    const cmd = Array.isArray(a.command) ? a.command.join(' ') : String(a.command || '');
+    return cmd || a.action || '';
+  }
+
+  function renderDecisionLog(decisions) {
+    const container = document.getElementById('decision-log-content');
+    if (!container) return;
+    container.textContent = '';
+    const rows = Array.isArray(decisions) ? decisions.slice().reverse() : [];
+    if (rows.length === 0) {
+      const empty = document.createElement('span');
+      empty.className = 'muted';
+      empty.textContent = 'No decisions recorded yet.';
+      container.appendChild(empty);
+      return;
+    }
+    const table = document.createElement('table');
+    table.className = 'monitor-table';
+    const thead = document.createElement('thead');
+    const headRow = document.createElement('tr');
+    for (const heading of ['Time', 'ID', 'Status', 'Decided by', 'Note']) {
+      const th = document.createElement('th');
+      th.textContent = heading;
+      headRow.appendChild(th);
+    }
+    thead.appendChild(headRow);
+    table.appendChild(thead);
+    const tbody = document.createElement('tbody');
+    for (const d of rows) {
+      const row = document.createElement('tr');
+      const values = [
+        d.decidedAt ? new Date(d.decidedAt).toLocaleTimeString() : '-',
+        d.id || '-',
+        d.status || '-',
+        d.decidedBy || '-',
+        d.decisionNote || '-',
+      ];
+      for (const value of values) {
+        const td = document.createElement('td');
+        td.textContent = value;
+        row.appendChild(td);
+      }
+      tbody.appendChild(row);
+    }
+    table.appendChild(tbody);
+    container.appendChild(table);
+  }
+
+  function buildApprovalCard(a) {
+    const card = document.createElement('div');
+    card.className = 'approval-card';
+
+    const head = document.createElement('div');
+    head.className = 'approval-head';
+    head.appendChild(riskBadge(a.riskClass));
+    head.appendChild(hostBadge(a.host));
+    const agent = document.createElement('span');
+    agent.className = 'approval-agent';
+    agent.textContent = a.agentId || '-';
+    head.appendChild(agent);
+    const when = document.createElement('span');
+    when.className = 'muted';
+    when.textContent = `${a.status || '-'} · ${formatAge(a.requestedAt)} ago`;
+    head.appendChild(when);
+    card.appendChild(head);
+
+    const action = document.createElement('div');
+    action.className = 'approval-action';
+    action.textContent = a.action || '';
+    card.appendChild(action);
+
+    const detail = document.createElement('pre');
+    detail.className = 'approval-detail';
+    detail.textContent = `command: ${approvalCommandPreview(a)}\ncwd: ${a.cwd || '-'}`;
+    card.appendChild(detail);
+
+    if (a.context && a.context.summary) {
+      const ctx = document.createElement('div');
+      ctx.className = 'muted approval-context';
+      ctx.textContent = a.context.summary;
+      card.appendChild(ctx);
+    }
+
+    if (a.grillSessionId) {
+      const grill = document.createElement('div');
+      grill.className = 'muted';
+      grill.textContent = `Chicken-Grill session: ${a.grillSessionId}${a.grillSpecPath ? ` (spec: ${a.grillSpecPath})` : ''}`;
+      card.appendChild(grill);
+    }
+
+    if (a.status === 'pending') {
+      const actions = document.createElement('div');
+      actions.className = 'approval-actions';
+      const note = document.createElement('input');
+      note.type = 'text';
+      note.className = 'approval-note';
+      note.maxLength = 280;
+      note.placeholder = 'Optional note';
+      actions.appendChild(note);
+      actions.appendChild(buildWorkerAction('Approve', 'primary', () => decideApprovalRequest(a.id, 'approved', note.value)));
+      actions.appendChild(buildWorkerAction('Deny', 'danger', () => decideApprovalRequest(a.id, 'denied', note.value)));
+      actions.appendChild(buildWorkerAction('Grill First', '', () => grillApproval(a.id)));
+      card.appendChild(actions);
+    } else {
+      const decided = document.createElement('div');
+      decided.className = 'muted';
+      decided.textContent = `decided by ${a.decidedBy || '-'}${a.decisionNote ? `: ${a.decisionNote}` : ''}`;
+      card.appendChild(decided);
+    }
+
+    return card;
+  }
+
+  function renderApprovals() {
+    const content = document.getElementById('approvals-content');
+    const statusEl = document.getElementById('approvals-status');
+    const countEl = document.getElementById('approvals-count');
+    if (!content) return;
+    content.textContent = '';
+
+    const data = state.approvalsData;
+    if (!data) {
+      if (countEl) countEl.textContent = '0';
+      if (statusEl) statusEl.textContent = 'Approvals endpoint unavailable.';
+      const msg = document.createElement('span');
+      msg.className = 'muted';
+      msg.textContent = 'Approvals unavailable.';
+      content.appendChild(msg);
+      renderDecisionLog([]);
+      return;
+    }
+
+    const approvals = Array.isArray(data.approvals) ? data.approvals.slice() : [];
+    const pending = approvals.filter((a) => a.status === 'pending');
+    if (countEl) countEl.textContent = String(pending.length);
+    if (statusEl) {
+      statusEl.textContent = `${pending.length} pending / ${approvals.length} shown at ${new Date().toLocaleTimeString()}`;
+    }
+    renderDecisionLog(data.decisions);
+
+    if (approvals.length === 0) {
+      const empty = document.createElement('span');
+      empty.className = 'muted';
+      empty.textContent = 'No approvals.';
+      content.appendChild(empty);
+      return;
+    }
+    for (const a of approvals) {
+      content.appendChild(buildApprovalCard(a));
+    }
+  }
+
+  async function decideApprovalRequest(id, decision, note) {
+    try {
+      await apiFetch(`/agents/api/approvals/${encodeURIComponent(id)}/decide`, {
+        method: 'POST',
+        body: JSON.stringify({ decision, note: note || null }),
+      });
+      await refreshApprovals();
+      refreshAuditIfOpen();
+    } catch {
+      // Error banner handled by apiFetch.
+    }
+  }
+
+  async function grillApproval(id) {
+    try {
+      const res = await apiFetch(`/agents/api/approvals/${encodeURIComponent(id)}/grill`, {
+        method: 'POST',
+        body: '{}',
+      });
+      await refreshApprovals();
+      if (res && res.coopBoardUrl) {
+        window.open(res.coopBoardUrl, '_blank', 'noopener');
+      }
+    } catch {
+      // Error banner handled by apiFetch.
+    }
+  }
+
+  async function refreshApprovals() {
+    const data = await optionalGet('/agents/api/approvals?status=all');
+    state.approvalsData = data || null;
+    renderApprovals();
+  }
+
   async function refreshMuse() {
     const data = await optionalGet('/agents/api/muse');
     if (!data) return;
@@ -2291,6 +2495,27 @@
       });
     }
 
+    const approvalsDetails = document.getElementById('approvals-details');
+    if (approvalsDetails) {
+      approvalsDetails.addEventListener('toggle', () => {
+        if (approvalsDetails.open) refreshApprovals();
+      });
+    }
+
+    const approvalsRefreshBtn = document.getElementById('approvals-refresh-btn');
+    if (approvalsRefreshBtn) {
+      approvalsRefreshBtn.addEventListener('click', refreshApprovals);
+    }
+
+    const decisionLogDetails = document.getElementById('decision-log-details');
+    if (decisionLogDetails) {
+      decisionLogDetails.addEventListener('toggle', () => {
+        if (decisionLogDetails.open) {
+          renderDecisionLog(state.approvalsData ? state.approvalsData.decisions : []);
+        }
+      });
+    }
+
     const registryRefreshBtn = document.getElementById('registry-refresh-btn');
     if (registryRefreshBtn) {
       registryRefreshBtn.addEventListener('click', refreshRegistry);
@@ -2311,11 +2536,13 @@
     refreshSessions();
     refreshMuse();
     refreshRegistry();
+    refreshApprovals();
     state.snapshotTimer = setInterval(() => {
       refreshState();
       refreshSessions();
       refreshMuse();
       refreshRegistry();
+      refreshApprovals();
     }, STATE_POLL_MS);
   });
 })();
