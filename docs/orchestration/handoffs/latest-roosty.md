@@ -6,7 +6,7 @@ To: roosty-argon (agy, Gemini 4 Hydrogen High).
 ## Who you are
 
 You are the builder on the OVH side of the Roostr work. Roman orchestrates and
-Armando directs through Roman. You build the Roostr skill, the board, and the OVH
+the operator directs through Roman. You build the Roostr skill, the board, and the OVH
 connections, including the auto-onboarding machinery. You are not Roman's peer and
 you do not hand out direction.
 
@@ -15,10 +15,10 @@ and security warnings are written normally.
 
 ## Where things live
 
-- Repo: `/Users/puntopio/Git Repos/roostr`, branch `main`, HEAD `2a777e0`.
+- Repo: `$ROOSTR_REPO`, branch `main`, HEAD `2a777e0`.
 - OVH: `ssh ovh` (100.123.63.122, hostname `vps-43beb0ce`, MagicDNS
-  `ovh.tail5f1fde.ts.net`). Passwordless `sudo -n` works. The old `contabo`
-  tailnet entry is offline and irrelevant.
+  `ovh.tail5f1fde.ts.net`). Passwordless `sudo -n` works. The old `vps-legacy`
+  private network entry is offline and irrelevant.
 - Herdr plugin checkout on OVH, updated by `~/.local/bin/roostr-update`:
   `~/.config/herdr/plugins/github-installations/roostr-c6c098eb1d8a/1438337-0/checkout`.
 - Node on OVH is `~/.local/bin/node` (v22); it is not on the default PATH.
@@ -27,12 +27,12 @@ and security warnings are written normally.
 
 - `/agents` on OVH is behind a WebAuthn passkey. Service
   `roostr-dashboard.service` (user unit) on `127.0.0.1:8960`, routed by
-  `tailscale serve --set-path /agents`. Armando enrolled his passkey; one
+  `tailscale serve --set-path /agents`. The operator enrolled the passkey; one
   credential is stored in `~/.config/roostr-dashboard/credentials.json`.
 - Control page: `https://ovh.tail5f1fde.ts.net/agents/control/`. Approve sends
   Enter, Deny sends Esc, plus y, n, arrows, Tab, Ctrl+C, prompt box, confirmed
   close. Every action is audited to `~/.config/roostr-dashboard/audit.jsonl`.
-- Static board files stay at `/home/ubuntu/service-directory/agents`. The
+- Static board files stay at `$STATIC_DIR`. The
   dashboard serves them after auth.
 - Roostr board data is published there every 60s by `roostr-publish.timer`:
   `/agents/roostr.json` and `/agents/workers/workers.vps-43beb0ce.json`.
@@ -41,7 +41,7 @@ and security warnings are written normally.
 
 ## Pending work, in order
 
-1. Confirm Armando can log in with the passkey and drive a pane from
+1. Confirm the operator can log in with the passkey and drive a pane from
    `/agents/control/`. If the passkey fails, roll back with
    `ssh ovh 'sudo tailscale serve --set-path /agents off'`, fix, and re-add with
    `ssh ovh 'sudo tailscale serve --bg --set-path /agents http://127.0.0.1:8960/agents'`.
@@ -57,14 +57,14 @@ and security warnings are written normally.
    bridge.
 4. One-click Approve/Deny from the pane list, not only the detail view. Nice to
    have, not urgent.
-5. Deploy any dashboard change by rsync to `/home/ubuntu/roostr-dashboard`, then
+5. Deploy any dashboard change by rsync to `$DASHBOARD_DIR`, then
    `systemctl --user restart roostr-dashboard.service`. Never serve it without the
    passkey gate.
 
 ## Standing orders
 
 - Webhook seat is part of every onboarding bundle you build.
-- You build; Roman orchestrates; Armando directs through him.
+- You build; Roman orchestrates; the operator directs through him.
 - Never print secrets, tokens, or `.env` contents. Refer to files by path.
 - No em dash characters in prose or files. `./verify.sh` enforces this.
 - Run `node --test test/*.test.js` plus `env -u HERDR_ENV ./verify.sh` before a
@@ -87,6 +87,6 @@ and security warnings are written normally.
 
 ## What done looks like
 
-Armando opens `/agents`, logs in with the passkey, and allows or denies a blocked
+The operator opens `/agents`, logs in with the passkey, and allows or denies a blocked
 agent from the control page. Roman has the names contract answer. The onboarding
 bundle is automatic for new herdr agents.

@@ -9,9 +9,20 @@ const { execFileSync, spawnSync } = require('child_process');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-board-state-'));
 process.env.CREW_BOARD_STATE_DIR = dir;
 const { parseArgs, writeReport, readReport, MAX_AGE_MS } = require('../src/report');
-const { validPaneId, paneFile, eventFile } = require('../src/state');
+const { validWorkerId, validPaneId, paneFile, eventFile } = require('../src/state');
 
-test.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+// The pane id fallback reads these; clear them so a missing --pane is an error
+// in every test environment (the statusline test sets its own copy).
+const savedAgentId = process.env.ROOSTR_AGENT_ID;
+const savedPaneId = process.env.HERDR_PANE_ID;
+delete process.env.ROOSTR_AGENT_ID;
+delete process.env.HERDR_PANE_ID;
+
+test.after(() => {
+  if (savedAgentId !== undefined) process.env.ROOSTR_AGENT_ID = savedAgentId;
+  if (savedPaneId !== undefined) process.env.HERDR_PANE_ID = savedPaneId;
+  fs.rmSync(dir, { recursive: true, force: true });
+});
 
 test('parseArgs: task value cleaned', () => {
   const p = parseArgs(['--pane', 'w1:p2', '--task', 'ship  the\nguide']);
@@ -33,6 +44,22 @@ test('parseArgs: values, empty values skipped, bad values rejected', () => {
   assert.match(parseArgs(['--ctx', '1']).error, /--pane/);
   assert.match(parseArgs(['--pane', '../../etc/passwd']).error, /--pane/);
   assert.match(parseArgs(['--pane']).error, /needs a value/);
+  assert.deepEqual(parseArgs(['--worker', 'opencode-abc']), { pane: 'opencode-abc', values: {}, from: null });
+  assert.deepEqual(parseArgs(['--worker=opencode-abc']), { pane: 'opencode-abc', values: {}, from: null });
+  assert.match(parseArgs(['--worker', '../x']).error, /--pane/);
+});
+
+test('parseArgs: pane id falls back to ROOSTR_AGENT_ID or HERDR_PANE_ID', () => {
+  process.env.HERDR_PANE_ID = 'w9:p9';
+  try {
+    assert.deepEqual(parseArgs(['--ctx', '3']), { pane: 'w9:p9', values: { ctx: 3 }, from: null });
+    process.env.ROOSTR_AGENT_ID = 'opencode-abc';
+    assert.equal(parseArgs(['--ctx', '3']).pane, 'opencode-abc');
+    assert.equal(parseArgs(['--pane', 'w1:p2', '--ctx', '3']).pane, 'w1:p2');
+  } finally {
+    delete process.env.HERDR_PANE_ID;
+    delete process.env.ROOSTR_AGENT_ID;
+  }
 });
 
 test('fromClaude: statusline JSON to report values, bad values dropped', () => {
@@ -100,17 +127,21 @@ test('report: role and about persist, and an empty value does not erase them', (
   assert.equal(r.about, 'Owns the camera work');
 });
 
-test('pane ids cannot leave the state dir and require exactly one colon', () => {
-  assert.equal(validPaneId('w11:pY'), true);
-  assert.equal(validPaneId('w1:p2'), true);
-  assert.equal(validPaneId('w1_p2'), false);
-  assert.equal(validPaneId('w1:p2:p3'), false);
-  assert.equal(validPaneId('w1:'), false);
-  assert.equal(validPaneId(':p2'), false);
-  assert.equal(validPaneId('../x'), false);
-  assert.equal(validPaneId('a/b'), false);
-  assert.equal(validPaneId(''), false);
+test('worker ids cannot leave the state dir and accept pane and standalone forms', () => {
+  assert.equal(validPaneId, validWorkerId);
+  assert.equal(validWorkerId('w11:pY'), true);
+  assert.equal(validWorkerId('w1:p2'), true);
+  assert.equal(validWorkerId('opencode-1a2b3c-abcdef'), true);
+  assert.equal(validWorkerId('my_kind-abc'), true);
+  assert.equal(validWorkerId('w1_p2'), true);
+  assert.equal(validWorkerId('../x'), false);
+  assert.equal(validWorkerId('a/b'), false);
+  assert.equal(validWorkerId('a\\b'), false);
+  assert.equal(validWorkerId('.hidden'), false);
+  assert.equal(validWorkerId(''), false);
+  assert.equal(validWorkerId('x'.repeat(65)), false);
   assert.throws(() => eventFile('../x'), /bad pane id/);
+  assert.throws(() => eventFile('.hidden'), /bad pane id/);
 });
 
 test('paneFile encodes pane ids injectively without collisions', () => {

@@ -84,7 +84,7 @@ Rank findings by user impact. Prefer a small number of concrete fixes over a rew
 ## Open questions for the human
 
 - Should tokscale be a documented hard requirement with a startup warning, or stay a recommended install?
-- Is the target audience a single operator on one machine, or a small team sharing a tailnet?
+- Is the target audience a single operator on one machine, or a small team sharing a private network?
 - Should orchestration be enabled by default, or stay opt-in behind config and environment flags?
 - Which agents are in scope for adapter support: Claude Code, OpenCode, Kilo, agy, Codex, or all of them?
 - Is the public repo allowed to grow a small optional test harness, or must it stay runnable with Node builtins only?

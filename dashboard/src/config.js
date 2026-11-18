@@ -14,7 +14,11 @@ function loadConfig(env = process.env) {
   const configDir = env.ROOSTR_DASHBOARD_CONFIG_DIR
     || path.join(homeDir, '.config', 'roostr-dashboard');
 
-  const staticDir = env.STATIC_DIR || '/home/ubuntu/service-directory/agents';
+  // Every machine-specific default is overridable; the fallbacks are relative
+  // to the home directory so a standalone checkout never hardcodes a host path.
+  const museDir = env.ROOSTR_MUSE_DIR || path.join(homeDir, '.roostr');
+  const primaryHost = env.ROOSTR_PRIMARY_HOST || 'ovh';
+  const staticDir = env.STATIC_DIR || path.join(museDir, 'agents');
   const roostrStateDir = env.ROOSTR_STATE_DIR || path.join(homeDir, '.roostr');
   const roostrRepoDir = env.ROOSTR_REPO_DIR || path.resolve(__dirname, '..', '..');
   const piorelayBase = env.PIORELAY_BASE || 'http://100.123.63.122:3016/api/v1';
@@ -22,14 +26,14 @@ function loadConfig(env = process.env) {
   return {
     host: '127.0.0.1',
     port,
-    rpId: env.RP_ID || 'ovh.tail5f1fde.ts.net',
-    origin: env.ORIGIN || 'https://ovh.tail5f1fde.ts.net',
+    rpId: env.RP_ID || primaryHost,
+    origin: env.ORIGIN || `https://${primaryHost}`,
     staticDir,
     roostrStateDir,
     roostrRepoDir,
     piorelayBase,
     namesPath: env.NAMES_PATH || path.join(staticDir, 'names.json'),
-    statusPath: env.AGENT_STATUS_PATH || '/home/ubuntu/service-directory/agent-status/status.json',
+    statusPath: env.AGENT_STATUS_PATH || path.join(museDir, 'agent-status', 'status.json'),
     publicDir: path.join(__dirname, '..', 'public'),
     configDir,
     allowAddCredential: env.ALLOW_ADD_CREDENTIAL === '1',

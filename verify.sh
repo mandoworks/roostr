@@ -33,10 +33,18 @@ hr "2. unit tests (node:test)"
 if node --test --test-reporter=dot test/*.test.js; then ok "all tests pass"; else bad "tests failed"; fi
 
 hr "3. manifest"
-if command -v python3 > /dev/null && python3 -c 'import tomllib' 2>/dev/null; then
-  python3 - <<'PY' && ok "herdr-plugin.toml parses and has the board, popup, both actions, and the status event" || bad "manifest"
+MANIFEST=""
+if [ -f herdr-plugin.toml ]; then
+  MANIFEST="herdr-plugin.toml"
+elif [ -f integrations/herdr/herdr-plugin.toml ]; then
+  MANIFEST="integrations/herdr/herdr-plugin.toml"
+fi
+if [ -n "$MANIFEST" ]; then
+  if command -v python3 > /dev/null && python3 -c 'import tomllib' 2>/dev/null; then
+    MANIFEST="$MANIFEST" python3 - <<'PY' && ok "$MANIFEST parses and has the board, popup, both actions, and the status event" || bad "manifest"
+import os
 import tomllib
-d = tomllib.load(open('herdr-plugin.toml', 'rb'))
+d = tomllib.load(open(os.environ['MANIFEST'], 'rb'))
 assert d['id'] in ('roostr', 'crew-board')
 if 'build' in d:
     assert d['build'][0]['command'] == ['node', 'scripts/postinstall.js'], 'build hook only allowed for CLI auto-link'
@@ -49,13 +57,16 @@ assert acts['popup-board']['command'] == ['node', 'scripts/toggle.js', '--popup'
 ev = {e['on']: e for e in d['events']}
 assert ev['pane.agent_status_changed']['command'] == ['node', 'scripts/status-event.js']
 PY
+  else
+    echo "   python3 tomllib unavailable, using crew-board's own reader"
+  fi
+  if MANIFEST="$MANIFEST" node -e "require('./src/crewfile').parseToml(require('fs').readFileSync(process.env.MANIFEST,'utf8'))"; then
+    ok "crew-board's TOML reader also parses $MANIFEST"
+  else
+    bad "crew-board's TOML reader rejects $MANIFEST"
+  fi
 else
-  echo "   python3 tomllib unavailable, using crew-board's own reader"
-fi
-if node -e "require('./src/crewfile').parseToml(require('fs').readFileSync('herdr-plugin.toml','utf8'))"; then
-  ok "crew-board's TOML reader also parses the manifest"
-else
-  bad "crew-board's TOML reader rejects the manifest"
+  ok "no herdr-plugin.toml manifest to check (optional integration)"
 fi
 
 hr "4. zero dependency audit"
@@ -137,17 +148,21 @@ else
   ok "no shell execution: every command runs through execFile with an argv array"
 fi
 
-hr "6. live smoke (only inside Herdr)"
+hr "6. smoke (live inside Herdr, standalone otherwise)"
+BIN="bin/crew-board"
+[ -f bin/roostr ] && BIN="bin/roostr"
 if [ "${HERDR_ENV:-}" = "1" ]; then
-  BIN="bin/crew-board"
-  [ -f bin/roostr ] && BIN="bin/roostr"
   if node "$BIN" --json > /dev/null; then
     ok "$BIN --json read the live session ($(node "$BIN" --json | grep -c '"paneId"') agent panes)"
   else
     bad "$BIN --json failed against the live session"
   fi
 else
-  echo "   skipped: not inside Herdr"
+  if node "$BIN" --json > /dev/null; then
+    ok "$BIN --json read the standalone board with HERDR_ENV unset"
+  else
+    bad "$BIN --json failed standalone (HERDR_ENV unset)"
+  fi
 fi
 
 hr "result"

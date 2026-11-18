@@ -57,7 +57,8 @@ test('state: eventFile rejects traversal and paneFile stays inside the state dir
   process.env.CREW_BOARD_STATE_DIR = root;
   try {
     assert.throws(() => state.eventFile('../x'), /bad pane id/);
-    assert.throws(() => state.eventFile('w1:p2:extra'), /bad pane id/);
+    assert.throws(() => state.eventFile('.hidden'), /bad pane id/);
+    assert.throws(() => state.eventFile('a/b'), /bad pane id/);
     const p = state.paneFile('w1:p2');
     assert.equal(path.dirname(path.resolve(p)), path.resolve(root));
     assert.ok(!p.includes('..'));

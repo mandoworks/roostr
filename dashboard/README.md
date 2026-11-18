@@ -13,9 +13,12 @@ Authenticated Passkey (WebAuthn) gate and Herdr pane control UI served under `/a
 Environment variables (all optional; defaults match OVH deployment):
 
 - `PORT`: listen port (default `8960`, bound to `127.0.0.1`)
-- `RP_ID`: WebAuthn Relying Party ID (default `ovh.tail5f1fde.ts.net`)
-- `ORIGIN`: expected WebAuthn and CORS/CSRF origin (default `https://ovh.tail5f1fde.ts.net`)
-- `STATIC_DIR`: existing static `/agents` directory to serve after auth (default `/home/ubuntu/service-directory/agents`)
+- `RP_ID`: WebAuthn Relying Party ID (default `ROOSTR_PRIMARY_HOST`, which defaults to `ovh`)
+- `ORIGIN`: expected WebAuthn and CORS/CSRF origin (default `https://` plus `ROOSTR_PRIMARY_HOST`)
+- `ROOSTR_PRIMARY_HOST`: short primary host label used for the WebAuthn defaults (default `ovh`)
+- `STATIC_DIR`: existing static `/agents` directory to serve after auth (default `$ROOSTR_MUSE_DIR/agents`)
+- `ROOSTR_MUSE_DIR`: directory holding the published `/agents` static files (default `$HOME/.roostr`)
+- `ROOSTR_STATE_DIR`: Roostr state directory (default `$HOME/.roostr`)
 - `ALLOW_ADD_CREDENTIAL`: set to `1` to allow enrolling an additional passkey with a valid enroll token
 - `ROOSTR_DASHBOARD_CONFIG_DIR`: override config/state directory (default `$HOME/.config/roostr-dashboard`)
 - `HERDR_BIN_PATH`: override `herdr` binary path (default `herdr`)
@@ -58,7 +61,7 @@ tailscale serve --bg --set-path=/agents http://127.0.0.1:8960/agents
 Rollback command to restore serving the static `/agents` directory directly:
 
 ```bash
-tailscale serve --bg --set-path=/agents /home/ubuntu/service-directory/agents
+tailscale serve --bg --set-path=/agents "$STATIC_DIR"
 ```
 
 ## Routes & Worker Discovery

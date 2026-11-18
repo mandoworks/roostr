@@ -26,7 +26,7 @@ edit `bin/roostr`, `src/`, `test/`, or any existing file outside `dashboard/`.
 - Service listens on `127.0.0.1:8960` (override with `PORT`).
 - Runs as the `ubuntu` user on OVH so `herdr` talks to the running server socket.
 - Public URL path prefix `/agents`. Behind it the service serves the existing
-  static site from `/home/ubuntu/service-directory/agents` (override with
+  static site from `$STATIC_DIR` (override with
   `STATIC_DIR`) after auth, plus its own pages and API under `/agents/control/`
   and `/agents/api/`.
 - `tailscale serve` will map `/agents` to the service; include the exact commands

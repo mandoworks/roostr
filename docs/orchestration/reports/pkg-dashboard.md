@@ -69,7 +69,7 @@ tailscale serve --bg --set-path=/agents http://127.0.0.1:8960/agents
 Rollback to static directory:
 
 ```bash
-tailscale serve --bg --set-path=/agents /home/ubuntu/service-directory/agents
+tailscale serve --bg --set-path=/agents $STATIC_DIR
 ```
 
 ## Manual review checklist

@@ -4,7 +4,7 @@ Implements `docs/leaderboards-design.md` (grill-shaped MVP). Goal: help communit
 
 ## Scope (locked)
 
-- `roostr-web` (`/Users/puntopio/Git Repos/roostr-web`): static `/leaderboards` page, same-origin JSON read path, SEO/nav updates.
+- `roostr-web` (`$REPOS/roostr-web`): static `/leaderboards` page, same-origin JSON read path, SEO/nav updates.
 - `mandoworks/roostr` (this repo): lightweight board entry point only (discoverability/copyable explicit import workflow). No full leaderboard tab.
 - No live submission ingestion, no durable aggregation, no placeholder upload endpoint, no automatic fetch/import, no required CLI behavior changes for MVP.
 
@@ -30,7 +30,7 @@ Implements `docs/leaderboards-design.md` (grill-shaped MVP). Goal: help communit
 
 ## Phase 1: `roostr-web` leaderboard page
 
-Target files (in `/Users/puntopio/Git Repos/roostr-web`):
+Target files (in `$REPOS/roostr-web`):
 - `leaderboards.html`
 - `leaderboards.js`
 - `arena/summary.json` (canonical)
@@ -93,7 +93,7 @@ Target areas (investigate before editing; keep minimal):
 
 1. `roostr-web`: review diff, commit with Conventional Commit (e.g. `feat(leaderboards): add arena leaderboard read path`), push only if requested, deploy:
    ```sh
-   cd /Users/puntopio/Git\ Repos/roostr-web
+   cd "$REPOS/roostr-web"
    vercel deploy --prod --yes
    ```
 2. `mandoworks/roostr`: if board entry point/docs changed, follow normal repo workflow (branch/commit/PR or direct main only if explicitly requested), run `./verify.sh`, release/version bump only as requested.

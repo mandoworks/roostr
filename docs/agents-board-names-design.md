@@ -8,7 +8,7 @@ The /agents page today merges two sources, a generated roster (`data.json`) and 
 
 ## Terms
 
-- **orchestrator**: the pane owner Armando designates for a project, who introduces itself on PioRelay and posts its own state. Avoid: boss, manager, lead agent.
+- **orchestrator**: the pane owner the operator designates for a project, who introduces itself on PioRelay and posts its own state. Avoid: boss, manager, lead agent.
 - **slug**: the stable lowercase id used by Herdr, the relay and agent-status, for example `roosty` or `la-guardiana`. Avoid: handle, username.
 - **agent name**: the canonical display name for a slug, the one thing a correction changes everywhere. Avoid: nickname, title.
 - **announce label**: the free-text line in a status event, which today mixes identity and current task. Avoid: status text, message.
@@ -19,7 +19,7 @@ The /agents page today merges two sources, a generated roster (`data.json`) and 
 
 ## Why
 
-Armando's words: the dashboard "should allow us to fix any orchestrator/agent name", "it needs to stay refreshed", and "only orchestrators show up on the webui or can have their name changed, ideally we can also click on an orchestrator and see what the workers under him are doing". Later, while designing the refresh path, he added that "sometimes we run out of usage and need to make another model the orchestrator and we need to make this experience seamless". A wrong name is visible to every reader of the board, and a model swap at a usage limit currently loses the orchestrator's working state.
+The operator's words: the dashboard "should allow us to fix any orchestrator/agent name", "it needs to stay refreshed", and "only orchestrators show up on the webui or can have their name changed, ideally we can also click on an orchestrator and see what the workers under him are doing". Later, while designing the refresh path, the operator added that "sometimes we run out of usage and need to make another model the orchestrator and we need to make this experience seamless". A wrong name is visible to every reader of the board, and a model swap at a usage limit currently loses the orchestrator's working state.
 
 ## Locked decisions
 
@@ -33,7 +33,7 @@ Decision: announcements keep `label` as free text and the published agent object
 
 ### Edit authority is a shared token
 
-Decision: a shared edit token for Armando, Roosty and Roman, stored in `~/.secrets` and entered once per browser. Rejected: open tailnet writes (typos from many agent seats), Armando-only local file edits (removes the dashboard fix), and edit only by Roosty or Roman (puts a human in the loop for a cosmetic correction).
+Decision: a shared edit token for the operator, Roosty and Roman, stored in the secrets store and entered once per browser. Rejected: open private-network writes (typos from many agent seats), operator-only local file edits (removes the dashboard fix), and edit only by Roosty or Roman (puts a human in the loop for a cosmetic correction).
 
 ### One `names.json` on OVH, two readers
 
@@ -45,7 +45,7 @@ Decision: the override stays authoritative, but the editor compares it with the 
 
 ### Only orchestrators are shown and editable
 
-Decision: the board and the editor cover orchestrators only. The designation is an explicit list edited on the same page, set when Armando designates a pane. Rejected: inferring from relay `default_project` (marks one seat today), role text keywords (guessing), and Herdr pane role (only sees machines running Herdr).
+Decision: the board and the editor cover orchestrators only. The designation is an explicit list edited on the same page, set when the operator designates a pane. Rejected: inferring from relay `default_project` (marks one seat today), role text keywords (guessing), and Herdr pane role (only sees machines running Herdr).
 
 ### A hard rename is a single recorded ceremony
 
@@ -91,9 +91,9 @@ Decision: Roostr backups keep layout and session references, and each version st
 
 ## Verified facts
 
-- The /agents page is a built Vite SPA served statically from `/home/ubuntu/service-directory/agents`. It fetches `./data.json` (roster, roles, tier2 runs, monitor totals, library) and `/agent-status/status.json` every 30 seconds with `cache: no-store`, and states that data refreshes every 5 minutes.
+- The /agents page is a built Vite SPA served statically from `$STATIC_DIR`. It fetches `./data.json` (roster, roles, tier2 runs, monitor totals, library) and `/agent-status/status.json` every 30 seconds with `cache: no-store`, and states that data refreshes every 5 minutes.
 - Names exist twice: `data.json` `tier1[].name` and `status.json` `agents[slug].label`. Neither has an edit path.
-- `agent-status` (`/home/ubuntu/agent-status/agent_status_server.py`, systemd `agent-status.service`, `127.0.0.1:8955`) accepts `POST /announce` with `agent`, `state`, `label`, optional `ref` and `source`, appends to `events.jsonl`, and republishes `/home/ubuntu/service-directory/agent-status/status.json` atomically.
+- `agent-status` (`$AGENT_STATUS_DIR/agent_status_server.py`, systemd `agent-status.service`, `127.0.0.1:8955`) accepts `POST /announce` with `agent`, `state`, `label`, optional `ref` and `source`, appends to `events.jsonl`, and republishes `$STATIC_DIR/agent-status/status.json` atomically.
 - `status.json` keys agents by slug under `agents`, and each event carries `agent`, `state`, `label`, `source`, `at_epoch`, `at_ast`.
 - The roster marks no orchestrator role. `role` strings are job descriptions; `tier2` runs carry `parent_agent_id` and `child_agent_id` as opaque ids plus display-name agents.
 - `data.json` is owned by `ubuntu` and rewritten every few minutes, but no writer exists in ubuntu's crontab, visible processes, or systemd units, so it is generated off-box, most likely on Roman's side, and pushed here.

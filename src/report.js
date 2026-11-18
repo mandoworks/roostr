@@ -9,7 +9,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { stateDir, validPaneId, paneFile, eventFile, readJson, writeJson } = require('./state');
+const { stateDir, validWorkerId, paneFile, eventFile, readJson, writeJson } = require('./state');
 const stateDirHelper = require('./state-dir');
 const rotate = require('./rotate');
 
@@ -25,10 +25,11 @@ const EFFORT_ALIASES = {
 };
 
 const binName = path.basename(process.argv[1] || '').includes('roostr') ? 'roostr' : 'crew-board';
-const USAGE = `usage: ${binName} report --pane <id> [--ctx N] [--tokens N] [--input N] [--output N] [--cost N] [--model S] [--effort E] [--task T] [--role S] [--about S] [--session ID] [--from claude|agy]`;
+const USAGE = `usage: ${binName} report --pane <id> [--worker <id>] [--ctx N] [--tokens N] [--input N] [--output N] [--cost N] [--model S] [--effort E] [--task T] [--role S] [--about S] [--session ID] [--from claude|agy]`;
 
 const FLAG_HELP = [
-  ['--pane <id>', 'Herdr pane id (required, for example w1:p2)'],
+  ['--pane <id>', 'Herdr pane id or standalone worker id (for example w1:p2, opencode-abc)'],
+  ['--worker <id>', 'synonym for --pane; defaults to ROOSTR_AGENT_ID or HERDR_PANE_ID'],
   ['--ctx N', 'context window used, in percent'],
   ['--tokens N', 'total tokens in the session'],
   ['--input N', 'input tokens in the session'],
@@ -89,7 +90,7 @@ function parseArgs(argv) {
       if (v === undefined) return { error: `${a} needs a value` };
       i++;
     }
-    if (a === '--pane') {
+    if (a === '--pane' || a === '--worker') {
       pane = v;
       continue;
     }
@@ -110,7 +111,10 @@ function parseArgs(argv) {
     if (parsed === undefined) return { error: `bad value for ${a}: ${v}` };
     values[f[0]] = parsed;
   }
-  if (!validPaneId(pane)) return { error: 'missing or bad --pane (expected a Herdr pane id like w1:p2)' };
+  if (pane === null || pane === '') {
+    pane = process.env.ROOSTR_AGENT_ID || process.env.HERDR_PANE_ID || null;
+  }
+  if (!validWorkerId(pane)) return { error: 'missing or bad --pane/--worker (expected a pane id like w1:p2 or a worker id like opencode-abc)' };
   if (values.task !== undefined) values.taskSource = taskSource || 'manual';
   return { pane, values, from };
 }
@@ -296,7 +300,7 @@ function writeReport(pane, values, now = Date.now()) {
 
 // The board's view of a report: null when missing or stale.
 function readReport(pane, now = Date.now(), keepLimits = false) {
-  if (!validPaneId(pane)) return null;
+  if (!validWorkerId(pane)) return null;
   const r = readJson(paneFile(pane));
   if (!r || typeof r.at !== 'number') return null;
   if (r.pane !== pane) return null;
@@ -323,7 +327,7 @@ function pruneReports(live, now = Date.now()) {
     if (name === 'board.json' || !/^[A-Za-z0-9_-]{1,64}\.json$/.test(name)) continue;
     const file = path.join(dir, name);
     const r = readJson(file);
-    if (!r || typeof r !== 'object' || !validPaneId(r.pane) || paneFile(r.pane) !== file) continue;
+    if (!r || typeof r !== 'object' || !validWorkerId(r.pane) || paneFile(r.pane) !== file) continue;
     if (live.has(r.pane)) continue;
     if (typeof r.at === 'number' && now - r.at <= 60000) continue;
     try {
@@ -343,7 +347,7 @@ function pruneReports(live, now = Date.now()) {
     if (!/^[A-Za-z0-9_-]{1,64}\.json$/.test(name)) continue;
     const file = path.join(dir, 'events', name);
     const r = readJson(file);
-    if (!r || typeof r !== 'object' || !validPaneId(r.pane) || eventFile(r.pane) !== file || live.has(r.pane)) continue;
+    if (!r || typeof r !== 'object' || !validWorkerId(r.pane) || eventFile(r.pane) !== file || live.has(r.pane)) continue;
     if (typeof r.at === 'number' && now - r.at <= 60000) continue;
     try {
       fs.unlinkSync(file);
