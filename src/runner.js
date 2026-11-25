@@ -261,7 +261,16 @@ async function spawnHeadless(opts = {}, deps = {}) {
     if (!remote.sshHost) {
       return { error: 't3 remote needs sshHost (set ROOSTR_T3_REMOTE_HOST or config t3Remote.sshHost)' };
     }
-    rowCwd = t3remote.mapCwd(spawnCwd, remote);
+    // The project path must land inside the Mac checkout. An explicit cwd
+    // outside cwdMap is refused here, before the ssh process starts, so a local
+    // path is never silently handed to the Mac. An implicit cwd (the launch
+    // directory) is left to the existing non-strict mapping.
+    const explicitCwd = typeof opts.cwd === 'string' && opts.cwd.trim() !== '';
+    try {
+      rowCwd = t3remote.mapPath(spawnCwd, remote, { strict: explicitCwd });
+    } catch (e) {
+      return { error: e.message };
+    }
     opts = { ...opts, remote };
   }
 

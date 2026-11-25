@@ -115,6 +115,19 @@ test('mapCwd: longest mapped prefix wins and an unmapped path is unchanged', () 
   assert.equal(t3remote.mapCwd('/opt/elsewhere', settings), '/opt/elsewhere');
 });
 
+test('mapPath: maps an absolute path, keeps a relative one and refuses an unmapped absolute path', () => {
+  const settings = remoteSettings();
+  assert.equal(t3remote.mapPath('/tmp/local-repo/pkg/a', settings), '/mnt/mac/repo/pkg/a');
+  // A brief or report is worktree-relative; it is already the Mac's view.
+  assert.equal(t3remote.mapPath('docs/brief.md', settings), 'docs/brief.md');
+  // Non-strict leaves an unmapped path alone, as mapCwd does.
+  assert.equal(t3remote.mapPath('/opt/elsewhere', settings), '/opt/elsewhere');
+  assert.throws(
+    () => t3remote.mapPath('/opt/elsewhere', settings, { strict: true }),
+    /no cwdMap entry covers \/opt\/elsewhere/,
+  );
+});
+
 test('remote argv: ssh prefix, BatchMode and the mapped cwd', () => {
   const built = runner.buildRunnerCommand('t3', {
     cwd: '/tmp/local-repo/pkg',
@@ -297,6 +310,10 @@ test('spawnHeadless: records the remote host and mapped cwd, worker pid is ssh',
     assert.equal(captured.length, 1);
     assert.equal(captured[0].args[4], 'ssh');
     assert.equal(captured[0].options.cwd, '/tmp/local-repo/pkg');
+    // The launch payload carries the Mac cwd; the local checkout path stays local.
+    const payload = captured[0].args.join(' ');
+    assert.match(payload, /thread start \/mnt\/mac\/repo\/pkg/);
+    assert.equal(payload.includes('/tmp/local-repo'), false);
     const entry = JSON.parse(fs.readFileSync(path.join(state, 'registry.json'), 'utf8'))
       .workers.find((w) => w.id === 'mac-1');
     assert.equal(entry.host, 'mac');
@@ -387,7 +404,7 @@ test('tasks: an online Mac dispatches normally with the mac placement', () => wi
     const streams = io();
     const git = fakeCmd();
     const spawned = [];
-    const code = await tasks.dispatch(['--file', file, '--root', path.join(dir, 'wt')], {
+    const code = await tasks.dispatch(['--file', file, '--root', '/tmp/local-repo/wt'], {
       ...streams,
       config: config.defaultConfig(),
       t3Remote: { settings: () => remoteSettings(), probe: async () => true },
@@ -404,6 +421,162 @@ test('tasks: an online Mac dispatches normally with the mac placement', () => wi
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+}));
+
+test('buildTaskPrompt: a mac mapper rewrites the worktree, brief, report and every skill', () => {
+  const settings = remoteSettings();
+  const mapPath = (p) => t3remote.mapPath(p, settings, { strict: true });
+  const task = {
+    title: 'mac doc',
+    brief: '/tmp/local-repo/docs/brief.md',
+    report: '/tmp/local-repo/docs/report.md',
+  };
+  const skills = [
+    { name: 'aaa', path: '/tmp/local-repo/skills/aaa/SKILL.md' },
+    { name: 'bbb', path: '/tmp/local-repo/skills/bbb/SKILL.md' },
+  ];
+  const prompt = tasks.buildTaskPrompt(task, '/tmp/local-repo/wt/mac-doc', skills, { mapPath });
+  assert.match(prompt, /You are in \/mnt\/mac\/repo\/wt\/mac-doc\./);
+  assert.match(prompt, /Read and follow \/mnt\/mac\/repo\/docs\/brief\.md\./);
+  assert.match(prompt, /Write the report to \/mnt\/mac\/repo\/docs\/report\.md\./);
+  assert.match(prompt, /Skills: read \/mnt\/mac\/repo\/skills\/aaa\/SKILL\.md for aaa/);
+  assert.match(prompt, /Skills: read \/mnt\/mac\/repo\/skills\/bbb\/SKILL\.md for bbb/);
+  assert.equal(prompt.includes('/tmp/local-repo'), false);
+});
+
+test('tasks: a mac dispatch maps the worktree, brief, report and skill pointers', () => withEnv(async () => {
+  const dir = tempDir();
+  try {
+    const index = {
+      skills: [
+        { name: 'aaa', dir: '/tmp/local-repo/skills/aaa', root: '/tmp/local-repo/skills', bytes: 1 },
+        { name: 'bbb', dir: '/tmp/local-repo/skills/bbb', root: '/tmp/local-repo/skills', bytes: 1 },
+      ],
+    };
+    const file = writeTaskFile(dir, {
+      id: 'mac-doc', title: 'mac doc', kind: 'docs',
+      brief: '/tmp/local-repo/docs/b.md', report: '/tmp/local-repo/docs/r.md',
+      placement: 'mac', tool: 't3', status: 'pending', skills: ['aaa', 'bbb'],
+    });
+    const streams = io();
+    const spawned = [];
+    const code = await tasks.dispatch(['--file', file, '--root', '/tmp/local-repo/wt'], {
+      ...streams,
+      config: config.defaultConfig(),
+      skillsIndex: index,
+      t3Remote: { settings: () => remoteSettings(), probe: async () => true },
+      execFile: fakeCmd(),
+      spawnHeadless: async (opts) => { spawned.push(opts); return { id: 'mac-doc', pid: 7 }; },
+    });
+    assert.equal(code, 0, streams.err);
+    assert.equal(spawned.length, 1);
+    const opts = spawned[0];
+    // The local worktree is still the spawn cwd; the prompt carries Mac paths.
+    assert.equal(opts.cwd, '/tmp/local-repo/wt/mac-doc');
+    assert.match(opts.task, /You are in \/mnt\/mac\/repo\/wt\/mac-doc\./);
+    assert.match(opts.task, /Read and follow \/mnt\/mac\/repo\/docs\/b\.md\./);
+    assert.match(opts.task, /Write the report to \/mnt\/mac\/repo\/docs\/r\.md\./);
+    assert.match(opts.task, /Skills: read \/mnt\/mac\/repo\/skills\/aaa\/SKILL\.md for aaa/);
+    assert.match(opts.task, /Skills: read \/mnt\/mac\/repo\/skills\/bbb\/SKILL\.md for bbb/);
+    assert.equal(opts.task.includes('/tmp/local-repo'), false);
+    assert.deepEqual(opts.skills.map((s) => s.path), [
+      '/mnt/mac/repo/skills/aaa/SKILL.md',
+      '/mnt/mac/repo/skills/bbb/SKILL.md',
+    ]);
+    assert.match(streams.out, /dispatched mac-doc -> \/mnt\/mac\/repo\/wt\/mac-doc/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}));
+
+test('tasks: a mac path outside cwdMap is refused before any worktree or launch', () => withEnv(async () => {
+  const dir = tempDir();
+  try {
+    const file = writeTaskFile(dir, {
+      id: 'mac-doc', title: 'mac doc', kind: 'docs',
+      brief: '/opt/elsewhere/b.md', report: 'r.md',
+      placement: 'mac', tool: 't3', status: 'pending',
+    });
+    const streams = io();
+    const git = fakeCmd();
+    let spawned = 0;
+    const code = await tasks.dispatch(['--file', file, '--root', '/tmp/local-repo/wt'], {
+      ...streams,
+      config: config.defaultConfig(),
+      t3Remote: { settings: () => remoteSettings(), probe: async () => true },
+      execFile: git,
+      spawnHeadless: async () => { spawned += 1; return { id: 'mac-doc', pid: 1 }; },
+    });
+    assert.equal(code, 1);
+    assert.equal(spawned, 0);
+    assert.deepEqual(git.calls, []);
+    assert.match(streams.out, /failed mac-doc: no cwdMap entry covers \/opt\/elsewhere/);
+    assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).tasks[0].status, 'pending');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}));
+
+test('tasks: no local checkout path reaches the ssh launch payload', () => withEnv(async () => {
+  const dir = tempDir();
+  const state = path.join(dir, 'state');
+  fs.mkdirSync(state, { recursive: true });
+  const prevState = process.env.ROOSTR_STATE_DIR;
+  process.env.ROOSTR_STATE_DIR = state;
+  try {
+    const file = writeTaskFile(dir, {
+      id: 'mac-doc', title: 'mac doc', kind: 'docs',
+      brief: '/tmp/local-repo/docs/b.md', report: '/tmp/local-repo/docs/r.md',
+      placement: 'mac', tool: 't3', status: 'pending',
+    });
+    const captured = [];
+    const exec = fakeExec((bin, args) => {
+      if (args.includes('list')) return { stdout: JSON.stringify({ threads: [{ threadId: 'th-1', title: 'mac-doc' }] }) };
+      return {};
+    });
+    const code = await tasks.dispatch(['--file', file, '--root', '/tmp/local-repo/wt'], {
+      stdout: { write: () => {} },
+      stderr: { write: () => {} },
+      config: config.defaultConfig(),
+      t3Remote: { settings: () => remoteSettings(), probe: async () => true },
+      execFile: fakeCmd(),
+      spawnHeadless: (opts) => runner.spawnHeadless(opts, {
+        spawn: fakeSpawn(captured),
+        execFile: exec,
+        samplePidRssKb: async () => null,
+      }),
+    });
+    assert.equal(code, 0);
+    assert.equal(captured.length, 1);
+    const payload = captured[0].args.join(' ');
+    assert.equal(payload.includes('/tmp/local-repo'), false);
+    assert.match(payload, /\/mnt\/mac\/repo\/wt\/mac-doc/);
+    const entry = JSON.parse(fs.readFileSync(path.join(state, 'registry.json'), 'utf8'))
+      .workers.find((w) => w.id === 'mac-doc');
+    // The row keeps the Mac path and remembers the local one separately.
+    assert.equal(entry.cwd, '/mnt/mac/repo/wt/mac-doc');
+    assert.equal(entry.localCwd, '/tmp/local-repo/wt/mac-doc');
+  } finally {
+    if (prevState === undefined) delete process.env.ROOSTR_STATE_DIR;
+    else process.env.ROOSTR_STATE_DIR = prevState;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}));
+
+test('spawnHeadless: an unmapped mac cwd is refused before the ssh process starts', () => withEnv(async () => {
+  const captured = [];
+  const r = await runner.spawnHeadless({
+    kind: 't3',
+    task: 'do it',
+    id: 'mac-1',
+    t3Provider: 'claude',
+    placement: 'mac',
+    placementReason: 'needs macOS',
+    cwd: '/opt/elsewhere/repo',
+    remote: remoteSettings(),
+  }, { spawn: fakeSpawn(captured), execFile: fakeExec(), samplePidRssKb: async () => null });
+  assert.match(r.error, /no cwdMap entry covers \/opt\/elsewhere\/repo/);
+  assert.equal(captured.length, 0);
 }));
 
 test('tasks: placement validates and host is an alias', () => {
