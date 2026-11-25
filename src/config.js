@@ -55,6 +55,7 @@ function defaultConfig() {
     },
     grillSkill: { mode: 'recommended', command: '' },
     orchestration: { enabled: false },
+    t3Remote: { sshHost: '', cwdMap: {}, connectTimeoutMs: 2000 },
     share: { mode: 'on', url: 'https://roostr.mando.works' },
   };
 }
@@ -248,6 +249,43 @@ function normalize(raw) {
     warnings.push('orchestration.enabled must be true or false; using false');
   }
   config.orchestration = { enabled: bool(orchestration.enabled, false) };
+
+  const remote = plainObject(raw.t3Remote) ? raw.t3Remote : {};
+  if (raw.t3Remote !== undefined && !plainObject(raw.t3Remote)) warnings.push('t3Remote must be an object');
+  if (remote.sshHost !== undefined) {
+    const host = text(remote.sshHost, 200);
+    if (host && !/^[A-Za-z0-9_.:@-]+$/.test(host)) warnings.push('t3Remote.sshHost must be a host or user@host; ignoring it');
+    else config.t3Remote.sshHost = host;
+  }
+  if (remote.cwdMap !== undefined) {
+    const map = {};
+    const pairs = Array.isArray(remote.cwdMap)
+      ? remote.cwdMap
+      : plainObject(remote.cwdMap)
+        ? Object.entries(remote.cwdMap).map(([k, v]) => `${k}=${v}`)
+        : null;
+    if (!pairs) {
+      warnings.push('t3Remote.cwdMap must be an object or a list of local=remote pairs');
+    } else {
+      for (const pair of pairs) {
+        if (typeof pair !== 'string') continue;
+        const at = pair.indexOf('=');
+        if (at <= 0 || at === pair.length - 1) {
+          warnings.push(`t3Remote.cwdMap pair "${text(pair, 200)}" is not local=remote`);
+          continue;
+        }
+        const local = text(pair.slice(0, at), 400).replace(/\/+$/, '');
+        const target = text(pair.slice(at + 1), 400).replace(/\/+$/, '');
+        if (local && target) map[local] = target;
+      }
+      config.t3Remote.cwdMap = map;
+    }
+  }
+  if (remote.connectTimeoutMs !== undefined) {
+    const ms = Number(remote.connectTimeoutMs);
+    if (Number.isFinite(ms) && ms >= 100 && ms <= 60000) config.t3Remote.connectTimeoutMs = Math.round(ms);
+    else warnings.push('t3Remote.connectTimeoutMs must be 100-60000; using 2000');
+  }
 
   const share = plainObject(raw.share) ? raw.share : {};
   const shareMode = text(share.mode, 4).toLowerCase();
