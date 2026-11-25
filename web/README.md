@@ -15,7 +15,7 @@ ROOSTR_WEB_DB_URL_FILE=... ROOSTR_WEB_HOST=127.0.0.1 node web/server.js
 - Database: `roostr_web` on the `infisical-postgres-1` container, owner role
   `roostr_web_app`. The host reaches it at the container IP, not `127.0.0.1:5432`
   (that is the Supabase pooler).
-- Service: `roostr-web.service`, `EnvironmentFile=~/.secrets/roostr_web.env`,
+- Service: `roostr-web.service`, `EnvironmentFile` pointing at the box secrets dir,
   host `0.0.0.0:8970`.
 - Caddy on the box listens publicly and proxies `roostr.mando.works` to
   `172.18.0.1:8970`. The INPUT chain drops by default, so the bridge needs
@@ -27,4 +27,4 @@ ROOSTR_WEB_DB_URL_FILE=... ROOSTR_WEB_HOST=127.0.0.1 node web/server.js
 
 `roostr share status`, `share sync --limit N`, `share private <run>`. Sharing is
 on by default and `roostr share disable` opts out. The key lives at
-`~/.roostr/share.json` (0600) and the key id doubles as the HMAC secret in v1.
+the state dir `share.json` (0600) and the key id doubles as the HMAC secret in v1.

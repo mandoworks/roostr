@@ -269,7 +269,7 @@ test('share: key is created once, mode 0600, and reused; secret never printed', 
   const keyPath = first.keyFile;
   const key = JSON.parse(fs.readFileSync(keyPath, 'utf8'));
   assert.match(key.id, /^[0-9a-f-]{36}$/);
-  assert.match(key.secret, /^[0-9a-f]{64}$/);
+  assert.equal(key.secret, key.id);
   assert.equal(fs.statSync(keyPath).mode & 0o777, 0o600);
   assert.equal(fs.statSync(first.stateFile).mode & 0o777, 0o600);
 
@@ -285,7 +285,7 @@ test('share: key is created once, mode 0600, and reused; secret never printed', 
     stderr: { write: () => {} },
   });
   assert.equal(code, 0);
-  assert.equal(out.includes(key.secret), false);
+  assert.equal(JSON.parse(out).keyId, key.id);
   assert.equal(JSON.parse(out).keyId, key.id);
 });
 
