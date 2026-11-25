@@ -7,6 +7,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { execFileSync } = require('child_process');
 const codex = require('../codex');
 const advisor = require('../advisor');
 const config = require('../config');
@@ -448,6 +449,7 @@ function helpLines(menu, sources, width = 100) {
         ['C', 'allow or continue the selected stuck pane'],
       ] : []),
       ['t', `colour tags (${menu.tags})`],
+      ['h', 'show or hide archived rows'],
       ['a', 'allow a new crew file'],
       ['A', 'approvals: approve or deny routine requests'],
       ['l / ↵', 'logs: tail the selected worker log in a split'],
@@ -1953,10 +1955,93 @@ function approvalAction(st, id, decision, opts = {}) {
 // for the selected pending task (docs/orchestration/tasks.json) or an inline
 // prompt. Launching runs through src/runner.js exactly like `roostr run`.
 
-const SPAWN_TOOLS = ['opencode', 'claude', 'kilo', 'agy'];
+const SPAWN_DIRECT_TOOLS = ['opencode', 'claude', 'kilo', 'agy'];
+const SPAWN_TOOLS = [...SPAWN_DIRECT_TOOLS, 't3'];
 const SPAWN_EFFORTS = ['low', 'medium', 'high', 'xhigh'];
 const SPAWN_HOSTS = ['ovh', 'mac'];
 const SPAWN_FIELDS = ['tool', 'model', 'effort', 'host'];
+const SPAWN_T3_FIELDS = ['tool', 'provider', 'model', 'effort', 'host'];
+const T3_PROBE_TIMEOUT_MS = 500;
+const T3_CACHE_TTL_MS = 30 * 1000;
+// The provider option that carries effort. antigravity puts effort in the slug.
+const T3_EFFORT_OPTIONS = { claudeAgent: 'effort', codex: 'reasoningEffort' };
+
+let t3Availability = null; // { at, value } or null
+
+function lazyRequire(specifier) {
+  try {
+    return require(specifier);
+  } catch {
+    return null;
+  }
+}
+
+function t3Module() {
+  return lazyRequire('../t3');
+}
+
+// The drawer opens synchronously, so availability is a short sync probe. The
+// adapter's own async probe stays the authority for a run; this only decides
+// whether the t3 entry is offered in the menu.
+function t3IsAvailable(seed = {}) {
+  if (typeof seed.t3Available === 'boolean') return seed.t3Available;
+  const now = Date.now();
+  if (t3Availability && now - t3Availability.at < T3_CACHE_TTL_MS) return t3Availability.value;
+  const mod = t3Module();
+  const bin = (mod && typeof mod.resolveBin === 'function' ? mod.resolveBin(seed) : null)
+    || process.env.T3_BIN_PATH || 't3';
+  let value = false;
+  try {
+    execFileSync(bin, ['status'], { timeout: T3_PROBE_TIMEOUT_MS, stdio: 'ignore' });
+    value = true;
+  } catch (err) {
+    value = Boolean(err && (err.killed || err.signal || err.code === 'ETIMEDOUT'));
+  }
+  t3Availability = { at: now, value };
+  return value;
+}
+
+// Provider/model menu from the T3 manifest. Never throws.
+function t3ProviderChoices(seed = {}) {
+  const normalize = (driver) => ({
+    provider: String(driver.provider || driver.driver),
+    models: (driver.models || []).map((model) => ({
+      slug: String(model.slug),
+      name: String(model.name || model.slug),
+      options: Array.isArray(model.options) ? model.options : [],
+    })).filter((model) => model.slug),
+  });
+  if (Array.isArray(seed.t3Providers)) {
+    return seed.t3Providers
+      .filter((entry) => entry && (entry.provider || entry.driver) && Array.isArray(entry.models))
+      .map(normalize);
+  }
+  const mod = t3Module();
+  if (!mod || typeof mod.capabilities !== 'function') return [];
+  try {
+    const caps = mod.capabilities(seed.t3Manifest ? { manifestPath: seed.t3Manifest } : {});
+    return (caps.drivers || []).map(normalize);
+  } catch {
+    return [];
+  }
+}
+
+function t3EffortOptions(provider, effort) {
+  const id = T3_EFFORT_OPTIONS[provider];
+  if (!id || !effort) return [];
+  return [`${id}=${effort}`];
+}
+
+function t3ProviderEntry(st, provider = st.t3Provider) {
+  return (st.choices && Array.isArray(st.choices.t3Providers) ? st.choices.t3Providers : [])
+    .find((entry) => entry && entry.provider === provider) || null;
+}
+
+function t3ProviderModels(st, provider = st.t3Provider) {
+  const entry = t3ProviderEntry(st, provider);
+  return entry && Array.isArray(entry.models) ? entry.models : [];
+}
+
 
 function spawnTaskFile(cwd = process.cwd()) {
   return tasks.taskFile(cwd);
@@ -2027,20 +2112,44 @@ function spawnState(seed = {}) {
       rec = null;
     }
   }
+  const t3Available = t3IsAvailable(seed);
+  const t3Providers = t3Available ? t3ProviderChoices(seed) : [];
+  const recTool = (rec && rec.recommendedTool) || null;
+  let tool = seed.tool || recTool || cfg.defaultTool || SPAWN_DIRECT_TOOLS[0];
+  if (tool === 't3' && !t3Available) tool = cfg.defaultTool || SPAWN_DIRECT_TOOLS[0];
+  const fromT3Rec = Boolean(rec && rec.recommendedTool === 't3');
+  const t3Provider = tool === 't3'
+    ? (seed.t3Provider || (fromT3Rec && rec.t3Provider) || (t3Providers[0] && t3Providers[0].provider) || '')
+    : (seed.t3Provider || '');
+  const providerModels = tool === 't3' ? t3ProviderModels({ choices: { t3Providers } }, t3Provider) : [];
+  let model;
+  if (tool === 't3') {
+    const wanted = seed.model || (fromT3Rec ? rec.recommendedModel : '') || '';
+    model = providerModels.some((m) => m.slug === wanted) ? wanted : (providerModels[0] ? providerModels[0].slug : '');
+  } else {
+    model = seed.model || (rec && rec.recommendedModel) || '';
+  }
+  const effort = seed.effort || (rec && rec.recommendedEffort) || 'medium';
+  const tools = SPAWN_DIRECT_TOOLS.slice();
+  if (t3Available) tools.push('t3');
+  const fieldCount = (tool === 't3' ? SPAWN_T3_FIELDS : SPAWN_FIELDS).length;
   return {
     task,
     kind,
-    tool: seed.tool || (rec && rec.recommendedTool) || cfg.defaultTool || SPAWN_TOOLS[0],
-    model: seed.model || (rec && rec.recommendedModel) || '',
-    effort: seed.effort || (rec && rec.recommendedEffort) || 'medium',
+    tool,
+    t3Provider,
+    model,
+    effort,
     host: seed.host === 'mac' ? 'mac' : 'ovh',
     macReason: seed.macReason || '',
-    field: Number.isInteger(seed.field) ? Math.max(0, Math.min(SPAWN_FIELDS.length - 1, seed.field)) : 0,
+    t3Options: tool === 't3' ? t3EffortOptions(t3Provider, effort) : [],
+    field: Number.isInteger(seed.field) ? Math.max(0, Math.min(fieldCount - 1, seed.field)) : 0,
     choices: {
-      tools: SPAWN_TOOLS.slice(),
+      tools,
       efforts: SPAWN_EFFORTS.slice(),
       hosts: SPAWN_HOSTS.slice(),
       modelsByTool: spawnModelsByTool(cfg),
+      t3Providers,
     },
     recommendation: rec,
     tasks: pending,
@@ -2050,13 +2159,21 @@ function spawnState(seed = {}) {
   };
 }
 
+function spawnFields(st) {
+  return st && st.tool === 't3' ? SPAWN_T3_FIELDS : SPAWN_FIELDS;
+}
+
 // The values a field may take, given the current tool for the model row.
-function spawnValues(st, field = SPAWN_FIELDS[st.field]) {
+function spawnValues(st, field = spawnFields(st)[st.field]) {
   const choices = st.choices || {};
-  if (field === 'tool') return choices.tools || SPAWN_TOOLS.slice();
+  if (field === 'tool') return choices.tools || SPAWN_DIRECT_TOOLS.slice();
   if (field === 'effort') return choices.efforts || SPAWN_EFFORTS.slice();
   if (field === 'host') return choices.hosts || SPAWN_HOSTS.slice();
+  if (field === 'provider') {
+    return (choices.t3Providers || []).map((entry) => entry.provider);
+  }
   if (field === 'model') {
+    if (st.tool === 't3') return t3ProviderModels(st).map((m) => m.slug);
     const byTool = choices.modelsByTool || {};
     return byTool[st.tool] || [];
   }
@@ -2064,12 +2181,14 @@ function spawnValues(st, field = SPAWN_FIELDS[st.field]) {
 }
 
 function spawnFieldLabel(st) {
-  return SPAWN_FIELDS[Math.max(0, Math.min(SPAWN_FIELDS.length - 1, st.field))];
+  const fields = spawnFields(st);
+  return fields[Math.max(0, Math.min(fields.length - 1, st.field))];
 }
 
-// Move across Tool, Model, Effort and Host.
+// Move across the active field list: Tool, Provider (t3 only), Model, Effort
+// and Host.
 function spawnCycleField(st, dir) {
-  const n = SPAWN_FIELDS.length;
+  const n = spawnFields(st).length;
   st.field = ((st.field + dir) % n + n) % n;
   return st.field;
 }
@@ -2082,11 +2201,33 @@ function spawnCycleValue(st, dir) {
     if (field === 'model') st.model = '';
     return null;
   }
-  const current = st[field];
+  const current = field === 'provider' ? st.t3Provider : st[field];
   let i = values.indexOf(current);
   if (i === -1) i = dir > 0 ? -1 : 0;
   const next = values[((i + dir) % values.length + values.length) % values.length];
-  st[field] = next;
+  if (field === 'provider') st.t3Provider = next;
+  else st[field] = next;
+  if (field === 'tool') {
+    // Keep the field cursor inside the shorter direct list and give t3 a
+    // provider/model pair the moment it is chosen.
+    st.field = Math.min(st.field, spawnFields(st).length - 1);
+    if (next === 't3') {
+      st.t3Provider = st.t3Provider || ((st.choices.t3Providers || [])[0] || {}).provider || '';
+      const models = t3ProviderModels(st);
+      st.model = models[0] ? models[0].slug : '';
+    } else {
+      st.model = '';
+    }
+    st.t3Options = next === 't3' ? t3EffortOptions(st.t3Provider, st.effort) : [];
+  }
+  if (field === 'provider') {
+    const models = t3ProviderModels(st);
+    st.model = models[0] ? models[0].slug : '';
+    st.t3Options = t3EffortOptions(next, st.effort);
+  }
+  if (field === 'effort' && st.tool === 't3') {
+    st.t3Options = t3EffortOptions(st.t3Provider, next);
+  }
   if (field === 'host' && next === 'mac' && !st.macReason) {
     st.macReason = 'operator chose mac in the board TUI';
   }
@@ -2121,14 +2262,18 @@ function spawnLines(st, width, now = Date.now()) {
     lines.push(`  ${C.dim('source')}  ${C.text(picked ? `${picked.id} (${st.taskIndex + 1}/${st.tasks.length})` : '-')}`);
   }
   lines.push(`  ${C.dim('recommended')} ${C.green(spawnBadge(st))}`);
-  for (let i = 0; i < SPAWN_FIELDS.length; i++) {
-    const field = SPAWN_FIELDS[i];
+  const fields = spawnFields(st);
+  for (let i = 0; i < fields.length; i++) {
+    const field = fields[i];
     const value = st[field] === '' ? '(none)' : String(st[field]);
     const marker = i === st.field ? C.cyan('▶ ') : '  ';
     const label = field.padEnd(7);
     const shown = i === st.field ? bold(C.cyan(value)) : C.text(value);
     lines.push(`${marker}${C.dim(label)} ${shown}`);
     hits.push({ action: 'spawn-field', index: i, y: lines.length - 1, x0: 0, x1: Math.max(0, width - 1) });
+  }
+  if (st.tool === 't3' && Array.isArray(st.t3Options) && st.t3Options.length) {
+    lines.push(`  ${C.dim('options')} ${C.text(ui.clean(st.t3Options.join(' ')))}`);
   }
   if (st.host === 'mac') {
     lines.push(`  ${C.dim('macReason')} ${C.text(ui.clean(st.macReason || '(required)'))}`);
@@ -2167,6 +2312,10 @@ function spawnLaunch(st, deps = {}) {
     placementReason: st.host === 'mac' ? (st.macReason || 'operator chose mac in the board TUI') : null,
     cwd: st.cwd || process.cwd(),
   };
+  if (kind === 't3') {
+    opts.t3Provider = st.t3Provider || null;
+    opts.t3Options = st.t3Options || t3EffortOptions(st.t3Provider, st.effort);
+  }
   return Promise.resolve(run(opts, deps.runnerDeps || {})).then((result) => {
     if (!result || result.error) {
       st.status = `launch failed: ${(result && result.error) || 'unknown error'}`;
@@ -2179,4 +2328,4 @@ function spawnLaunch(st, deps = {}) {
 }
 
 
-Object.assign(module.exports, { AGENT_COLOUR, EIGHTHS, GRILL_MODES, KIND_EFFORTS, LOG_KINDS, MODEL_COLUMNS, MODEL_GAP, MODEL_LIMIT, MODEL_NAME_MAX, ORCHESTRATE_TABS, ORCH_WINDOWS, ROLE_EFFORTS, SETUP_ROWS, SPAWN_EFFORTS, SPAWN_FIELDS, SPAWN_HOSTS, SPAWN_TOOLS, TASK_KIND_ROWS, agentPaint, apportion, approvalAction, approvalLines, approvalState, approvalsFile, backupAgo, backupLines, cloneConfig, collectModels, cycleValue, daemonLines, detailBox, disabledCandidates, discoverPlanDirs, findTokscale, fmtReset, headLines, helpLines, hourChart, isKnownTaskKind, loadApprovals, loadPendingSpawnTasks, loadPlanTasks, logAgo, logViewLines, modelCells, modelLayout, modelPaint, modelShareLines, modelStatLine, modelTableLines, optionsLines, orchestrateKey, orchestrateLines, orchestrateState, paceCell, paceLine, providerOf, providers, rebuildSummaryInPlace, refreshBackups, resolveRepoRoot, saveTaskOverride, setupApplyEdit, setupCycle, setupEnter, setupKey, setupLines, setupReady, setupSpace, setupState, shortDir, sourcesOf, spawnBadge, spawnCycleField, spawnCycleValue, spawnFieldLabel, spawnKey, spawnLaunch, spawnLines, spawnModelChoices, spawnModelsByTool, spawnState, spawnTaskFile, spawnValues, summaryModelStats, taskKindOf, todayLines, tokensOf, workspaceRows });
+Object.assign(module.exports, { AGENT_COLOUR, EIGHTHS, GRILL_MODES, KIND_EFFORTS, LOG_KINDS, MODEL_COLUMNS, MODEL_GAP, MODEL_LIMIT, MODEL_NAME_MAX, ORCHESTRATE_TABS, ORCH_WINDOWS, ROLE_EFFORTS, SETUP_ROWS, SPAWN_DIRECT_TOOLS, SPAWN_EFFORTS, SPAWN_FIELDS, SPAWN_HOSTS, SPAWN_T3_FIELDS, SPAWN_TOOLS, TASK_KIND_ROWS, agentPaint, apportion, approvalAction, approvalLines, approvalState, approvalsFile, backupAgo, backupLines, cloneConfig, collectModels, cycleValue, daemonLines, detailBox, disabledCandidates, discoverPlanDirs, findTokscale, fmtReset, headLines, helpLines, hourChart, isKnownTaskKind, loadApprovals, loadPendingSpawnTasks, loadPlanTasks, logAgo, logViewLines, modelCells, modelLayout, modelPaint, modelShareLines, modelStatLine, modelTableLines, optionsLines, orchestrateKey, orchestrateLines, orchestrateState, paceCell, paceLine, providerOf, providers, rebuildSummaryInPlace, refreshBackups, resolveRepoRoot, saveTaskOverride, setupApplyEdit, setupCycle, setupEnter, setupKey, setupLines, setupReady, setupSpace, setupState, shortDir, sourcesOf, spawnBadge, spawnCycleField, spawnCycleValue, spawnFieldLabel, spawnFields, spawnKey, spawnLaunch, spawnLines, spawnModelChoices, spawnModelsByTool, spawnState, spawnTaskFile, spawnValues, summaryModelStats, t3EffortOptions, t3IsAvailable, t3ProviderChoices, taskKindOf, todayLines, tokensOf, workspaceRows });

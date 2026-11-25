@@ -136,8 +136,9 @@ options:
                           task line beside its row when it fits, else under
                           it (auto, the default); always beside (line); or
                           always under (wrap)
-  --all                   show every workspace (default)
+  --all                   show every workspace and archived rows (default)
   --here                  only show the workspace the board runs in
+  --archived              also show archived rows (h toggles them in the TUI)
   --provider <name|off>   whose usage bars show, or off to hide them
   --subview <name|all>    sub-view inside the active provider, or all
   --interval <seconds>    refresh period, at least 2 (default 3)
@@ -158,7 +159,7 @@ function parseArgs(argv) {
   const o = {
     workspace: null, scope: 'all', crew: null, budget: null, tags: process.env.CREW_BOARD_TAGS || null, tagScope: null, view: 'auto',
     provider: null, subview: null, interval: 3, once: false, json: false, jsonRows: false, set: new Set(process.env.CREW_BOARD_TAGS ? ['tags'] : []),
-    sort: null,
+    sort: null, showArchived: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -170,7 +171,8 @@ function parseArgs(argv) {
     if (a !== '--crew' && a.startsWith('--')) o.set.add(a.slice(2));
     if (a === '--workspace') o.workspace = val();
     else if (a === '--here') o.scope = 'here';
-    else if (a === '--all') o.scope = 'all';
+    else if (a === '--all') { o.scope = 'all'; o.showArchived = true; }
+    else if (a === '--archived') o.showArchived = true;
     else if (a === '--crew') o.crew = path.resolve(val());
     else if (a === '--tags') o.tags = val();
     else if (a === '--tags-scope') {
@@ -831,6 +833,7 @@ function runLive(opts) {
         tick();
       }
     } else if (action === 'metric') metric = metric === 'tokens' ? 'cost' : 'tokens';
+    else if (action === 'archived') opts.showArchived = !opts.showArchived;
     else if (action === 'options') {
       options = !options;
       if (options) {
@@ -910,7 +913,7 @@ function runLive(opts) {
         draw();
       });
     }
-    if (['tags', 'scope', 'trust'].includes(action)) tick();
+    if (['tags', 'scope', 'trust', 'archived'].includes(action)) tick();
     draw();
   };
 
@@ -1125,6 +1128,7 @@ function runLive(opts) {
     else if (k === 'P') act('subview');
     else if (k === 'M') { opts.sort = opts.sort === 'ram' ? null : 'ram'; tick(); }
     else if (k === 'a') act('trust');
+    else if (k === 'h') act('archived');
     else if (k === '?') act('help');
     else if (k === 'd') act('today');
     else if (k === '$') act('metric');

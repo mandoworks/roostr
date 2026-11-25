@@ -24,7 +24,7 @@ const DIR_ENV_NAMES = ['ROOSTR_STATE_DIR', 'CREW_BOARD_STATE_DIR'];
 // Fields a caller may patch through updateStatus.
 const PATCH_FIELDS = [
   'state', 'task', 'session', 'rssKb', 'pid', 'command',
-  'lastHeartbeat', 'updatedAt',
+  'lastHeartbeat', 'updatedAt', 'archived', 'archivedAt',
 ];
 
 // Every field of a worker record, in schema order.
@@ -32,13 +32,18 @@ const RECORD_FIELDS = [
   'id', 'owner', 'orchestrator', 'host', 'task', 'session', 'kind', 'pid',
   'command', 'cwd', 'rssKb', 'state', 'mode', 'logFile', 'placement',
   'placementReason', 'model', 'effort', 'lastHeartbeat', 'startedAt',
-  'updatedAt', 'source',
+  'updatedAt', 'archived', 'archivedAt', 'source',
 ];
+
+// A worker parked on a live turn or a pending approval must stay visible.
+const UNSAFE_TO_ARCHIVE = ['working', 'waiting-approval'];
 
 const USAGE = [
   'usage: roostr registry [--json]',
-  '       roostr registry register --id <id> [--owner <name>] [--task <text>] [--host <host>] [--state <state>] [--mode <headless|pane>]',
+  '       roostr registry register --id <id> [--owner <name>] [--task <text>] [--host <host>] [--state <state>] [--mode <headless|pane>] [--archived]',
   '       roostr registry status --id <id> --state <state> [--task <text>] [--session <id>] [--rss-kb <n>] [--pid <n>] [--command <cmd>]',
+  '       roostr registry archive <id>',
+  '       roostr registry unarchive <id>',
   '       roostr registry token --label <label>',
 ].join('\n');
 
@@ -147,6 +152,13 @@ function assertMode(mode) {
   }
 }
 
+function assertArchived(archived) {
+  if (archived === null || archived === undefined) return;
+  if (typeof archived !== 'boolean') {
+    throw new Error(`invalid archived: ${String(archived)} (expected true | false)`);
+  }
+}
+
 // A short, filesystem-safe, collision-resistant id derived from the kind.
 function generateId(payload = {}, now = Date.now()) {
   const base = String(payload.kind || 'worker')
@@ -167,6 +179,8 @@ function normalizeRecord(payload, existing, now) {
   const mode = src.mode === undefined || src.mode === null ? 'headless' : src.mode;
   assertState(state);
   assertMode(mode);
+  assertArchived(src.archived);
+  const archived = src.archived === true;
 
   const record = {
     id: String(src.id),
@@ -190,6 +204,8 @@ function normalizeRecord(payload, existing, now) {
     lastHeartbeat: textOrNull(src.lastHeartbeat) || new Date(now).toISOString(),
     startedAt: textOrNull((existing && existing.startedAt) || src.startedAt) || new Date(now).toISOString(),
     updatedAt: new Date(now).toISOString(),
+    archived,
+    archivedAt: archived ? textOrNull(src.archivedAt) : null,
     source: 'reported',
   };
   // Keep the schema order stable in the file.
@@ -234,6 +250,10 @@ function updateStatus(id, patch = {}, options = {}) {
     if (field === 'state') {
       assertState(patch.state);
       next.state = patch.state;
+    } else if (field === 'archived') {
+      assertArchived(patch.archived);
+      next.archived = patch.archived === true;
+      if (!next.archived) next.archivedAt = null;
     } else if (field === 'pid' || field === 'rssKb') {
       next[field] = finiteInt(patch[field]);
     } else {
@@ -242,6 +262,45 @@ function updateStatus(id, patch = {}, options = {}) {
   }
   next.lastHeartbeat = textOrNull(patch.lastHeartbeat) || new Date(now).toISOString();
   next.updatedAt = textOrNull(patch.updatedAt) || new Date(now).toISOString();
+  records[index] = next;
+  saveRegistry(records, options);
+  return next;
+}
+
+// Archive a terminal worker: a flag Roostr keeps itself, because t3 0.1.12
+// exposes no archive command. The thread and its session handle stay untouched,
+// so a resume still works. A live turn or a pending approval is refused.
+function archiveWorker(id, options = {}) {
+  const records = loadRegistry(options);
+  const index = records.findIndex((r) => r.id === id);
+  if (index < 0) return null;
+  const record = records[index];
+  if (UNSAFE_TO_ARCHIVE.includes(record.state)) {
+    throw new Error(`cannot archive ${id} while it is ${record.state}`);
+  }
+  if (record.archived === true) return record;
+  const now = nowMs(options);
+  const next = {
+    ...record,
+    archived: true,
+    archivedAt: new Date(now).toISOString(),
+    updatedAt: new Date(now).toISOString(),
+  };
+  records[index] = next;
+  saveRegistry(records, options);
+  return next;
+}
+
+function unarchiveWorker(id, options = {}) {
+  const records = loadRegistry(options);
+  const index = records.findIndex((r) => r.id === id);
+  if (index < 0) return null;
+  const record = records[index];
+  if (UNSAFE_TO_ARCHIVE.includes(record.state)) {
+    throw new Error(`cannot unarchive ${id} while it is ${record.state}`);
+  }
+  if (record.archived !== true) return record;
+  const next = { ...record, archived: false, archivedAt: null };
   records[index] = next;
   saveRegistry(records, options);
   return next;
@@ -358,6 +417,7 @@ function parseFlags(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--json') { flags.json = true; continue; }
+    if (a === '--archived') { flags.archived = true; continue; }
     if (a === '-h' || a === '--help') { flags.help = true; continue; }
     if (a.startsWith('--')) {
       let key;
@@ -397,6 +457,7 @@ function printWorkerLine(w) {
     `host=${w.host || '-'}`,
     `owner=${w.owner || '-'}`,
     `task=${w.task || '-'}`,
+    ...(w.archived === true ? ['archived=true'] : []),
   ].join(' ');
 }
 
@@ -451,6 +512,8 @@ function main(argv = [], deps = {}) {
         placementReason: flags['placement-reason'],
         model: flags.model,
         effort: flags.effort,
+        archived: flags.archived === true ? true : undefined,
+        archivedAt: flags['archived-at'],
       });
       const record = registerWorker(payload, options);
       if (flags.json) stdout.write(JSON.stringify(record, null, 2) + '\n');
@@ -485,6 +548,22 @@ function main(argv = [], deps = {}) {
       return 0;
     }
 
+    if (sub === 'archive' || sub === 'unarchive') {
+      const id = flags._[0] || flags.id;
+      if (!id) {
+        stderr.write(`roostr registry: ${sub} needs a worker id\n`);
+        return 2;
+      }
+      const record = sub === 'archive' ? archiveWorker(id, options) : unarchiveWorker(id, options);
+      if (!record) {
+        stderr.write(`roostr registry: unknown worker ${id}\n`);
+        return 1;
+      }
+      if (flags.json) stdout.write(JSON.stringify(record, null, 2) + '\n');
+      else stdout.write(`${sub === 'archive' ? 'archived' : 'unarchived'} ${record.id}\n`);
+      return 0;
+    }
+
     if (sub === 'token') {
       if (!flags.label) {
         stderr.write('roostr registry: token needs --label\n');
@@ -509,6 +588,8 @@ module.exports = {
   VALID_MODES,
   registerWorker,
   updateStatus,
+  archiveWorker,
+  unarchiveWorker,
   listWorkers,
   getWorker,
   issueToken,

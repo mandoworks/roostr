@@ -255,7 +255,7 @@ async function collect(opts, mem) {
   }
   const model = _model.buildModel({
     snap, agents, screens, reports, events, rss, crewFor, mem, now, budget: opts.budget, trust, tagScope: opts.tagScope,
-    registry: readRegistry(), hostMem: readHostMem(), herdrOnline, sort: opts.sort,
+    registry: readRegistry(), hostMem: readHostMem(), herdrOnline, sort: opts.sort, showArchived: Boolean(opts.showArchived),
   });
   if (opts.live) {
     for (const a of agents) {

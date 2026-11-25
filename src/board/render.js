@@ -225,6 +225,7 @@ function taskCell(r, width) {
     }
     if (b.kind === 'report') return bold(C.gold(texts[i]));
     if (b.kind === 'unknown') return C.dim(texts[i]);
+    if (b.kind === 'archived') return C.dim(texts[i]);
     return C.green(texts[i]);
   }).join(' ');
   return task + (badges ? ` ${badges}` : '');
@@ -655,8 +656,9 @@ function render(model, {
       const effStr = r.effort ? ` (${r.effort})` : '';
       const modelStr = r.model.v ? `${_model.shortModel(r.model.v)}${effStr}` : '?';
       const surgeBadge = (r.surge || r.surgeMarker) ? ` ${bold(C.amber('▲ 2× SURGE'))}` : '';
+      const archivedBadge = r.archived ? ` ${C.dim('[archived]')}` : '';
       const tb = tabBadge(r);
-      const headLeft = `${tagStr}${nameText} ${C.dim(`(${r.kind})`)} · ${C.cyan(r.paneId)}${tb ? ` ${C.dim(tb)}` : ''} · ${C.text(modelStr)}${surgeBadge}`;
+      const headLeft = `${tagStr}${nameText} ${C.dim(`(${r.kind})`)} · ${C.cyan(r.paneId)}${tb ? ` ${C.dim(tb)}` : ''} · ${C.text(modelStr)}${surgeBadge}${archivedBadge}`;
       const headRight = c.state.paint(c.state.text);
       const gap1 = Math.max(2, width - 4 - ui.strWidth(headLeft) - ui.strWidth(headRight));
       const line1 = `  ${headLeft}${' '.repeat(gap1)}${headRight}`;

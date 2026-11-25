@@ -237,6 +237,80 @@ async function sweepT3Workers({
   return changed;
 }
 
+// ---- t3 thread retention ---------------------------------------------------
+
+const DEFAULT_THREAD_RETENTION_DAYS = 7;
+
+// 0 disables the sweep. A bad value falls back to the default rather than
+// quietly archiving everything.
+function threadRetentionDays(options = {}) {
+  const raw = options.threadRetentionDays !== undefined
+    ? options.threadRetentionDays
+    : process.env.ROOSTR_THREAD_RETENTION_DAYS;
+  if (raw === undefined || raw === null || raw === '') return DEFAULT_THREAD_RETENTION_DAYS;
+  const days = Number(raw);
+  return Number.isFinite(days) && days >= 0 ? days : DEFAULT_THREAD_RETENTION_DAYS;
+}
+
+// A worker with an approval still waiting must not disappear from the board.
+function approvalPending(w, approvalsApi, approvalsOpts) {
+  if (w.pendingApprovalId) return true;
+  const load = approvalsApi && approvalsApi.loadApprovals;
+  if (typeof load !== 'function') return false;
+  try {
+    return (load(approvalsOpts) || []).some((a) => a
+      && a.status === 'pending'
+      && (a.agentId === w.id || a.id === w.pendingApprovalId));
+  } catch {
+    return false;
+  }
+}
+
+// Archive terminal t3 rows past the age threshold. The T3 thread is left
+// untouched: Roostr only drops the row from the default board view, so the
+// stored session handle still resumes. Returns the archived ids.
+function archiveStaleT3({
+  workers = [],
+  updateStatus,
+  emit = webhooks.emit,
+  now = Date.now(),
+  days = DEFAULT_THREAD_RETENTION_DAYS,
+  approvals: approvalsApi = approvals,
+  approvalsOptions = {},
+} = {}) {
+  const archived = [];
+  if (!Number.isFinite(days) || days <= 0) return archived;
+  const thresholdMs = days * 24 * 60 * 60 * 1000;
+  for (const w of workers) {
+    if (!w || !w.id || w.kind !== 't3') continue;
+    if (w.state !== 'done' && w.state !== 'failed') continue;
+    if (w.archived === true) continue;
+    if (approvalPending(w, approvalsApi, approvalsOptions)) continue;
+    const updatedMs = Date.parse(w.updatedAt || '');
+    if (!Number.isFinite(updatedMs) || now - updatedMs <= thresholdMs) continue;
+    if (typeof updateStatus === 'function') {
+      updateStatus(w.id, { archived: true, archivedAt: new Date(now).toISOString() }, { now });
+    }
+    archived.push(w.id);
+    try {
+      emit('worker.done', {
+        worker_id: w.id,
+        pane_id: w.id,
+        agent: 't3',
+        task: w.task,
+        model: w.model,
+        effort: w.effort,
+        status: 'done',
+        severity: 'notice',
+        note: 'archived',
+      }).catch(() => {});
+    } catch {
+      // Never fail a tick on a webhook.
+    }
+  }
+  return archived;
+}
+
 // ---- idle reap -------------------------------------------------------------
 
 // Registry workers in a terminal-but-open state look like panes to the
@@ -329,6 +403,15 @@ async function runCycle(options = {}) {
   const workerRss = sampleWorkerRss({ workers, table: processTable });
   const reconciled = reconcileDeadWorkers({ workers, table: processTable, updateStatus, now });
   const t3Changed = await sweepT3Workers({ workers, updateStatus, now, statusFn: options.threadStatus });
+  const archived = archiveStaleT3({
+    workers,
+    updateStatus,
+    now,
+    days: threadRetentionDays(options),
+    emit: options.emit,
+    approvals: options.approvals,
+    approvalsOptions: options.approvalsOptions || (options.dir ? { dir: options.dir } : {}),
+  });
   const reaped = reapIdle({
     workers,
     table: processTable,
@@ -349,6 +432,7 @@ async function runCycle(options = {}) {
     workers: workerRss,
     reconciled,
     t3Changed,
+    archived,
     reaped: reaped.reaped,
     reapSkipped: reaped.skipped,
     expired,
@@ -626,6 +710,9 @@ module.exports = {
   isPidAlive,
   reconcileDeadWorkers,
   sweepT3Workers,
+  threadRetentionDays,
+  approvalPending,
+  archiveStaleT3,
   workerToPane,
   reapIdle,
   expireApprovals,

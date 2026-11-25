@@ -10,6 +10,7 @@
 //
 // Zero external dependencies. Every write is atomic and mode 0600.
 
+const { execFileSync } = require('child_process');
 const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
@@ -44,6 +45,7 @@ const STRING_FIELDS = [
   ['placementReason', 256],
   ['model', 128],
   ['effort', 16],
+  ['t3Provider', 128],
   ['paneId', 128],
   ['workspaceId', 128],
 ];
@@ -196,6 +198,38 @@ function pickNumber(body, existing, key, { integer = false } = {}) {
   return { ok: true, value: num };
 }
 
+function pickStringList(body, existing, key, { maxItems = 8, maxLen = 64 } = {}) {
+  const current = existing && Array.isArray(existing[key]) ? existing[key] : null;
+  if (body[key] === undefined || body[key] === null) {
+    return { ok: true, value: current };
+  }
+  if (!Array.isArray(body[key])) {
+    return { ok: false, error: `${key} must be an array of id=value strings` };
+  }
+  if (body[key].length > maxItems) {
+    return { ok: false, error: `${key} exceeds ${maxItems} entries` };
+  }
+  const out = [];
+  for (const raw of body[key]) {
+    if (typeof raw !== 'string') {
+      return { ok: false, error: `${key} entries must be strings` };
+    }
+    const value = raw.trim();
+    if (!value) continue;
+    if (SINGLE_LINE_CONTROL_RE.test(value)) {
+      return { ok: false, error: `${key} contains disallowed control characters` };
+    }
+    if (value.length > maxLen) {
+      return { ok: false, error: `${key} entry exceeds ${maxLen} characters` };
+    }
+    if (!/^[^=\s]+=\S+$/.test(value)) {
+      return { ok: false, error: `${key} entries must be id=value` };
+    }
+    out.push(value);
+  }
+  return { ok: true, value: out };
+}
+
 function readWorkers(registryPath) {
   const doc = readJsonSafe(registryPath);
   if (!doc) return [];
@@ -268,6 +302,10 @@ function buildWorkerRecord(body, existing, nowIso) {
   const mode = normalizeMode(body.mode);
   if (!mode.ok) return { ok: false, error: mode.error };
   if (mode.value) record.mode = mode.value;
+
+  const t3Options = pickStringList(body, existing, 't3Options');
+  if (!t3Options.ok) return { ok: false, error: t3Options.error };
+  record.t3Options = t3Options.value;
 
   // There is no private key to carry; rebuild in a stable field order.
   for (const [key] of STRING_FIELDS) {
@@ -691,12 +729,23 @@ function authenticateToken(req, roostrStateDir) {
 // src/runner.js, and records the spawn in the ledger. Both are dependency
 // injected so the HTTP layer and tests can stub the heavy modules.
 
-const SPAWN_TOOLS = ['opencode', 'claude', 'kilo', 'agy'];
+const SPAWN_DIRECT_TOOLS = ['opencode', 'claude', 'kilo', 'agy'];
+const SPAWN_TOOLS = [...SPAWN_DIRECT_TOOLS, 't3'];
 const SPAWN_EFFORTS = ['low', 'medium', 'high', 'xhigh'];
 const SPAWN_HOSTS = ['ovh', 'mac'];
 const LEDGER_EFFORTS = new Set(['low', 'medium', 'high']);
 const SPAWN_TASK_MAX = 512;
 const SPAWN_MODEL_MAX = 128;
+const T3_PROVIDER_MAX = 128;
+const T3_OPTIONS_MAX = 8;
+const T3_PROBE_TIMEOUT_MS = 500;
+const T3_CACHE_TTL_MS = 30 * 1000;
+
+// The provider option that carries effort. antigravity encodes effort in the
+// model slug and an unknown provider has no option at all.
+const T3_EFFORT_OPTIONS = { claudeAgent: 'effort', codex: 'reasoningEffort' };
+
+let t3Availability = null; // { at, value } or null
 
 function lazyRequire(specifier) {
   try {
@@ -705,6 +754,93 @@ function lazyRequire(specifier) {
     return null;
   }
 }
+
+function t3Module(deps = {}) {
+  if (deps.t3 !== undefined) return deps.t3;
+  return lazyRequire('../../src/t3');
+}
+
+// src/t3.js probes asynchronously, but `recommend` has to stay synchronous for
+// its existing callers. A boolean `t3Available` dep keeps tests deterministic;
+// otherwise a short sync probe, cached like the adapter's own probe.
+function t3IsAvailable(deps = {}) {
+  if (typeof deps.t3Available === 'boolean') return deps.t3Available;
+  if (typeof deps.t3Available === 'function') {
+    try {
+      return Boolean(deps.t3Available());
+    } catch {
+      return false;
+    }
+  }
+  const now = Date.now();
+  const ttl = Number(deps.t3CacheTtlMs) >= 0 ? Number(deps.t3CacheTtlMs) : T3_CACHE_TTL_MS;
+  if (!deps.force && t3Availability && now - t3Availability.at < ttl) return t3Availability.value;
+  const mod = t3Module(deps);
+  const bin = (mod && typeof mod.resolveBin === 'function' ? mod.resolveBin(deps) : null)
+    || process.env.T3_BIN_PATH || 't3';
+  let value = false;
+  try {
+    execFileSync(bin, ['status'], { timeout: T3_PROBE_TIMEOUT_MS, stdio: 'ignore' });
+    value = true;
+  } catch (err) {
+    // A timed out probe still proves the binary exists.
+    value = Boolean(err && (err.killed || err.signal || err.code === 'ETIMEDOUT'));
+  }
+  t3Availability = { at: now, value };
+  return value;
+}
+
+function resetT3AvailabilityCache() {
+  t3Availability = null;
+}
+
+// The provider/model menu a t3 picker renders, from the T3 model manifest.
+function t3ProviderChoices(deps = {}) {
+  const mod = t3Module(deps);
+  if (!mod || typeof mod.capabilities !== 'function') return [];
+  let caps;
+  try {
+    caps = mod.capabilities(deps.t3Capabilities || deps);
+  } catch {
+    return [];
+  }
+  const drivers = caps && Array.isArray(caps.drivers) ? caps.drivers : [];
+  const out = [];
+  for (const driver of drivers) {
+    if (!driver || typeof driver.driver !== 'string') continue;
+    const models = [];
+    for (const model of Array.isArray(driver.models) ? driver.models : []) {
+      if (!model || !model.slug) continue;
+      models.push({
+        slug: String(model.slug),
+        name: String(model.name || model.slug),
+        options: Array.isArray(model.options) ? model.options : [],
+      });
+    }
+    out.push({ provider: driver.driver, models });
+  }
+  return out;
+}
+
+// Map the Roostr effort onto the provider's option id. No option for
+// antigravity (the effort is in the model slug) or an unknown provider.
+function t3EffortOptions(provider, effort) {
+  const id = T3_EFFORT_OPTIONS[provider];
+  if (!id || !effort) return [];
+  return [`${id}=${effort}`];
+}
+
+function t3DefaultPick(providers, effort) {
+  const first = Array.isArray(providers) ? providers[0] : null;
+  if (!first || !first.provider) return null;
+  const model = Array.isArray(first.models) ? first.models[0] : null;
+  return {
+    provider: first.provider,
+    model: model ? model.slug : null,
+    options: t3EffortOptions(first.provider, effort),
+  };
+}
+
 
 function spawnModelChoices(cfg) {
   const models = new Set();
@@ -731,7 +867,7 @@ function spawnModelChoices(cfg) {
 function spawnModelsByTool(cfg) {
   const list = spawnModelChoices(cfg);
   const byTool = {};
-  for (const tool of SPAWN_TOOLS) byTool[tool] = list.slice();
+  for (const tool of SPAWN_DIRECT_TOOLS) byTool[tool] = list.slice();
   return byTool;
 }
 
@@ -777,25 +913,43 @@ function recommend(task, kind, deps = {}) {
   const avgCostUsd = stat && Number.isFinite(stat.avgCost) ? stat.avgCost
     : (empirical && Number.isFinite(empirical.avgCost) ? empirical.avgCost : null);
 
+  const t3Available = t3IsAvailable(deps);
+  const providers = t3Available ? t3ProviderChoices(deps) : [];
+  const selected = typeof deps.selectedTool === 'string' && deps.selectedTool.trim()
+    ? deps.selectedTool.trim() : null;
+  const chosenTool = selected || rec.recommendedTool || null;
+  const recommended = {
+    tool: chosenTool,
+    model: rec.recommendedModel || null,
+    effort: rec.recommendedEffort || null,
+    tier: rec.recommendedTier || null,
+    host: 'ovh',
+    passRate,
+    avgCostUsd,
+    rationale: rec.rationale || null,
+  };
+  if (chosenTool === 't3') {
+    const pick = t3DefaultPick(providers, recommended.effort);
+    recommended.t3Provider = pick ? pick.provider : null;
+    recommended.t3Options = pick ? pick.options : [];
+    if (pick && pick.model) recommended.model = pick.model;
+  }
+
+  const tools = SPAWN_DIRECT_TOOLS.slice();
+  if (t3Available) tools.push('t3');
+  const choices = {
+    tools,
+    efforts: SPAWN_EFFORTS.slice(),
+    hosts: SPAWN_HOSTS.slice(),
+    modelsByTool: spawnModelsByTool(spawnConfig(deps)),
+  };
+  if (t3Available) choices.t3Providers = providers;
+
   return {
     ok: true,
     kind: rec.kind,
-    recommended: {
-      tool: rec.recommendedTool || null,
-      model: rec.recommendedModel || null,
-      effort: rec.recommendedEffort || null,
-      tier: rec.recommendedTier || null,
-      host: 'ovh',
-      passRate,
-      avgCostUsd,
-      rationale: rec.rationale || null,
-    },
-    choices: {
-      tools: SPAWN_TOOLS.slice(),
-      efforts: SPAWN_EFFORTS.slice(),
-      hosts: SPAWN_HOSTS.slice(),
-      modelsByTool: spawnModelsByTool(spawnConfig(deps)),
-    },
+    recommended,
+    choices,
   };
 }
 
@@ -873,7 +1027,7 @@ async function spawnWorker(roostrStateDir, body, deps = {}) {
   }
 
   const fields = {};
-  for (const key of ['owner', 'kind', 'tool', 'model', 'effort', 'host', 'macReason', 'cwd']) {
+  for (const key of ['owner', 'kind', 'tool', 'model', 'effort', 'host', 'macReason', 'cwd', 't3Provider']) {
     const picked = optionalName(body, key);
     if (!picked.ok) return { ok: false, status: 400, error: picked.error };
     fields[key] = picked.value;
@@ -895,6 +1049,24 @@ async function spawnWorker(roostrStateDir, body, deps = {}) {
   }
   if (fields.model && fields.model.length > SPAWN_MODEL_MAX) {
     return { ok: false, status: 400, error: `model exceeds ${SPAWN_MODEL_MAX} characters` };
+  }
+
+  let t3Provider = null;
+  let t3Options = null;
+  if (tool === 't3') {
+    t3Provider = fields.t3Provider;
+    if (!t3Provider) {
+      return { ok: false, status: 400, error: 't3Provider is required for tool=t3' };
+    }
+    if (t3Provider.length > T3_PROVIDER_MAX) {
+      return { ok: false, status: 400, error: `t3Provider exceeds ${T3_PROVIDER_MAX} characters` };
+    }
+    if (!fields.model) {
+      return { ok: false, status: 400, error: 'model is required for tool=t3' };
+    }
+    const picked = pickStringList(body, null, 't3Options', { maxItems: T3_OPTIONS_MAX });
+    if (!picked.ok) return { ok: false, status: 400, error: picked.error };
+    t3Options = picked.value || [];
   }
 
   const gate = canSpawn(
@@ -931,6 +1103,10 @@ async function spawnWorker(roostrStateDir, body, deps = {}) {
     placementReason: fields.macReason,
     cwd: fields.cwd || process.cwd(),
   };
+  if (tool === 't3') {
+    opts.t3Provider = t3Provider;
+    opts.t3Options = t3Options;
+  }
   if (paths.dir) {
     opts.registryFile = paths.registryPath;
     opts.logsDir = paths.logsDir;
@@ -976,6 +1152,8 @@ async function spawnWorker(roostrStateDir, body, deps = {}) {
     kind: tool || 'opencode',
     model: fields.model,
     effort: fields.effort,
+    t3Provider: tool === 't3' ? t3Provider : null,
+    t3Options: tool === 't3' ? t3Options : null,
     mode: 'headless',
     source: 'reported',
   };
@@ -1004,8 +1182,12 @@ module.exports = {
   readProcTable,
   normalizeCommand,
   SPAWN_TOOLS,
+  SPAWN_DIRECT_TOOLS,
   SPAWN_EFFORTS,
   SPAWN_HOSTS,
+  t3IsAvailable,
+  resetT3AvailabilityCache,
+  t3EffortOptions,
   recommend,
   canSpawn,
   spawnWorker,

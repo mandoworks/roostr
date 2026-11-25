@@ -37,11 +37,12 @@ function sortRowsByRam(rows) {
 // A worker with no Herdr pane: a headless run from the standalone registry.
 // Everything a normal row carries is filled in, so the shared renderer treats
 // it like any other pane.
-function headlessRow(entry, rss, now) {
+function headlessRow(entry, rss, now, showArchived = false) {
   const status = entry.state === 'waiting-approval' ? 'blocked' : (entry.state || 'working');
   const heartbeatAt = entry.lastHeartbeat || entry.updatedAt || null;
   const hb = typeof heartbeatAt === 'number' ? heartbeatAt : (heartbeatAt ? Date.parse(heartbeatAt) : NaN);
   const statusFor = Number.isFinite(hb) ? Math.max(0, now - hb) : 0;
+  const archived = entry.archived === true;
   return {
     paneId: entry.id,
     workspaceId: null,
@@ -79,7 +80,9 @@ function headlessRow(entry, rss, now) {
     session: entry.session || null,
     cwd: entry.cwd || null,
     crewTags: null,
-    badges: [],
+    badges: archived && showArchived ? [{ name: '[archived]', kind: 'archived' }] : [],
+    archived,
+    archivedAt: entry.archivedAt || null,
     crew: null,
     surge: false,
     surgeMarker: null,
@@ -202,7 +205,7 @@ function titleTask(a) {
 // none until you allow it).
 function buildModel({
   snap, agents, screens = {}, reports = {}, events = {}, rss = {}, crewFor = () => null, mem, now, budget = null, trust = {}, tagScope = null,
-  registry = [], hostMem = null, herdrOnline = true, sort = null,
+  registry = [], hostMem = null, herdrOnline = true, sort = null, showArchived = false,
 }) {
   const paneById = new Map(snap.panes.map((p) => [p.pane_id, p]));
   const tabById = new Map((snap.tabs || []).map((t) => [t.tab_id, t]));
@@ -322,6 +325,8 @@ function buildModel({
       cwd: a.cwd || pane.cwd || null,
       crewTags: ok && crew ? crew.tags : null,
       badges,
+      archived: false,
+      archivedAt: null,
       crew,
       surge: isSurging,
       surgeMarker: isSurging ? '2×' : null,
@@ -361,6 +366,13 @@ function buildModel({
       target.heartbeatAt = entry.lastHeartbeat || entry.updatedAt || null;
       target.mode = entry.mode || 'pane';
       target.source = 'reported';
+      if (entry.archived === true) {
+        target.archived = true;
+        target.archivedAt = entry.archivedAt || null;
+        if (showArchived && !target.badges.some((b) => b.kind === 'archived')) {
+          target.badges.push({ name: '[archived]', kind: 'archived' });
+        }
+      }
       if (Number.isFinite(rss)) {
         target.rssKb = rss;
         if (!Number.isFinite(target.ram.v) || rss > target.ram.v) target.ram = { v: rss, src: 'reported' };
@@ -368,13 +380,16 @@ function buildModel({
       continue;
     }
     if (entry.mode !== 'headless') continue;
-    const row = headlessRow(entry, rss, now);
+    const row = headlessRow(entry, rss, now, showArchived);
     byPane.set(row.paneId, row);
     rows.push(row);
   }
 
   rows.sort((x, y) => wsOrder.get(x.workspace) - wsOrder.get(y.workspace) || (y.status === 'blocked') - (x.status === 'blocked'));
   if (sort === 'ram' || sort === true) sortRowsByRam(rows);
+  // Archived ledger rows stay out of the default view; the sort above already
+  // ran, so turning them on does not reshuffle the visible rows.
+  const visibleRows = showArchived ? rows : rows.filter((r) => r.archived !== true);
 
   const crewChecks = [];
   for (const crew of crews.values()) {
@@ -388,7 +403,7 @@ function buildModel({
   const resolvedTagScope = tagScope === 'all' || tagScope === 'here' ? tagScope : crewTagScope;
   const primaryCrew = trustedCrews[0] || null;
   return {
-    rows,
+    rows: visibleRows,
     crews: all,
     untrusted: all.filter((c) => !trusted(c) && (
       c.checks.length || Object.keys(c.panes).length || c.budget !== null || c.dailyBudget !== null || c.tags !== null

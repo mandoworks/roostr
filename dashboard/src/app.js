@@ -629,7 +629,10 @@ function createApp({ config, store, auth, herdr, rateLimiter, audit, names, fetc
     if (pathname === '/agents/api/recommend' && method === 'GET') {
       const task = url.searchParams.get('task') || '';
       const kind = url.searchParams.get('kind') || null;
-      const rec = recommend(task, kind, registryDeps && registryDeps.recommendDeps);
+      const tool = url.searchParams.get('tool') || null;
+      const recommendDeps = { ...(registryDeps && registryDeps.recommendDeps) };
+      if (tool) recommendDeps.selectedTool = tool;
+      const rec = recommend(task, kind, recommendDeps);
       if (!rec.ok) {
         audit.log({ ip: clientIp, action: 'spawn.recommend', summary: `err=${rec.error}`, ok: false });
         return sendJson(res, rec.status || 500, { error: rec.error });

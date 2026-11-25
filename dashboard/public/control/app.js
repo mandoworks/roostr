@@ -1636,9 +1636,11 @@
     efforts: ['low', 'medium', 'high', 'xhigh'],
     hosts: ['ovh', 'mac'],
     modelsByTool: {},
+    t3Providers: [],
   };
   const SPAWN_KINDS = ['feature', 'docs', 'review', 'tests', 'tooling', 'complex'];
-  const spawnUi = { open: false, rec: null, overrides: {}, timer: null, reason: null };
+  const T3_EFFORT_OPTIONS = { claudeAgent: 'effort', codex: 'reasoningEffort' };
+  const spawnUi = { open: false, rec: null, overrides: {}, timer: null, reason: null, t3Providers: [] };
 
   function ensureSpawnStyles() {
     if (document.getElementById('spawn-worker-styles')) return;
@@ -1718,6 +1720,9 @@
 
     const row3 = document.createElement('div');
     row3.className = 'spawn-form-row';
+    const provider = spawnControl('Provider', 'select', 'spawn-provider');
+    provider.wrap.id = 'spawn-provider-wrap';
+    provider.wrap.hidden = true;
     const model = spawnControl('Model', 'input', 'spawn-model');
     model.control.type = 'text';
     model.control.setAttribute('list', 'spawn-model-list');
@@ -1725,6 +1730,7 @@
     list.id = 'spawn-model-list';
     model.wrap.appendChild(list);
     const host = spawnControl('Host', 'select', 'spawn-host');
+    row3.appendChild(provider.wrap);
     row3.appendChild(model.wrap);
     row3.appendChild(host.wrap);
     dialog.appendChild(row3);
@@ -1775,11 +1781,79 @@
     if (selected && values.includes(selected)) control.value = selected;
   }
 
+  function spawnT3ProviderEntry(name) {
+    return (spawnUi.t3Providers || []).find((entry) => entry && entry.provider === name) || null;
+  }
+
+  // Map effort onto the provider's option id; antigravity keeps it in the slug
+  // and an unknown provider gets no option.
+  function spawnT3Options(provider, effort, modelSlug) {
+    const id = T3_EFFORT_OPTIONS[provider];
+    if (!id || !effort) return [];
+    const entry = spawnT3ProviderEntry(provider);
+    const model = entry && (entry.models || []).find((m) => m && m.slug === modelSlug);
+    const descriptor = model && (model.options || []).find((o) => o && o.id === id);
+    const values = descriptor && Array.isArray(descriptor.values) ? descriptor.values : [];
+    const value = values.length ? (values.includes(effort) ? effort : values[0]) : effort;
+    return value ? [`${id}=${value}`] : [];
+  }
+
+  // Filter the model menu to the selected t3 provider, or fall back to the
+  // configured models for a direct tool.
+  function spawnFillModels() {
+    const tool = document.getElementById('spawn-tool');
+    const provider = document.getElementById('spawn-provider');
+    const model = document.getElementById('spawn-model');
+    const list = document.getElementById('spawn-model-list');
+    if (!list) return;
+    list.textContent = '';
+    const isT3 = Boolean(tool && tool.value === 't3');
+    let models = [];
+    if (isT3) {
+      const entry = spawnT3ProviderEntry(provider ? provider.value : '');
+      models = entry ? entry.models : [];
+    } else {
+      const byTool = (spawnUi.rec && spawnUi.rec.choices && spawnUi.rec.choices.modelsByTool) || {};
+      models = byTool[tool ? tool.value : ''] || [];
+    }
+    for (const m of models) {
+      const value = typeof m === 'string' ? m : (m && m.slug) || '';
+      if (!value) continue;
+      const opt = document.createElement('option');
+      opt.value = value;
+      list.appendChild(opt);
+    }
+    if (isT3 && model) {
+      const slugs = models.map((m) => (typeof m === 'string' ? m : (m && m.slug) || '')).filter(Boolean);
+      if (!slugs.includes(model.value.trim())) model.value = slugs[0] || '';
+    }
+  }
+
+  // The provider row exists only for t3, inserted between Tool and Model.
+  function updateSpawnT3Visibility() {
+    const tool = document.getElementById('spawn-tool');
+    const wrap = document.getElementById('spawn-provider-wrap');
+    const provider = document.getElementById('spawn-provider');
+    if (!wrap || !provider) return;
+    const isT3 = Boolean(tool && tool.value === 't3');
+    wrap.hidden = !isT3;
+    if (!isT3) {
+      if (provider) provider.textContent = '';
+      spawnFillModels();
+      return;
+    }
+    const providers = (spawnUi.t3Providers || []).map((entry) => entry.provider);
+    spawnFillOptions(provider, providers, spawnUi.overrides.provider ? provider.value : (spawnUi.rec && spawnUi.rec.recommended && spawnUi.rec.recommended.t3Provider));
+    if (!provider.value && providers.length) provider.value = providers[0];
+    spawnFillModels();
+  }
+
   function spawnApplyRecommendation(rec) {
     spawnUi.rec = rec;
     const badge = document.getElementById('spawn-recommendation');
     const recommended = (rec && rec.recommended) || {};
     const choices = (rec && rec.choices) || SPAWN_FALLBACK;
+    spawnUi.t3Providers = Array.isArray(choices.t3Providers) ? choices.t3Providers : (SPAWN_FALLBACK.t3Providers || []);
     if (badge) {
       const pass = recommended.passRate === null || recommended.passRate === undefined ? '?' : recommended.passRate;
       const cost = recommended.avgCostUsd === null || recommended.avgCostUsd === undefined ? '?' : recommended.avgCostUsd;
@@ -1792,29 +1866,26 @@
     const effort = document.getElementById('spawn-effort');
     const host = document.getElementById('spawn-host');
     const model = document.getElementById('spawn-model');
-    const list = document.getElementById('spawn-model-list');
     if (tool) spawnFillOptions(tool, choices.tools || SPAWN_FALLBACK.tools, spawnUi.overrides.tool ? tool.value : recommended.tool);
     if (effort) spawnFillOptions(effort, choices.efforts || SPAWN_FALLBACK.efforts, spawnUi.overrides.effort ? effort.value : recommended.effort);
     if (host && !spawnUi.overrides.host) spawnFillOptions(host, choices.hosts || SPAWN_FALLBACK.hosts, 'ovh');
-    const byTool = (choices.modelsByTool || {})[tool ? tool.value : ''] || [];
-    if (list) {
-      list.textContent = '';
-      for (const m of byTool) {
-        const opt = document.createElement('option');
-        opt.value = m;
-        list.appendChild(opt);
-      }
+    updateSpawnT3Visibility();
+    if (model && !spawnUi.overrides.model && recommended.tool !== 't3') model.value = recommended.model || '';
+    if (model && !spawnUi.overrides.model && recommended.tool === 't3') {
+      model.value = recommended.model || '';
+      spawnFillModels();
     }
-    if (model && !spawnUi.overrides.model) model.value = recommended.model || '';
   }
 
   async function spawnFetchRecommendation() {
     const task = document.getElementById('spawn-task');
     const kind = document.getElementById('spawn-kind');
+    const tool = document.getElementById('spawn-tool');
     if (!task || !kind) return;
     const params = new URLSearchParams();
     if (task.value.trim()) params.set('task', task.value.trim());
     if (kind.value) params.set('kind', kind.value);
+    if (tool && tool.value) params.set('tool', tool.value);
     const rec = await optionalGet(`/agents/api/recommend?${params.toString()}`);
     if (rec && rec.recommended) spawnApplyRecommendation(rec);
   }
@@ -1847,9 +1918,11 @@
       spawnUi.bound = true;
       if (task) task.addEventListener('input', spawnScheduleRecommendation);
       if (kind) kind.addEventListener('change', spawnScheduleRecommendation);
-      if (tool) tool.addEventListener('change', () => { spawnUi.overrides.tool = true; spawnFetchRecommendation(); });
+      if (tool) tool.addEventListener('change', () => { spawnUi.overrides.tool = true; updateSpawnT3Visibility(); spawnFetchRecommendation(); });
       if (effort) effort.addEventListener('change', () => { spawnUi.overrides.effort = true; });
       if (host) host.addEventListener('change', () => { spawnUi.overrides.host = true; updateSpawnReasonVisibility(); });
+      const provider = document.getElementById('spawn-provider');
+      if (provider) provider.addEventListener('change', () => { spawnUi.overrides.provider = true; spawnFillModels(); });
       const modelInput = document.getElementById('spawn-model');
       if (modelInput) modelInput.addEventListener('input', () => { spawnUi.overrides.model = true; });
       const launch = document.getElementById('spawn-launch');
@@ -1858,6 +1931,7 @@
       if (cancel) cancel.addEventListener('click', () => dialog.close());
     }
     updateSpawnReasonVisibility();
+    updateSpawnT3Visibility();
     if (typeof dialog.showModal === 'function') dialog.showModal();
     else dialog.setAttribute('open', '');
     spawnFetchRecommendation();
@@ -1871,6 +1945,7 @@
     const model = document.getElementById('spawn-model');
     const effort = document.getElementById('spawn-effort');
     const host = document.getElementById('spawn-host');
+    const provider = document.getElementById('spawn-provider');
     const reason = document.getElementById('spawn-reason');
     if (!task || !task.value.trim()) {
       if (status) status.textContent = 'task is required';
@@ -1885,6 +1960,18 @@
       host: host ? host.value : 'ovh',
       owner: (state.user && state.user.label) || null,
     };
+    if (payload.tool === 't3') {
+      payload.t3Provider = provider ? provider.value : '';
+      if (!payload.t3Provider) {
+        if (status) status.textContent = 'provider is required for t3';
+        return;
+      }
+      if (!payload.model) {
+        if (status) status.textContent = 'model is required for t3';
+        return;
+      }
+      payload.t3Options = spawnT3Options(payload.t3Provider, payload.effort, payload.model);
+    }
     if (payload.host === 'mac') {
       payload.macReason = reason && reason.value.trim() ? reason.value.trim() : '';
       if (!payload.macReason) {

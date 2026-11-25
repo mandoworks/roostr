@@ -24,7 +24,7 @@ function tmpDir(prefix) {
 
 describe('spawn/recommend bridge', () => {
   it('recommend() returns the advisor pick plus the picker menus', () => {
-    const rec = bridge.recommend('fix the readme typos', 'docs', { config: { defaultTool: 'claude', models: { fast: 'fast-model' }, taskKinds: {}, roles: {}, disabledModels: [] } });
+    const rec = bridge.recommend('fix the readme typos', 'docs', { t3Available: false, config: { defaultTool: 'claude', models: { fast: 'fast-model' }, taskKinds: {}, roles: {}, disabledModels: [] } });
     assert.equal(rec.ok, true);
     assert.equal(rec.kind, 'docs');
     assert.ok(rec.recommended && typeof rec.recommended === 'object');
@@ -49,7 +49,7 @@ describe('spawn/recommend bridge', () => {
         modelStats: { configured: { model: 'gemini-4-hydrogen-medium', count: 12, passRate: 88, avgCost: 0.14 } },
       }),
     };
-    const rec = bridge.recommend('do the thing', 'feature', { advisor: fakeAdvisor });
+    const rec = bridge.recommend('do the thing', 'feature', { t3Available: false, advisor: fakeAdvisor });
     assert.equal(rec.recommended.tool, 'agy');
     assert.equal(rec.recommended.passRate, 88);
     assert.equal(rec.recommended.avgCostUsd, 0.14);
