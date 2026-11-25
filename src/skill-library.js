@@ -377,6 +377,20 @@ function createLibrary(options = {}) {
 
   // Stage an import in memory without touching the document. Throws on every
   // mechanical failure so nothing enters the queue unless it is well formed.
+  // The revision hash covers the whole tree, not just SKILL.md: a changed
+  // helper script or reference file is a new revision and loses verification.
+  function treeDigest(tree) {
+    const h = crypto.createHash('sha256');
+    const files = tree.files.slice().sort((a, b) => a.rel.localeCompare(b.rel));
+    for (const file of files) {
+      h.update(file.rel);
+      h.update('\0');
+      h.update(fs.readFileSync(file.abs));
+      h.update('\0');
+    }
+    return h.digest('hex');
+  }
+
   function stageImport(root, doc, meta = {}) {
     const tree = collectTree(root);
     const { bytes, front } = readFront(tree.root);
@@ -386,7 +400,8 @@ function createLibrary(options = {}) {
     const dir = revisionDir(name, '');
     if (!isInside(resolvedSkillsRoot(), dir)) throw fail('skill name escapes the library');
     if (bytes.length > MAX_BYTES) throw fail(`SKILL.md is ${bytes.length} bytes, over the ${MAX_BYTES} byte limit`);
-    const hash = hashBytes(bytes);
+    const treeHash = treeDigest(tree);
+    const hash = hashBytes(Buffer.concat([bytes, Buffer.from(`\n${treeHash}`, 'utf8')]));
     const existing = findSkill(doc, name);
     const sameSource = existing && existing.source === meta.source;
     if (existing && !sameSource && !meta.seed) throw fail(`skill already exists from another source: ${name}`, 409);
@@ -396,7 +411,7 @@ function createLibrary(options = {}) {
     const checks = refreshChecks(name, bytes.length, front, meta.source);
     const failed = checks.filter((c) => !c.ok);
     if (failed.length) throw fail(`mechanical checks failed: ${failed.map((c) => c.id).join(', ')}`);
-    return { existing: false, name, hash, bytes, front, checks, tree, source: meta.source, seed: Boolean(meta.seed) };
+    return { existing: false, name, hash, treeHash, bytes, front, checks, tree, source: meta.source, seed: Boolean(meta.seed) };
   }
 
   function applyImport(doc, staged) {
@@ -417,6 +432,7 @@ function createLibrary(options = {}) {
     const createdAt = new Date().toISOString();
     const revision = {
       hash: staged.hash,
+      treeHash: staged.treeHash || null,
       path: normalizedDest,
       bytes: staged.bytes.length,
       createdAt,

@@ -257,3 +257,16 @@ test('attach respects the three skill cap and the library state', async () => {
   const out = lib.attach('d-four', 'task-x');
   assert.deepEqual(out.skills, ['d-four']);
 });
+
+test('a changed supporting file is a new unverified revision', async () => {
+  const lib = makeHomeLibrary();
+  const source = writeSkill(path.join(root, 'src-tree'), 'tree-skill', { body: 'one\n' });
+  fs.writeFileSync(path.join(source, 'helper.sh'), 'echo one\n');
+  const first = await lib.importSkill(source);
+  lib.verify('tree-skill', first.revision.hash, { actor: 'pio' });
+  fs.writeFileSync(path.join(source, 'helper.sh'), 'echo two\n');
+  const second = await lib.importSkill(source);
+  assert.notEqual(second.revision.hash, first.revision.hash);
+  assert.equal(second.revision.state, 'unverified');
+  assert.match(second.revision.treeHash, /^[0-9a-f]{64}$/);
+});
