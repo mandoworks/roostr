@@ -321,7 +321,7 @@
         "docs/orchestration/reports/pkg-p3-approval-policy.md"
       ],
       "depends_on": [
-        "pkg-p3-approvals-engine-and-web"
+        "pkg-p2-approvals-engine-and-web"
       ]
     },
     {
