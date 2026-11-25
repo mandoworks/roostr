@@ -37,8 +37,8 @@ const RECOVER_CONFIRM_MS = 4000;
 
 const IDLE_CONTINUE_MS = 10 * 60 * 1000;
 
-// A second click on the same row inside the window jumps to the pane. A single
-// click only selects, so a stray click cannot take the terminal to another pane.
+// A second click on the same row inside the window focuses the worker. A single
+// click only selects, so a stray click cannot take the terminal away.
 function isDoubleClick(last, paneId, now, gap = DOUBLE_CLICK_MS) {
   return Boolean(last && paneId && last.paneId === paneId && now - last.at <= gap);
 }
@@ -101,7 +101,7 @@ function orchestrationEnabled(cfg, opts) {
 }
 
 
-const HELP = `roostr: a live board of the agent panes in this Herdr workspace (--all: every workspace)
+const HELP = `roostr: a live board of the workers in this Herdr workspace (--all: every workspace)
 
 usage: roostr [board] [options]
 ${REPORT_USAGE.replace(/^usage: /, '       ')}
@@ -122,17 +122,17 @@ ${REPORT_USAGE.replace(/^usage: /, '       ')}
        roostr respawn [--workspace <id|label|here>] [--yes] [--force] [--keep-old] [--layout even|saved|columns|rows]
 
 options:
-  --workspace <id|label>  only show agent panes in this workspace
-  --crew <file>           use this crew file for every pane (default: find
-                          .roostr.toml or .crew-board.toml above each pane's cwd)
+  --workspace <id|label>  only show workers in this workspace
+  --crew <file>           use this crew file for every worker (default: find
+                          .roostr.toml or .crew-board.toml above each worker's cwd)
   --tags tokens|label|metadata|off
-                          how panes get their colour tag (default:
+                          how workers get their colour tag (default:
                           $ROOSTR_TAGS, else $CREW_BOARD_TAGS, else crew file [board] tags,
                           else label)
-  --tags-scope here|all   which panes a label or metadata tag may change
+  --tags-scope here|all   which workers a label or metadata tag may change
                           (default: crew file [board] tag_scope, else here)
-  --budget <dollars>      warn when a pane's cost nears this (a crew file
-                          pane budget wins)
+  --budget <dollars>      warn when a worker's cost nears this (a crew file
+                          worker budget wins)
   --view auto|line|wrap|cards
                           task line beside its row when it fits, else under
                           it (auto, the default); always beside (line); or
@@ -149,7 +149,7 @@ options:
   --options               open on the options view (settings, tokscale, compaction)
   --orchestration         enable orchestration tools (or ROOSTR_ORCHESTRATION=1)
   --json                  print the JSON envelope (version, scope, summary, panes) and exit
-  --json-rows             print only the pane rows array and exit (later flag wins)
+  --json-rows             print only the worker rows array and exit (later flag wins)
   --no-update-check       never ask GitHub for a newer release (or ROOSTR_NO_UPDATE_CHECK=1)
   -v, --version           print the roostr version and exit
   -h, --help              this help
@@ -251,7 +251,7 @@ function applyPrefs(opts, mem) {
 function runLive(opts) {
   const out = process.stdout;
   ui.setColor(ui.defaultColor(out));
-  // Keep the host terminal title in sync with the pane label.
+  // Keep the host terminal title in sync with the Herdr pane label.
   out.write('\x1b]0;🐓ROOSTR🐓\x07\x1b]2;🐓ROOSTR🐓\x07');
   const myPaneId = process.env.HERDR_PANE_ID || null;
   const ensurePaneName = () => {
@@ -380,7 +380,7 @@ function runLive(opts) {
         timeoutMs: model.checkTimeoutMs,
       }).then(() => {}, () => {});
       await _collect.applyTags(model, opts, memo);
-      // Crash recovery: the newest pane snapshot is always on disk.
+      // Crash recovery: the newest worker snapshot is always on disk.
       try { sessions.saveSessions(model); } catch (e) { /* a full disk must not stop the board */ }
       try { backup.saveBackups(backup.capture(model)); } catch (e) { /* same for the workspace backups */ }
       if (backups) backups = _views.refreshBackups(backups);
@@ -388,7 +388,7 @@ function runLive(opts) {
       if (approvals) refreshApprovals();
       if (logView && !logView.busy && Date.now() - logView.at > 15000) refreshLog();
       _state.saveMemory(mem, new Set(model.rows.map((r) => r.paneId)), model.live, touched);
-      // Herdr reuses pane ids: a closed pane's report must not dress up the next one.
+      // Herdr reuses pane ids: a closed worker's report must not dress up the next one.
       pruneReports(model.live);
     } catch (e) {
       error = (e && e.message ? e.message : String(e)).split('\n')[0];
@@ -435,7 +435,7 @@ function runLive(opts) {
   const toggleLogTail = () => {
     const row = model && model.rows[selected];
     if (!row) {
-      flash('no pane selected');
+      flash('no worker selected');
       return;
     }
     if (logTail && logTail.paneId === row.paneId) {
@@ -453,11 +453,11 @@ function runLive(opts) {
   const attachSelected = () => {
     const row = model && model.rows[selected];
     if (!row) {
-      flash('no pane selected');
+      flash('no worker selected');
       return;
     }
     if (!row.session) {
-      flash('no session to attach for this pane');
+      flash('no session to attach for this worker');
       return;
     }
     const worker = { tool: row.kind, sessionId: row.session, cwd: row.cwd };
@@ -546,7 +546,7 @@ function runLive(opts) {
     const agents = model.snapshot && Array.isArray(model.snapshot.agents) ? model.snapshot.agents : [];
     const panes = orchestrator.shellPanes(model.snapshot, agents, model.home);
     if (!panes.length) {
-      flash('no shell pane in this workspace; split one and try again');
+      flash('no Herdr shell pane in this workspace; split one and try again');
       return;
     }
     headPicker = { role: 'head-honcho', title: 'head-honcho', panes, index: 0, confirm: false, starting: false, status: null };
@@ -571,13 +571,13 @@ function runLive(opts) {
     }
     const pane = snap.panes.find((p) => p.pane_id === paneId);
     if (!pane || pane.workspace_id !== (model && model.home)) {
-      headPicker.status = 'error: pane is gone';
+      headPicker.status = 'error: Herdr pane is gone';
       headPicker.starting = false;
       draw();
       return;
     }
     if (snap.agents.some((a) => a.pane_id === paneId)) {
-      headPicker.status = 'error: pane is already an agent';
+      headPicker.status = 'error: Herdr pane is already a worker';
       headPicker.starting = false;
       draw();
       return;
@@ -619,14 +619,14 @@ function runLive(opts) {
     const promptFailed = warnings.some((w) => w.startsWith('prompt:'));
     const hint = warnings.length ? ` (${warnings.join('; ')})` : '';
     headPicker = null;
-    flash(promptFailed ? `agent started; press f to jump and prompt manually${hint}` : `started ${name} in ${paneId}${hint}`, 3000);
+    flash(promptFailed ? `worker started; press f to focus and prompt manually${hint}` : `started ${name} in ${paneId}${hint}`, 3000);
     tick();
   };
 
   const recoverPane = async () => {
     const row = model && model.rows[selected];
     if (!row) {
-      flash('no pane selected');
+      flash('no worker selected');
       return;
     }
     const now = Date.now();
@@ -647,13 +647,13 @@ function runLive(opts) {
       return;
     }
     if (row.status === 'working') {
-      flash('pane is working; no recover action');
+      flash('worker is working; no recover action');
       return;
     }
     if (row.status === 'blocked') {
       let text = '';
       try { text = await herdr.readPane(row.paneId); } catch (e) {
-        flash(`could not read the pane: ${(e.message || String(e)).split('\n')[0]}`);
+        flash(`could not read the worker: ${(e.message || String(e)).split('\n')[0]}`);
         return;
       }
       const verdict = recover.classifyScreen(text);
@@ -674,7 +674,7 @@ function runLive(opts) {
       flash(`press C again to continue ${row.displayName || row.name}`, 4000);
       return;
     }
-    flash(row.status === 'idle' ? 'idle for less than 10m; no action yet' : 'pane is not blocked or stuck');
+    flash(row.status === 'idle' ? 'idle for less than 10m; no action yet' : 'worker is not blocked or stuck');
   };
 
   const workspaceDirs = () => {
@@ -791,7 +791,7 @@ function runLive(opts) {
       const failed = r.errors.length ? ` · ${r.errors.length} failed: ${r.errors[0]}` : '';
       if (backups) {
         backups.busy = false;
-        backups.status = `built ${r.label}: ${r.panes} panes, ${r.agents} agents, ${r.sessions.length} resumed${failed}`;
+        backups.status = `built ${r.label}: ${r.panes} Herdr panes, ${r.agents} agents, ${r.sessions.length} resumed${failed}`;
       }
       if (r.workspaceId) herdr.focusWorkspace(r.workspaceId).catch(() => {});
       tick();
@@ -1019,9 +1019,9 @@ function runLive(opts) {
             orchestrate.error = (e.message || String(e)).split('\n')[0];
           }
         }
-      } else if (r && r.spawnHeadInShell) {
+      } else if (r && r.openSpawn) {
         orchestrate = null;
-        openHeadPicker();
+        toggleSpawn();
         return;
       }
       draw();

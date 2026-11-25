@@ -34,9 +34,9 @@ function sortRowsByRam(rows) {
 }
 
 
-// A worker with no Herdr pane: a headless run from the standalone registry.
+// A worker with no Herdr viewer: a headless run from the standalone registry.
 // Everything a normal row carries is filled in, so the shared renderer treats
-// it like any other pane.
+// it like any other worker.
 function headlessRow(entry, rss, now, showArchived = false) {
   const status = entry.state === 'waiting-approval' ? 'blocked' : (entry.state || 'working');
   const heartbeatAt = entry.lastHeartbeat || entry.updatedAt || null;
@@ -58,7 +58,7 @@ function headlessRow(entry, rss, now, showArchived = false) {
     displayName: entry.id,
     isNamed: true,
     labelName: null,
-    role: null,
+    role: entry.role || null,
     about: null,
     task: entry.task || null,
     taskSrc: entry.task ? 'exact' : 'unknown',
@@ -93,7 +93,10 @@ function headlessRow(entry, rss, now, showArchived = false) {
     source: 'reported',
     pid: entry.pid || null,
     command: entry.command || null,
+    startedAt: entry.startedAt || null,
     heartbeatAt,
+    logFile: entry.logFile || null,
+    threadLink: entry.threadLink || null,
     workspaceTabCount: 1,
   };
 }
@@ -343,6 +346,15 @@ function buildModel({
       crew,
       surge: isSurging,
       surgeMarker: isSurging ? '2×' : null,
+      owner: null,
+      orchestrator: null,
+      host: null,
+      mode: 'pane',
+      source: 'observed',
+      startedAt: null,
+      heartbeatAt: null,
+      logFile: null,
+      threadLink: null,
     };
   });
 
@@ -350,12 +362,13 @@ function buildModel({
     r.workspaceTabCount = (r.workspaceId && wsTabIds.has(r.workspaceId)) ? wsTabIds.get(r.workspaceId).size : 1;
   }
 
-  // Blocked panes first within their workspace; otherwise Herdr's order.
+  // Blocked workers first within their workspace; otherwise the viewer's order.
   const wsOrder = new Map();
   for (const r of rows) if (!wsOrder.has(r.workspace)) wsOrder.set(r.workspace, wsOrder.size);
 
-  // The standalone registry joins the Herdr rows: an entry with a live pane
-  // enriches that row, a headless entry with no pane becomes a row of its own.
+  // The standalone registry joins the observed rows: an entry with a live
+  // Herdr pane enriches that row, a headless entry with no pane becomes a row
+  // of its own.
   const byPane = new Map(rows.map((r) => [r.paneId, r]));
   const censusProcs = hostMem && Array.isArray(hostMem.processes) ? hostMem.processes : null;
   const reportedRss = (entry) => {
@@ -376,6 +389,10 @@ function buildModel({
       target.owner = entry.owner || null;
       target.orchestrator = entry.orchestrator || null;
       target.host = entry.host || null;
+      target.role = entry.role || target.role;
+      target.startedAt = entry.startedAt || target.startedAt;
+      target.logFile = entry.logFile || target.logFile;
+      target.threadLink = entry.threadLink || target.threadLink;
       target.heartbeatAt = entry.lastHeartbeat || entry.updatedAt || null;
       target.mode = entry.mode || 'pane';
       target.source = 'reported';

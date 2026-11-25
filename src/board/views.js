@@ -12,6 +12,7 @@ const codex = require('../codex');
 const advisor = require('../advisor');
 const config = require('../config');
 const state = require('../state');
+const stateDirResolver = require('../state-dir');
 const sessions = require('../sessions');
 const backup = require('../backup');
 const ledger = require('../ledger');
@@ -176,7 +177,7 @@ function modelLayout(rows, width, shape) {
 
 
 // A model table in the active order. Gives up the split columns first, then
-// the agents column, then rows, so the pane never overflows.
+// the agents column, then rows, so the terminal never overflows.
 function modelTableLines(items, width) {
   const all = modelCells(items);
   const shapes = [
@@ -312,7 +313,7 @@ function todayLines(model, width, metric = 'tokens') {
     clients = Object.entries(ts.clients || {}).map(([name, c]) => ({ name, ...c, tokens: tokensOf(c) }));
     source = `via tokscale · ${_model.fmtDuration(Math.max(0, now - ts.at))} ago`;
   } else {
-    // Without tokscale: what the open panes say, per agent kind.
+    // Without tokscale: what the open workers say, per agent kind.
     const by = {};
     for (const r of model.rows) {
       const c = by[r.kind] || (by[r.kind] = { name: r.kind, tokens: 0, cost: 0, sessions: 0 });
@@ -321,7 +322,7 @@ function todayLines(model, width, metric = 'tokens') {
       c.sessions++;
     }
     clients = Object.values(by);
-    source = 'open panes only';
+    source = 'open workers only';
   }
   const val = (c) => (metric === 'cost' ? c.cost : c.tokens);
   clients.sort((a, b) => val(b) - val(a) || a.name.localeCompare(b.name));
@@ -381,7 +382,7 @@ function todayLines(model, width, metric = 'tokens') {
   }
 
   // The model table, in the same order as the share bar. Columns give way
-  // before the text can reach the edge of the pane.
+  // before the text can reach the edge of the terminal.
   if (models.length) {
     const table = modelTableLines(models, width);
     if (table.length) {
@@ -390,9 +391,9 @@ function todayLines(model, width, metric = 'tokens') {
     }
   }
 
-  // The busiest sessions, named after their pane when one reports the id.
+  // The busiest sessions, named after their worker when one reports the id.
   if (ts) {
-    const paneBySession = new Map(model.rows.filter((r) => r.session).map((r) => [r.session, r.name]));
+    const workerBySession = new Map(model.rows.filter((r) => r.session).map((r) => [r.session, r.name]));
     const top = Object.entries(ts.sessions || {})
       .map(([id, x]) => ({ id, ...x, tokens: tokensOf(x) }))
       .sort((a, b) => val(b) - val(a))
@@ -400,10 +401,10 @@ function todayLines(model, width, metric = 'tokens') {
     if (top.length) {
       lines.push('');
       lines.push(C.dim('  top sessions'));
-      const label = (x) => (paneBySession.has(x.id) ? ui.clean(paneBySession.get(x.id)) : `session ${ui.clean(x.id).slice(0, 8)}`);
+      const label = (x) => (workerBySession.has(x.id) ? ui.clean(workerBySession.get(x.id)) : `session ${ui.clean(x.id).slice(0, 8)}`);
       const labelW = Math.max(...top.map((x) => ui.strWidth(label(x))));
       for (const x of top) {
-        const known = paneBySession.has(x.id);
+        const known = workerBySession.has(x.id);
         lines.push(`  ${(known ? C.text : C.dim)(ui.padEnd(label(x), labelW))}  ${paintOf(x.client)(ui.padEnd(ui.clean(x.client), nameW))} ${C.text(ui.padStart(_model.fmtTokens(x.tokens), 7))} ${C.text(ui.padStart(_model.fmtCost(x.cost), 8))}`);
       }
     }
@@ -422,16 +423,17 @@ function todayLines(model, width, metric = 'tokens') {
 
 
 // The help screen: the keys in four groups and a legend for the symbols, in
-// two columns when the pane is wide enough. `sources` are the providers
+// two columns when the terminal is wide enough. `sources` are the providers
 // reporting usage.
 function helpLines(menu, sources, width = 100) {
   const names = sources.map((s) => ui.clean(s));
   const usage = names.length > 1 ? `usage bars: ${[...names, 'off'].join(' ▸ ')}` : `usage bars (only ${names[0] || 'none'} reports)`;
   const groups = {
     move: ['MOVE', [
-      ['↑↓ jk', 'select a pane'],
-      ['click', 'select a row · double click jumps · id copies'],
-      ['f y', 'jump · y copy pane id'],
+      ['↑↓ jk', 'select a worker'],
+      ['click', 'select a row · double click focuses · id copies'],
+      ['f', 'focus: Herdr viewer (optional)'],
+      ['y', 'copy worker id'],
       ['e', 'edit the task line'],
       ['click', 'a workspace header folds it'],
     ]],
@@ -448,7 +450,7 @@ function helpLines(menu, sources, width = 100) {
       ...(menu && menu.orchestration ? [
         ['O / T', 'orchestrate: plan, tasks, advisor, analytics, models, setup'],
         ['G', 'setup: tools and preferred models'],
-        ['C', 'allow or continue the selected stuck pane'],
+        ['C', 'allow or continue the selected stuck worker'],
       ] : []),
       ['t', `colour tags (${menu.tags})`],
       ['h', 'show or hide archived rows'],
@@ -456,7 +458,7 @@ function helpLines(menu, sources, width = 100) {
       ['A', 'approvals: approve or deny routine requests'],
       ['l / ↵', 'logs: tail the selected worker log in a split'],
       ['i', 'attach: open the worker CLI in this terminal'],
-      ['D', 'detail: rich context for the selected pane'],
+      ['D', 'detail: rich context for the selected worker'],
       ['c', 'in detail: copy the resume command (no execution)'],
       ['M', 'sort rows by RAM, heaviest first'],
       ['u', 'install the offered update'],
@@ -477,7 +479,7 @@ function helpLines(menu, sources, width = 100) {
     `${st('working')} working  ${st('idle')} idle  ${st('blocked')} blocked  ${st('done')} done`,
     sym(C.dim('?'), '?', 'no data (never guessed)'),
     sym(C.dim('≥'), '≥', 'at least (began before the board)'),
-    sym(C.screen('tinted'), 'tinted', "read from the pane's screen"),
+    sym(C.screen('tinted'), 'tinted', "read from the worker's Herdr pane"),
     sym(C.amber('⚡ 2.1×'), '⚡ 2.1×', 'burn vs the pace that lasts'),
     sym(C.amber('⚠ out'), '⚠ out', 'runs out before the reset'),
     sym(`${C.amber('$')} ${C.red('$')}`, '$ $', 'cost near, over budget'),
@@ -505,10 +507,40 @@ function helpLines(menu, sources, width = 100) {
 }
 
 
-// The detail box for row `r`: who the agent is, what it is after, what it
+// The age of an ISO timestamp as a compact duration, or "?".
+function agoOf(at, now) {
+  if (!at) return null;
+  const t = typeof at === 'number' ? at : Date.parse(at);
+  if (!Number.isFinite(t)) return null;
+  return _model.fmtDuration(Math.max(0, Number(now || Date.now()) - t));
+}
+
+
+// The last few non-empty lines of a log file, for the detail box tail. Only
+// the final 8 KiB is read so a long log does not stall a frame.
+function logTail(file, lines = 3) {
+  if (!file) return [];
+  try {
+    const size = fs.statSync(file).size;
+    const start = Math.max(0, size - 8192);
+    const fd = fs.openSync(file, 'r');
+    const buf = Buffer.alloc(Math.min(8192, size));
+    try {
+      fs.readSync(fd, buf, 0, buf.length, start);
+    } finally {
+      fs.closeSync(fd);
+    }
+    return buf.toString('utf8').split('\n').map((l) => ui.clean(l).trimEnd()).filter(Boolean).slice(-lines);
+  } catch {
+    return [];
+  }
+}
+
+
+// The detail box for row `r`: who the worker is, what it is after, what it
 // does next, and its numbers. Returns its lines and the click regions of its
 // buttons (y counted from the box's first line).
-function detailBox(r, width, ts = null, notice = null) {
+function detailBox(r, width, ts = null, notice = null, now = Date.now()) {
   const hits = [];
   const title = ` ${r.name} `;
   const modelText = r.model.v ? _model.shortModel(r.model.v) : '?';
@@ -519,7 +551,7 @@ function detailBox(r, width, ts = null, notice = null) {
   const copyBtn = copied ? '[✓ copied]' : '[y copy id]';
   // The same resume handle the failsafe view uses. Copy only, never execute.
   const resume = r.session ? activeSessions.resumeCommand(r.kind, r.session) : null;
-  const buttons = [['copy-id', copyBtn], ...(resume ? [['copy-command', '[c copy cmd]']] : []), ['jump', '[f jump]'], ['close', '[esc close]']];
+  const buttons = [['copy-id', copyBtn], ...(resume ? [['copy-command', '[c copy cmd]']] : []), ['jump', '[f focus]'], ['close', '[esc close]']];
   const btnW = buttons.reduce((n, [, t]) => n + ui.strWidth(t) + 1, 0);
   const rule = Math.max(2, width - 2 - ui.strWidth(title) - ui.strWidth(who) - btnW);
   let head = C.dim('──') + (r.isNamed ? bold(C.title(ui.clean(title))) : C.dim(ui.clean(title))) + C.dim(ui.clean(who)) + C.dim('─'.repeat(rule));
@@ -537,19 +569,41 @@ function detailBox(r, width, ts = null, notice = null) {
     if (x + ui.strWidth(t) < width) hits.push({ action, paneId: r.paneId, y: 0, x0: x + 1, x1: x + ui.strWidth(t) });
     x += ui.strWidth(t) + 1;
   }
-  const field = (k, v) => `  ${C.dim(ui.padEnd(k, 6))}${v}`;
-  const room = Math.max(10, width - 8);
+  const room = Math.max(10, width - 12);
   const lines = [head];
-  lines.push(field('task', r.task ? C.text(ui.truncate(ui.clean(r.task), room)) : C.dim('?')));
-  if (r.model.v !== null || r.kind || r.effort) {
-    const effStr = r.effort ? ` (${r.effort})` : '';
-    const mStr = r.model.v ? `${_model.shortModel(r.model.v)}${effStr}` : '?';
-    lines.push(field('agent', C.text(`${r.kind || '?'} · ${mStr}`)));
+  const rows = [];
+  const push = (key, value) => rows.push({ key, lines: [`  ${C.dim(ui.padEnd(key, 10))}${value}`] });
+
+  const sep = C.dim(' · ');
+  const started = agoOf(r.startedAt, now);
+  const heartbeat = agoOf(r.heartbeatAt, now);
+  const c = _render.rowCells(r, false);
+  push('owner', C.text(ui.truncate(ui.clean(r.owner || r.name), room))
+    + sep + C.dim('host ') + (r.host ? C.text(ui.clean(r.host)) : C.dim('?')));
+  push('task', r.task ? C.text(ui.truncate(ui.clean(r.task), room)) : C.dim('?'));
+  push('tool', (r.kind ? C.text(ui.clean(r.kind)) : C.dim('?'))
+    + sep + C.dim('model ') + (r.model.v ? C.text(ui.clean(_model.shortModel(r.model.v))) : C.dim('?'))
+    + sep + C.dim('effort ') + (r.effort ? C.text(ui.clean(r.effort)) : C.dim('?')));
+  push('state', c.state.paint(c.state.text)
+    + sep + C.dim('started ') + (started ? `${C.text(ui.clean(started))} ago` : C.dim('?'))
+    + sep + C.dim('heartbeat ') + (heartbeat ? `${C.text(ui.clean(heartbeat))} ago` : C.dim('?')));
+  push('ram', c.ram.paint(c.ram.text) + sep + C.dim('session ') + (r.session ? C.text(ui.clean(r.session)) : C.dim('fresh')));
+  const logFile = r.logFile || (r.paneId
+    ? path.join(stateDirResolver.resolvePath('logs', [], { dirEnvNames: ['ROOSTR_STATE_DIR', 'CREW_BOARD_STATE_DIR'] }), `${r.paneId}.log`)
+    : null);
+  const tail = logTail(logFile);
+  if (tail.length) {
+    push('log tail', C.text(ui.truncate(tail[0], room)) + C.dim(` (${logFile})`));
+    for (const l of tail.slice(1)) rows[rows.length - 1].lines.push(`  ${C.dim('          ')}${C.text(ui.truncate(l, room))}`);
+  } else {
+    push('log tail', C.dim('?'));
   }
-  lines.push(field('role', r.role ? C.text(ui.truncate(ui.clean(r.role), room)) : C.dim('?')));
-  lines.push(field('about', r.about ? C.text(ui.truncate(ui.clean(r.about), room)) : C.dim('?')));
+  push('resume', resume ? C.text(ui.truncate(resume, room)) : C.dim('fresh'));
+  if (r.threadLink) push('t3 thread', C.text(ui.truncate(ui.clean(r.threadLink), room)));
+  push('role', r.role ? C.text(ui.truncate(ui.clean(r.role), room)) : C.dim('?'));
+  push('about', r.about ? C.text(ui.truncate(ui.clean(r.about), room)) : C.dim('?'));
   if (r.advisory) {
-    lines.push(field('advice', C.amber(ui.truncate(ui.clean(r.advisory), room))));
+    push('advice', C.amber(ui.truncate(ui.clean(r.advisory), room)));
   }
   const stats = r.modelStats;
   const recorded = stats && stats.best && stats.best.count >= 3
@@ -557,36 +611,50 @@ function detailBox(r, width, ts = null, notice = null) {
     : stats && stats.configured && stats.configured.count >= 3 ? stats.configured : null;
   if (recorded) {
     const cost = recorded.avgCost === null || recorded.avgCost === undefined ? '' : `, $${recorded.avgCost} avg`;
-    lines.push(field('recorded', C.dim(ui.truncate(` ${recorded.model} ${recorded.count} runs, ${recorded.passRate ?? '?'}% first try${cost}`, room))));
+    push('recorded', C.dim(ui.truncate(` ${recorded.model} ${recorded.count} runs, ${recorded.passRate ?? '?'}% first try${cost}`, room)));
   }
-  const c = _render.rowCells(r, false);
   const budget = r.budget ? C.dim(` of ${_model.fmtCost(r.budget)}`) : '';
-  lines.push(field('now', [
-    c.state.paint(c.state.text),
+  push('usage', [
     `ctx ${c.ctx.paint(c.ctx.text)}`,
     `${c.tokens.paint(c.tokens.text)} tokens`,
     c.cost.paint(c.cost.text) + budget,
-    `ram ${c.ram.paint(c.ram.text)}`,
-  ].join(C.dim(' · '))));
-  if (r.ctx && typeof r.ctx.v === 'number' && r.ctx.v >= 50) {
-    const note = r.ctx.v >= 85 ? 'critical context' : (r.ctx.v >= 75 ? 'high context' : 'attention dilution risk');
-    lines.push(field('advice', bold(C.amber(`${note} (${Math.round(r.ctx.v)}%) · /compact recommended`))));
-  }
-  if (r.price) {
-    lines.push(field('price', C.text(`~${_model.fmtCost(r.cost.v)} at API rates · ${_model.fmtCost(r.price.input)} in / ${_model.fmtCost(r.price.output)} out per 1M tokens`)));
-  }
-  lines.push(field('resume', resume ? C.text(` ${ui.truncate(resume, room)}`) : C.dim(' fresh')));
-  // tokscale knows the session's split for today when the pane reports its
+  ].join(C.dim(' · ')));
+  // tokscale knows the session's split for today when the worker reports its
   // session id (Claude Code's statusline does).
   const s = ts && r.session ? ts.sessions[r.session] : null;
   const splitAt = s
-    ? lines.push(field('today', C.text(`in ${_model.fmtTokens(s.input)} · out ${_model.fmtTokens(s.output)} · cache ${_model.fmtTokens(s.cacheRead + s.cacheWrite)} · ${_model.fmtCost(s.cost)}`) + C.dim('  via tokscale'))) - 1
+    ? push('today', C.text(`in ${_model.fmtTokens(s.input)} · out ${_model.fmtTokens(s.output)} · cache ${_model.fmtTokens(s.cacheRead + s.cacheWrite)} · ${_model.fmtCost(s.cost)}`) + C.dim('  via tokscale'))
     : null;
-  const dirAt = typeof r.cwd === 'string' && r.cwd ? lines.push(field('dir', C.text(ui.truncate(ui.clean(r.cwd.replace(os.homedir(), '~')), room)))) - 1 : null;
+  if (r.ctx && typeof r.ctx.v === 'number' && r.ctx.v >= 50) {
+    const note = r.ctx.v >= 85 ? 'critical context' : (r.ctx.v >= 75 ? 'high context' : 'attention dilution risk');
+    push('advice', bold(C.amber(`${note} (${Math.round(r.ctx.v)}%) · /compact recommended`)));
+  }
+  if (r.price) {
+    push('price', C.text(`~${_model.fmtCost(r.cost.v)} at API rates · ${_model.fmtCost(r.price.input)} in / ${_model.fmtCost(r.price.output)} out per 1M tokens`));
+  }
+  const dirAt = typeof r.cwd === 'string' && r.cwd ? push('dir', C.text(ui.truncate(ui.clean(r.cwd.replace(os.homedir(), '~')), room))) : null;
+
   const dropOrder = [];
-  if (dirAt !== null) dropOrder.push(dirAt);
-  if (splitAt !== null) dropOrder.push(splitAt);
-  return { lines: lines.map((l) => ui.clip(l, width)), hits, dropOrder };
+  const flat = [];
+  for (const row of rows) {
+    if (row.key === 'dir') dropOrder.push(flat.length);
+    if (row.key === 'today') dropOrder.push(flat.length);
+    for (const line of row.lines) flat.push(line);
+  }
+  lines.push(...flat);
+  const dropFrom = {};
+  let at = 1;
+  for (const row of rows) {
+    dropFrom[row.key] = at;
+    at += row.lines.length;
+  }
+  const dropIndex = [];
+  if (dirAt !== null) dropIndex.push(...Array.from({ length: rows[rows.length - 1].lines.length }, (_, i) => dropFrom.dir + i));
+  if (splitAt !== null) {
+    const todayRow = rows.find((row) => row.key === 'today');
+    dropIndex.push(...Array.from({ length: todayRow.lines.length }, (_, i) => dropFrom.today + i));
+  }
+  return { lines: lines.map((l) => ui.clip(l, width)), hits, dropOrder: dropIndex };
 }
 
 
@@ -643,11 +711,11 @@ function refreshBackups(st) {
 
 
 // The backups view: every saved workspace, its versions, and the selected
-// version drawn out (tabs, splits, panes, agents) so it can be checked by eye
+// version drawn out (tabs, splits, Herdr panes, agents) so it can be checked by eye
 // before anything is closed. r then y rebuilds it as "<label> *restored".
 function backupLines(st, width, now = Date.now()) {
   const lines = [`${bold(C.title('backups'))}  ${C.dim('↑↓ workspace · ←→ version · p layout · r restore · esc close')}`];
-  lines.push(C.dim(`layout: ${st.layout || 'even'} · panes share the space evenly unless you keep the saved shape`));
+  lines.push(C.dim(`layout: ${st.layout || 'even'} · Herdr panes share the space evenly unless you keep the saved shape`));
   if (!st.list.length) {
     lines.push(C.dim('No backups yet. The board saves one for every workspace with an agent, on each refresh.'));
     return lines;
@@ -668,7 +736,7 @@ function backupLines(st, width, now = Date.now()) {
   lines.push(C.dim('─'.repeat(width)));
   if (st.confirm) {
     const c = backup.counts(v.backup);
-    lines.push(bold(C.amber(ui.clean(`restore ${v.backup.label} · ${c.tabs} tabs, ${c.panes} panes, ${c.agents} agents · layout ${st.layout || 'even'} · y to confirm, any other key cancels`))));
+    lines.push(bold(C.amber(ui.clean(`restore ${v.backup.label} · ${c.tabs} tabs, ${c.panes} Herdr panes, ${c.agents} agents · layout ${st.layout || 'even'} · y to confirm, any other key cancels`))));
   }
   if (st.status) lines.push(C.cyan(ui.clean(st.status)));
   // previewLines cleans every saved value itself; ui.clean here would squeeze the drawing.
@@ -800,13 +868,13 @@ function optionsLines(model, menu, width = 100, metric = 'tokens') {
   // 2. Compaction
   lines.push(section('CONTEXT COMPACTION'));
   lines.push(field('thresholds', C.text('≥30% notice (warm) · ≥50% warn (dilution) · ≥75% high · ≥85% critical')));
-  lines.push(field('action', C.cyan('/compact recommended in high-context agent panes')));
+  lines.push(field('action', C.cyan('/compact recommended in high-context workers')));
   const over50 = model.rows.filter((r) => r.ctx && typeof r.ctx.v === 'number' && r.ctx.v >= 50);
   if (over50.length) {
     const list = over50.map((r) => `${r.name || r.paneId} (${Math.round(r.ctx.v)}%)`).join(', ');
-    lines.push(field('high context', bold(C.amber(`${over50.length} pane(s): ${list}`))));
+    lines.push(field('high context', bold(C.amber(`${over50.length} worker(s): ${list}`))));
   } else {
-    lines.push(field('status', C.green(`all ${model.rows.length} pane(s) within safe context (<50%)`)));
+    lines.push(field('status', C.green(`all ${model.rows.length} worker(s) within safe context (<50%)`)));
   }
   lines.push('');
 
@@ -1146,9 +1214,9 @@ function setupReady(st) {
 
 function headLines(st, width) {
   const title = st.title || 'head-honcho';
-  const lines = [`${bold(C.title(title))}  ${C.dim('pick a shell pane in this workspace')}`];
+  const lines = [`${bold(C.title(title))}  ${C.dim('pick a Herdr shell pane in this workspace')}`];
   if (!st.panes.length) {
-    lines.push(C.amber('no shell pane in this workspace; split one and try again'));
+    lines.push(C.amber('no Herdr shell pane in this workspace; split one and try again'));
     return lines.map((l) => ui.clip(l, width));
   }
   st.panes.forEach((p, i) => {
@@ -1312,13 +1380,28 @@ function workspaceRows(model) {
 }
 
 
+// The workers the orchestrator picker may choose: registry rows with an
+// orchestrator role, or a name matching the configured head (and the built-in
+// head names on auto). Falls back to the workspace rows when none is marked,
+// so a fresh board still has a pick.
+function orchestratorRows(model, cfg = null) {
+  const rows = workspaceRows(model);
+  const wanted = cfg && typeof cfg.headName === 'string' && cfg.headName !== 'auto' ? cfg.headName : null;
+  const heads = wanted ? [wanted] : config.HEAD_NAMES.map((h) => h.name);
+  const picked = rows.filter((r) => /^(head-honcho|orchestrator)$/i.test(String(r.role || ''))
+    || heads.some((h) => String(r.name || '').toLowerCase().startsWith(String(h).toLowerCase())));
+  return picked.length ? picked : rows;
+}
+
+
 function orchestrateState(model, cfg, warnings = [], initialTab = 'tasks', preferredDir = null) {
   const c = cfg || config.defaultConfig();
   const planDirs = discoverPlanDirs(model, preferredDir);
-  const wsRows = workspaceRows(model);
-  const headRow = wsRows.find((r) => r.role === 'head-honcho')
-    || wsRows.find((r) => config.HEAD_NAMES.some((h) => String(r.name || '').toLowerCase().startsWith(h.name)))
-    || wsRows[0]
+  const headRows = orchestratorRows(model, c);
+  const wanted = c.headName && c.headName !== 'auto' ? c.headName : null;
+  const headRow = headRows.find((r) => /^(head-honcho|orchestrator)$/i.test(String(r.role || '')))
+    || (wanted ? headRows.find((r) => String(r.name || '').toLowerCase().startsWith(String(wanted).toLowerCase())) : null)
+    || headRows[0]
     || null;
   return {
     tab: ORCHESTRATE_TABS.includes(initialTab) ? initialTab : 'tasks',
@@ -1372,7 +1455,7 @@ function daemonLines(st, model, cfg, planDir, width) {
   }
   const panes = Object.values(dState.panes || {});
   const wakes = (dState.wakes && (Number(dState.wakes.perEventCount) || 0) + (Number(dState.wakes.perDigestCount) || 0)) || 0;
-  lines.push(`  ${bold(C.accent('DAEMON'))}  ${C.text(`${panes.length} panes tracked`)} ${C.dim(`· wakes ${wakes}/${daemon.MAX_WAKES_PER_DAY} today · breaker ${(dState.circuitBreaker && dState.circuitBreaker.status) || 'normal'}`)}`);
+  lines.push(`  ${bold(C.accent('DAEMON'))}  ${C.text(`${panes.length} workers tracked`)} ${C.dim(`· wakes ${wakes}/${daemon.MAX_WAKES_PER_DAY} today · breaker ${(dState.circuitBreaker && dState.circuitBreaker.status) || 'normal'}`)}`);
   const order = { blocked: 0, working: 1, idle: 2, done: 3, unknown: 4 };
   for (const p of panes.slice().sort((a, b) => (order[a.status] ?? 9) - (order[b.status] ?? 9)).slice(0, 12)) {
     const colour = p.status === 'blocked' ? C.red : p.status === 'working' ? C.cyan : p.status === 'done' ? C.green : C.dim;
@@ -1997,10 +2080,10 @@ function orchestrateLines(stOrModel, modelOrWidth, widthOrSt = 100, hits = null,
   }
 
   // Tab 1: Launch & Plan Header + Tasks & Advisor Table
-  const wsRows = workspaceRows(model);
-  const headRow = wsRows.find((r) => r.paneId === st.headPaneId)
-    || wsRows.find((r) => r.role === 'head-honcho')
-    || wsRows[0]
+  const headRows = orchestratorRows(model, cfg);
+  const headRow = headRows.find((r) => r.paneId === st.headPaneId)
+    || headRows.find((r) => /^(head-honcho|orchestrator)$/i.test(String(r.role || '')))
+    || headRows[0]
     || null;
   const loaded = loadPlanTasks(planDir, cfg);
   const field = (k, v) => `  ${C.dim(ui.padEnd(k, 14))}${v}`;
@@ -2008,7 +2091,15 @@ function orchestrateLines(stOrModel, modelOrWidth, widthOrSt = 100, hits = null,
   const headDesc = headRow
     ? `${bold(C.text(ui.clean(headRow.name)))} ${C.dim(`(${headRow.kind} · ${headRow.paneId})`)}${headRow.role === 'head-honcho' ? ` ${C.green('[head-honcho]')}` : ''}`
     : C.amber('<none>');
-  lines.push(field('orchestrator', `${headDesc}   ${C.dim('o cycle pane · g assign head-honcho · N spawn shell')}`));
+  const pickList = headRows.length
+    ? headRows.map((r) => {
+      const on = Boolean(headRow && r.paneId === headRow.paneId);
+      const role = /^(head-honcho|orchestrator)$/i.test(String(r.role || '')) ? ` ${C.dim(`[${r.role}]`)}` : '';
+      return `${on ? bold(C.cyan(`▸ ${ui.clean(r.name)}`)) : C.text(ui.clean(r.name))}${role}`;
+    }).join(C.dim(' · '))
+    : C.amber('<none>');
+  lines.push(field('orchestrator', `${pickList}   ${C.dim('o cycle head worker · g assign head-honcho · N spawn worker')}`));
+  if (headRow) lines.push(field('selected', headDesc));
 
   const counts = {
     working: loaded.rows.filter((r) => r.status === 'working').length,
@@ -2245,12 +2336,12 @@ function orchestrateKey(st, key, model = null) {
   const loaded = loadPlanTasks(planDir, cfg);
 
   if (key === 'o') {
-    const wsRows = workspaceRows(model);
-    if (wsRows.length) {
-      const idx = wsRows.findIndex((r) => r.paneId === st.headPaneId);
-      const next = wsRows[(idx + 1) % wsRows.length];
+    const headRows = orchestratorRows(model, cfg);
+    if (headRows.length) {
+      const idx = headRows.findIndex((r) => r.paneId === st.headPaneId);
+      const next = headRows[(idx + 1) % headRows.length];
       st.headPaneId = next.paneId;
-      st.notice = `selected orchestrator pane ${next.name} (${next.paneId})`;
+      st.notice = `selected orchestrator worker ${next.name} (${next.paneId})`;
     }
     return null;
   }
@@ -2268,7 +2359,7 @@ function orchestrateKey(st, key, model = null) {
     return { assignOrchestrator: st.headPaneId, planDir };
   }
   if (key === 'N') {
-    return { spawnHeadInShell: true };
+    return { openSpawn: true };
   }
 
   const tools = ['', ...cfg.tools, ...cfg.customTools];
