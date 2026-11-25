@@ -179,7 +179,19 @@ function reconcileDeadWorkers({
     if (!Number.isInteger(w.pid)) continue;
     const alive = table ? table.has(w.pid) : processAlive(w.pid);
     if (alive) continue;
-    if (typeof updateStatus === 'function') updateStatus(w.id, { state: 'failed' }, { now });
+    // A supervised run leaves its exit code next to the log. A signal stop or a
+    // clean exit is done, not a crash.
+    let code = null;
+    try {
+      const raw = fs.readFileSync(path.join(stateDir.resolvePath('logs'), `${w.id}.log.exit`), 'utf8').trim();
+      if (/^\d+$/.test(raw)) code = Number(raw);
+    } catch {
+      // No code yet: treat as a crash.
+    }
+    const stopped = code === 0 || code === 129 || code === 130 || code === 143;
+    if (typeof updateStatus === 'function') {
+      updateStatus(w.id, { state: stopped ? 'done' : 'failed', exitCode: code }, { now });
+    }
     reconciled.push(w.id);
   }
   return reconciled;

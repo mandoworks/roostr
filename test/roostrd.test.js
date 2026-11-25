@@ -106,7 +106,7 @@ test('reconcileDeadWorkers: fails crashed workers, keeps hibernated and alive on
     updateStatus: (id, patch) => updated.push([id, patch]),
   });
   assert.deepEqual(reconciled, ['crashed']);
-  assert.deepEqual(updated, [['crashed', { state: 'failed' }]]);
+  assert.deepEqual(updated, [['crashed', { state: 'failed', exitCode: null }]]);
 });
 
 // ---- idle reap -------------------------------------------------------------

@@ -73,8 +73,9 @@ function buildRunnerCommand(kind, opts = {}) {
       if (effort) args.push('--effort', effort);
       break;
     case 'agy':
+      // agy reads the prompt only from --print (or stdin), never positionally.
       bin = 'agy';
-      args.push(task);
+      args.push('--print', task);
       if (session) args.push('--conversation', session);
       if (model) args.push('--model', model);
       if (effort) args.push('--effort', effort);
@@ -248,10 +249,19 @@ async function spawnHeadless(opts = {}, deps = {}) {
     // Non-POSIX filesystems have no chmod.
   }
 
+  const exitFile = `${logFile}.exit`;
+  try {
+    fs.rmSync(exitFile, { force: true });
+  } catch {
+    // A stale exit code is removed before the run.
+  }
+  const spawnBin = process.execPath;
+  const spawnArgs = [path.join(__dirname, 'supervise.js'), '--exit', exitFile, '--', bin, ...args];
+
   const spawnFn = deps.spawn || spawn;
   let child;
   try {
-    child = spawnFn(bin, args, {
+    child = spawnFn(spawnBin, spawnArgs, {
       cwd: opts.cwd || process.cwd(),
       detached: true,
       stdio: ['ignore', logFd, logFd],
@@ -440,7 +450,17 @@ async function refreshHeadless(options = {}) {
       w.updatedAt = when;
       result.alive += 1;
     } else {
-      const failed = typeof w.exitCode === 'number' && w.exitCode !== 0;
+      let code = w.exitCode;
+      if (typeof code !== 'number') {
+        try {
+          const raw = fs.readFileSync(`${logsDir(options)}${path.sep}${w.id}.log.exit`, 'utf8').trim();
+          if (/^\d+$/.test(raw)) code = Number(raw);
+        } catch {
+          // No code yet.
+        }
+      }
+      if (typeof code === 'number') w.exitCode = code;
+      const failed = typeof code === 'number' && code !== 0 && ![129, 130, 143].includes(code);
       w.state = failed ? 'failed' : 'done';
       w.rssKb = 0;
       w.updatedAt = when;
