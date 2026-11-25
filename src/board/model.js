@@ -159,6 +159,19 @@ function selectAgents(snap, workspace, opts = {}) {
 
   if (workspace) agents = agents.filter((a) => a.workspace_id === workspace || wsLabel.get(a.workspace_id) === workspace);
 
+  // A board, not a pane census: an unknown row with no agent and no session is a
+  // leftover shell. `--all` brings the full census back.
+  if (!(opts && opts.all)) {
+    agents = agents.filter((a) => {
+      if (!a) return false;
+      if (a.agent) return true;
+      if (a.agent_session && (a.agent_session.value || a.agent_session.agent)) return true;
+      if (a.agent_status && a.agent_status !== 'unknown') return true;
+      if (typeof a.label === 'string' && _state.TAG_RE.test(a.label)) return true;
+      return false;
+    });
+  }
+
   const wsOrder = new Map(workspaces.map((w, i) => [w.workspace_id, i]));
   const tabOrder = new Map();
   tabs.forEach((t, i) => {
