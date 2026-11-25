@@ -15,8 +15,10 @@ ROOSTR_WEB_DB_URL_FILE=... ROOSTR_WEB_HOST=127.0.0.1 node web/server.js
 - Database: `roostr_web` on the `infisical-postgres-1` container, owner role
   `roostr_web_app`. The host reaches it at the container IP, not `127.0.0.1:5432`
   (that is the Supabase pooler).
-- Schema in order: `schema.sql`, `schema-v2.sql`, `schema-v3.sql`. Every file is
-  idempotent; v3 adds the retention folds and the optional GitHub link.
+- Schema in order: `schema.sql`, `schema-v2.sql`, `schema-v3.sql`,
+  `schema-v5.sql`. Every file is idempotent; v3 adds the retention folds and the
+  optional GitHub link, v5 exposes kind and duration on the public view for the
+  pattern API.
 - Service: `roostr-web.service`, `EnvironmentFile` pointing at the box secrets dir,
   host `0.0.0.0:8970`.
 - Caddy on the box listens publicly and proxies `roostr.mando.works` to
