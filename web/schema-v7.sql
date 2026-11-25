@@ -78,3 +78,9 @@ create or replace view public_contribution_skills as
   join public_contributions pc on pc.key_id = cs.key_id and pc.id = cs.contribution_id;
 
 commit;
+
+-- Grant the app role access to the new objects. A restore runs with
+-- --no-owner, so objects come back owned by the dumping role and the grants
+-- have to be reapplied here and in scripts/restore-web.sh.
+grant select, insert, update, delete on contribution_skills to roostr_web_app;
+grant select on public_contribution_skills to roostr_web_app;

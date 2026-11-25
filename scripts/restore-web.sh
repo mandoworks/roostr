@@ -106,12 +106,28 @@ docker exec -i "$CONTAINER" pg_restore \
   || { echo "warning: pg_restore reported errors, review its output above" >&2; STATUS=1; }
 
 SCHEMA_SQL="select case
+  when exists (select 1 from information_schema.tables where table_schema = 'public' and table_name = 'contribution_skills') then 7
+  when exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'model_folds' and column_name = 'cost_passes') then 6
   when exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'public_contributions' and column_name = 'kind') then 5
   when exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'contributions' and column_name = 'task_label') then 4
   when exists (select 1 from information_schema.tables where table_schema = 'public' and table_name = 'model_folds') then 3
   when exists (select 1 from information_schema.tables where table_schema = 'public' and table_name = 'sessions') then 2
   when exists (select 1 from information_schema.tables where table_schema = 'public' and table_name = 'contributions') then 1
   else 0 end"
+
+# The dump is restored with --no-owner, so every object comes back owned by the
+# dumping role. Re-grant the app role or the service 500s on its first query.
+regrant() {
+  docker exec -i "$CONTAINER" psql -U "$DB_USER" -d "$DB" -v ON_ERROR_STOP=1 > /dev/null <<'SQL'
+grant usage on schema public to roostr_web_app;
+grant select, insert, update, delete on all tables in schema public to roostr_web_app;
+grant usage, select on all sequences in schema public to roostr_web_app;
+grant execute on all functions in schema public to roostr_web_app;
+alter default privileges for role infisical in schema public grant select, insert, update, delete on tables to roostr_web_app;
+alter default privileges for role infisical in schema public grant usage, select on sequences to roostr_web_app;
+SQL
+}
+regrant || { echo "warning: regranting roostr_web_app failed" >&2; STATUS=1; }
 
 VERSION="$(docker exec "$CONTAINER" psql -tA --username="$DB_USER" --dbname="$DB" -c "$SCHEMA_SQL" 2>/dev/null | tr -d '[:space:]')"
 echo "schema version: ${VERSION:-unknown}"

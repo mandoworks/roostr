@@ -36,9 +36,11 @@ falls back to the request and the box logs a warning at boot.
   `roostr_web_app`. The host reaches it at the container IP, not `127.0.0.1:5432`
   (that is the Supabase pooler).
 - Schema in order: `schema.sql`, `schema-v2.sql`, `schema-v3.sql`,
-  `schema-v4.sql`, `schema-v5.sql`. Every file is idempotent; v3 adds the
-  retention folds and the optional GitHub link, v4 adds the optional task label,
-  v5 exposes kind and duration on the public view for the pattern API.
+  `schema-v4.sql`, `schema-v5.sql`, `schema-v6.sql`, `schema-v7.sql`. Every file
+  is idempotent; v3 adds the retention folds and the optional GitHub link, v4
+  adds the optional task label, v5 exposes kind and duration on the public view
+  for the pattern API, v6 adds model routing, v7 adds attached skills and the
+  skill evidence views.
 - Service: `roostr-web.service` (user unit at
   `~/.config/systemd/user/roostr-web.service`), `EnvironmentFile` at
   `~/.roostr/web.env`, host `0.0.0.0:8970`.
