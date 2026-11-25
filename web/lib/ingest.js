@@ -22,6 +22,10 @@ const LIMITS = {
 };
 
 const OUTCOMES = new Set(['pass', 'fail', 'blocked']);
+// Only a value the client can actually vouch for is stored. Anything else is a
+// provenance we cannot state, so the column stays null and the page says
+// unknown instead of inventing a source.
+const COST_SOURCES = new Set(['measured', 'estimated', 'n/a']);
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const HEX64 = /^[0-9a-f]{64}$/i;
 const SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -226,6 +230,7 @@ function validateEnvelope(raw, nowMs) {
     rework: integerIn(raw.rework === undefined ? 0 : raw.rework, 'rework', errors, 0, 1000000),
     durationMs: integerIn(raw.durationMs, 'durationMs', errors, 0, 1000000000),
     costUsd: null,
+    costSource: null,
     taskHash: null,
     taskLabel: cleanLabel(raw.taskLabel, errors),
     tokens: null,
@@ -246,6 +251,13 @@ function validateEnvelope(raw, nowMs) {
     } else {
       row.costUsd = Math.round(raw.costUsd * 1e6) / 1e6;
     }
+  }
+
+  // Provenance is best effort like skills: an unknown or malformed value is
+  // dropped, never an envelope error, so an older or sloppier client cannot
+  // lose a run over a label. A missing value stays null and renders unknown.
+  if (typeof raw.costSource === 'string' && COST_SOURCES.has(raw.costSource.trim())) {
+    row.costSource = raw.costSource.trim();
   }
 
   if (raw.taskHash !== undefined && raw.taskHash !== null) {
@@ -361,6 +373,7 @@ async function ingest({ headers, body, store, nowMs }) {
     rework: row.rework,
     duration_ms: row.durationMs,
     cost_usd: row.costUsd,
+    cost_source: row.costSource,
     task_hash: row.taskHash,
     task_label: row.taskLabel,
     tokens: row.tokens,

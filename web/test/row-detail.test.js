@@ -14,8 +14,8 @@ const share = require('../../src/share');
 const config = require('../../src/config');
 const { LIMITS, sign, validateEnvelope, ingest } = require('../lib/ingest');
 const { escapeHtml } = require('../lib/render');
-const { recentFrom, labelFrom, tokensFrom, totalsFrom } = require('../lib/user-board');
-const { renderSignedIn } = require('../lib/render-user');
+const { recentFrom, labelFrom, tokensFrom, tokenProvenanceFrom, costSourceFrom, totalsFrom } = require('../lib/user-board');
+const { renderSignedIn, renderRunDetail } = require('../lib/render-user');
 const session = require('../lib/session');
 const { createServer } = require('../server');
 
@@ -335,6 +335,99 @@ test('board: token shapes are safe and never throw', () => {
   assert.equal(tokensFrom(null), null);
 });
 
+test('board: provenance is read from the row and a value outside the set drops', () => {
+  assert.equal(costSourceFrom('measured'), 'measured');
+  assert.equal(costSourceFrom(' estimated '), 'estimated');
+  assert.equal(costSourceFrom('n/a'), 'n/a');
+  assert.equal(costSourceFrom('vibes'), null);
+  assert.equal(costSourceFrom(null), null);
+  assert.equal(tokenProvenanceFrom({ v: 1, provenance: 'reported' }), 'reported');
+  assert.equal(tokenProvenanceFrom('{"v":1,"provenance":"estimated"}'), 'estimated');
+  assert.equal(tokenProvenanceFrom({ v: 1, provenance: 'vibes' }), null);
+  assert.equal(tokenProvenanceFrom({ v: 1 }), null);
+
+  const row = recentFrom({
+    id: ROW_ID,
+    at: '2026-11-20T10:00:00.000Z',
+    outcome: 'pass',
+    tokens: { v: 9, provenance: 'estimated' },
+    cost_usd: '0.010000',
+    cost_source: 'measured',
+  });
+  assert.equal(row.tokenProvenance, 'estimated');
+  assert.equal(row.costSource, 'measured');
+
+  const dropped = recentFrom({
+    id: ROW_ID,
+    at: '2026-11-20T10:00:00.000Z',
+    outcome: 'pass',
+    tokens: { v: 9, provenance: 'vibes' },
+    cost_source: 'vibes',
+  });
+  assert.equal(dropped.tokenProvenance, null);
+  assert.equal(dropped.costSource, null);
+});
+
+test('board: a measured cost and reported tokens carry their source tag', () => {
+  const row = recentFrom({
+    id: ROW_ID,
+    at: '2026-11-20T10:00:00.000Z',
+    tool: 'opencode',
+    model: 'model-one',
+    effort: 'low',
+    outcome: 'pass',
+    tokens: { v: 1234, provenance: 'reported' },
+    cost_usd: '0.100000',
+    cost_source: 'measured',
+  });
+  const html = renderSignedIn({ template: template(), userRow: { handle: 'h' }, data: dataWith([row]) });
+
+  assert.ok(html.includes('1,234 <span class="tag provenance tokens" data-provenance="tokens">reported</span>'));
+  assert.ok(html.includes('$0.1000 <span class="tag provenance cost" data-provenance="cost">measured</span>'));
+});
+
+test('board: an estimated figure says estimated, and a missing one says unknown', () => {
+  const estimated = recentFrom({
+    id: ROW_ID,
+    at: '2026-11-20T10:00:00.000Z',
+    tool: 'opencode',
+    outcome: 'pass',
+    tokens: { v: 5, provenance: 'estimated' },
+    cost_usd: '0.002000',
+    cost_source: 'estimated',
+  });
+  const known = renderSignedIn({ template: template(), userRow: { handle: 'h' }, data: dataWith([estimated]) });
+  assert.ok(known.includes('data-provenance="tokens">estimated</span>'));
+  assert.ok(known.includes('data-provenance="cost">estimated</span>'));
+
+  const missing = recentFrom({ id: ROW_ID, at: '2026-11-20T10:00:00.000Z', outcome: 'pass', tokens: null, cost_usd: null });
+  const html = renderSignedIn({ template: template(), userRow: { handle: 'h' }, data: dataWith([missing]) });
+  const unknowns = html.match(/data-provenance="(?:cost|tokens)">unknown<\/span>/g) || [];
+  assert.equal(unknowns.length, 2);
+  assert.equal(html.includes('data-provenance="cost"></span>'), false);
+});
+
+test('detail: cost and token provenance render on the run detail', () => {
+  const row = {
+    id: ROW_ID,
+    at: '2026-11-20T10:00:00.000Z',
+    tool: 'opencode',
+    model: 'model-one',
+    effort: 'low',
+    outcome: 'pass',
+    tokens: { v: 1234, provenance: 'reported' },
+    cost_usd: '0.020000',
+    cost_source: 'estimated',
+  };
+  const html = renderRunDetail({ row });
+  assert.ok(html.includes('1,234 <span class="tag provenance tokens" data-provenance="tokens">reported</span>'));
+  assert.ok(html.includes('$0.0200 <span class="tag provenance cost" data-provenance="cost">estimated</span>'));
+
+  const bare = renderRunDetail({ row: { id: ROW_ID, outcome: 'pass' } });
+  const unknowns = bare.match(/data-provenance="(?:cost|tokens)">unknown<\/span>/g) || [];
+  assert.equal(unknowns.length, 2);
+});
+
 function template() {
   return '<!doctype html><body data-state="{{state}}"><main>{{main}}</main></body>';
 }
@@ -381,7 +474,7 @@ test('board: every field and both badges render, with the private toggle', () =>
     '>fail<',
     '1m 30s',
     '>3<',
-    '>1,234<',
+    '1,234',
     '$0.1000',
     '>anomaly<',
     '>signed<',
@@ -390,6 +483,9 @@ test('board: every field and both badges render, with the private toggle', () =>
   ]) {
     assert.ok(html.includes(fragment), fragment);
   }
+  assert.ok(html.includes('data-provenance="tokens"'));
+  assert.ok(html.includes('data-provenance="cost"'));
+  assert.ok(html.includes('>unknown</span>'));
 });
 
 test('board: missing label, host and tokens get a muted placeholder beside tool and host', () => {

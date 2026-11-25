@@ -18,6 +18,7 @@ Only metrics leave a machine. No prompt, diff or file content.
   "rework": 0,
   "durationMs": 120000,
   "costUsd": 0.04,
+  "costSource": "measured",
   "taskHash": "sha256 hex of the task title",
   "taskLabel": "optional first 80 chars of the task title prefix, never the prompt body",
   "tokens": { "v": 1234, "provenance": "reported" },
@@ -35,6 +36,11 @@ Only metrics leave a machine. No prompt, diff or file content.
   the prompt body. Control characters are folded to spaces and the rest is
   stored as one line. A client may switch labels off and omit the key entirely.
 - `tokens` and `costUsd` are optional; `tokens` may be `{ v, provenance }` or null.
+- `costSource` is optional and is the provenance of `costUsd`: `measured` when
+  the agent reported the figure, `estimated` when the client priced tokens with
+  its local catalog, or `n/a` when the client had no cost to report. An unknown
+  or malformed value is dropped and the column stays null; it never rejects the
+  envelope. A null value renders as `unknown` on the personal board.
 - `private` runs are simply not sent.
 - `model` includes the provider prefix when the tool has one.
 

@@ -59,7 +59,7 @@ function durationMs(row) {
   return Number.isFinite(n) && n >= 0 ? n : null;
 }
 
-function tokensFrom(raw) {
+function tokensObject(raw) {
   let value = raw;
   if (typeof value === 'string') {
     try {
@@ -69,8 +69,31 @@ function tokensFrom(raw) {
     }
   }
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  return value;
+}
+
+function tokensFrom(raw) {
+  const value = tokensObject(raw);
+  if (!value) return null;
   const n = Number(value.v);
   return Number.isFinite(n) && n >= 0 ? Math.floor(n) : null;
+}
+
+// Provenance is a closed set. A tag we cannot name is dropped here and the page
+// says `unknown`, so a hand-fed or older row never invents a source.
+const TOKEN_PROVENANCES = new Set(['reported', 'estimated']);
+const COST_SOURCES = new Set(['measured', 'estimated', 'n/a']);
+
+function tokenProvenanceFrom(raw) {
+  const value = tokensObject(raw);
+  if (!value || typeof value.provenance !== 'string') return null;
+  const source = value.provenance.trim();
+  return TOKEN_PROVENANCES.has(source) ? source : null;
+}
+
+function costSourceFrom(raw) {
+  const source = typeof raw === 'string' ? raw.trim() : '';
+  return COST_SOURCES.has(source) ? source : null;
 }
 
 // The stored label already went through ingest, but sanitize again so a row
@@ -118,7 +141,9 @@ function recentFrom(row) {
     durationMs: durationMs(row),
     rework: count(row.rework),
     tokens: tokensFrom(row.tokens),
+    tokenProvenance: tokenProvenanceFrom(row.tokens),
     costUsd: row.cost_usd === null || row.cost_usd === undefined ? null : money(row.cost_usd),
+    costSource: costSourceFrom(row.cost_source),
     anomaly: Boolean(row.anomaly),
     signed: Boolean(row.verified),
     skills: skillsFrom(row.skills),
@@ -147,6 +172,8 @@ module.exports = {
   breakdownFrom,
   labelFrom,
   tokensFrom,
+  tokenProvenanceFrom,
+  costSourceFrom,
   skillsFrom,
   recentFrom,
   load,

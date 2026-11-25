@@ -369,6 +369,7 @@ test('the export is an attachment with the owned rows only', async () => {
     rework: 0,
     duration_ms: 120000,
     cost_usd: '0.010000',
+    cost_source: 'measured',
     task_hash: 'a'.repeat(64),
     tokens: { v: 10 },
     source: 'roostr/0.0.0',
@@ -402,6 +403,7 @@ test('the export is an attachment with the owned rows only', async () => {
     assert.equal(body.folded.length, 1);
     assert.equal(body.folded[0].runs, 3);
     assert.equal(row.costUsd, 0.01);
+    assert.equal(row.costSource, 'measured');
     assert.deepEqual(row.tokens, { v: 10 });
   } finally {
     server.close();
