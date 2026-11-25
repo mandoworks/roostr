@@ -355,7 +355,7 @@
       "kind": "feature",
       "brief": "docs/orchestration/tasks/pkg-p3-grill-contract-fix.md",
       "report": "docs/orchestration/reports/pkg-p3-grill-contract-fix.md",
-      "status": "pending",
+      "status": "done",
       "tool": "opencode",
       "effort": "low",
       "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
