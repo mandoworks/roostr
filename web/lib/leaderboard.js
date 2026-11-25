@@ -4,6 +4,8 @@
 // ratios, labels, the provisional split and the order are decided here so the
 // rules are testable without a database.
 
+const { wilsonInterval } = require('./patterns');
+
 const DEFAULT_MIN_RUNS = 20;
 const MAX_MIN_RUNS = 1000000;
 
@@ -96,6 +98,7 @@ function buildRow(raw, minRuns) {
   if (!costPasses && runs && costRuns) costPasses = Math.round((firstTryPass * costRuns) / runs);
   const verifiedRuns = Math.min(runs, int(raw.verified_runs));
   const anomalyRuns = Math.min(runs, int(raw.anomaly_runs));
+  const interval = wilsonInterval(firstTryPass, runs);
 
   return {
     tool: raw.tool,
@@ -104,6 +107,8 @@ function buildRow(raw, minRuns) {
     runs,
     firstTryPass,
     passRate: runs ? round(firstTryPass / runs, 4) : 0,
+    wilsonLow: interval.low,
+    wilsonHigh: interval.high,
     avgCostUsd: costRuns ? round(totalCost / costRuns, 6) : null,
     costPerPass: costPasses ? round(totalCost / costPasses, 6) : null,
     verifiedShare: runs ? round(verifiedRuns / runs, 3) : 0,
@@ -112,24 +117,15 @@ function buildRow(raw, minRuns) {
     lastAt: raw.last_at ? new Date(raw.last_at).toISOString() : null,
     confidence: confidenceFor(runs),
     provisional: runs < minRuns,
+    rank: null,
   };
 }
 
-// Wilson lower bound (95%) so small perfect samples cannot outrank large ones.
-function wilsonLow(pass, runs) {
-  if (!runs) return 0;
-  const p = Math.min(1, Math.max(0, pass / runs));
-  const z = 1.96;
-  const denom = 1 + (z * z) / runs;
-  const centre = p + (z * z) / (2 * runs);
-  const margin = z * Math.sqrt((p * (1 - p) + (z * z) / (4 * runs)) / runs);
-  return Math.max(0, (centre - margin) / denom);
-}
-
+// The Wilson lower bound keeps a small perfect row from jumping a large strong
+// one. Cost per pass breaks a tie only when both rows carry a cost; a null cost
+// always sorts after a real one, and runs break what is left.
 function compareRows(a, b) {
-  const aLow = wilsonLow(a.firstTryPass, a.runs);
-  const bLow = wilsonLow(b.firstTryPass, b.runs);
-  if (aLow !== bLow) return bLow - aLow;
+  if (a.wilsonLow !== b.wilsonLow) return b.wilsonLow - a.wilsonLow;
   const aCost = a.costPerPass === null ? Infinity : a.costPerPass;
   const bCost = b.costPerPass === null ? Infinity : b.costPerPass;
   if (aCost !== bCost) return aCost - bCost;

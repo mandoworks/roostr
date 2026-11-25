@@ -65,6 +65,16 @@
   color: var(--muted);
 }
 
+.quality {
+  margin: 0.35rem 0 0.75rem;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.quality-amber {
+  color: var(--warn);
+}
+
 .head-links {
   display: flex;
   flex-wrap: wrap;

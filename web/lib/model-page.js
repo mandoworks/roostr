@@ -125,10 +125,13 @@ function totalsFrom(rawRows) {
   let blocked = 0;
   let anomalyRuns = 0;
   let verifiedRuns = 0;
+  let unknownToolRuns = 0;
+  let noCostRuns = 0;
   let lastSeen = null;
   for (const raw of rawRows) {
     const rowRuns = int(raw.runs);
     const rowPass = Math.min(rowRuns, int(raw.first_try_pass));
+    const costRuns = Math.min(rowRuns, int(raw.cost_runs));
     runs += rowRuns;
     firstTryPass += rowPass;
     passed += Math.min(rowRuns, int(raw.passed));
@@ -136,6 +139,8 @@ function totalsFrom(rawRows) {
     blocked += Math.max(0, rowRuns - Math.min(rowRuns, int(raw.passed)) - Math.min(rowRuns, int(raw.failed)));
     anomalyRuns += Math.min(rowRuns, int(raw.anomaly_runs));
     verifiedRuns += Math.min(rowRuns, int(raw.verified_runs));
+    if (raw.tool === 'unknown') unknownToolRuns += rowRuns;
+    noCostRuns += rowRuns - costRuns;
     if (raw.last_at) {
       const at = new Date(raw.last_at).toISOString();
       if (!lastSeen || at > lastSeen) lastSeen = at;
@@ -154,6 +159,8 @@ function totalsFrom(rawRows) {
     verifiedRuns,
     verifiedShare: runs ? Math.round((verifiedRuns / runs) * 1000) / 1000 : 0,
     anomalyRuns,
+    unknownToolRuns,
+    noCostRuns,
     lastSeen,
   };
 }

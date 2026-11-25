@@ -68,9 +68,20 @@ test('ranking is Wilson lower bound desc, then cost per pass asc, then runs desc
   assert.deepEqual(rows.map((r) => r.rank), [1, 2, 3, 4]);
 });
 
-test('a null cost per pass sorts last inside the same pass rate', () => {
+test('a small perfect row does not outrank a large strong row', () => {
   const { rows } = rank(
-    [raw({ model: 'no-cost', first_try_pass: 0 }), raw({ model: 'cost', first_try_pass: 0 })],
+    [raw({ model: 'two-of-two', runs: 2, first_try_pass: 2 }), raw({ model: 'many-strong', runs: 200, first_try_pass: 180 })],
+    { minRuns: 0 }
+  );
+  assert.deepEqual(rows.map((r) => r.model), ['many-strong', 'two-of-two']);
+});
+
+test('a null cost per pass sorts last inside the same Wilson bound', () => {
+  const { rows } = rank(
+    [
+      raw({ model: 'no-cost', first_try_pass: 20, cost_runs: 0, total_cost_usd: 0 }),
+      raw({ model: 'cost', first_try_pass: 20, cost_runs: 40, total_cost_usd: 2 }),
+    ],
     { minRuns: 0 }
   );
   assert.deepEqual(rows.map((r) => r.model), ['cost', 'no-cost']);
@@ -84,7 +95,7 @@ test('provisional rows always come after the table, whatever their pass rate', (
   assert.deepEqual(rows.map((r) => r.model), ['many-weak']);
   assert.deepEqual(provisional.map((r) => r.model), ['few-perfect']);
   assert.equal(provisional[0].provisional, true);
-  assert.equal(provisional[0].rank, undefined);
+  assert.equal(provisional[0].rank, null);
 });
 
 test('minRuns 0 ranks everything', () => {
