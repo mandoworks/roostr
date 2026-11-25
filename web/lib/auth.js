@@ -147,8 +147,8 @@ async function verifyRegistration({
       expectedOrigin: origin,
       expectedRPID: rpID,
     });
-  } catch {
-    return { ok: false, reason: 'verification' };
+  } catch (e) {
+    return { ok: false, reason: `verification: ${e && e.message ? e.message : 'unknown'}` };
   }
   if (!result || !result.verified || !result.registrationInfo) {
     return { ok: false, reason: 'verification' };
