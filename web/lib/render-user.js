@@ -4,7 +4,7 @@
 // escapeHtml; the only client behaviour is the wiring in board.js.
 
 const { escapeHtml, formatInt, formatPercent, formatCost, formatDay, filterHref } = require('./render');
-const { labelFrom, tokensFrom, skillsFrom } = require('./user-board');
+const { labelFrom, tokensFrom, tokenProvenanceFrom, costSourceFrom, skillsFrom } = require('./user-board');
 const { resumeArgs } = require('../../src/viewers/herdr');
 
 function statusLine() {
@@ -145,6 +145,14 @@ function muted(value) {
   return `<span class="muted">${escapeHtml(value)}</span>`;
 }
 
+// A figure never stands alone: measured is what the agent reported, estimated
+// is roostr's own pricing, and anything missing says unknown rather than
+// leaving the reader to guess. The tag is text, not color alone.
+function provenanceTag(kind, source) {
+  const value = source || 'unknown';
+  return `<span class="tag provenance ${kind}" data-provenance="${kind}">${escapeHtml(value)}</span>`;
+}
+
 function skillCell(skills) {
   if (!skills || !skills.length) return muted('n/a');
   return skills
@@ -180,8 +188,8 @@ function runRow(row) {
     `<td data-label="Outcome"><span class="tag ${escapeHtml(row.outcome)}">${escapeHtml(row.outcome)}</span></td>`,
     `<td data-label="Duration" class="num">${escapeHtml(formatDuration(row.durationMs))}</td>`,
     `<td data-label="Rework" class="num">${escapeHtml(formatInt(row.rework))}</td>`,
-    `<td data-label="Tokens" class="num">${row.tokens === null ? muted('n/a') : escapeHtml(formatInt(row.tokens))}</td>`,
-    `<td data-label="Cost" class="num">${escapeHtml(formatCost(row.costUsd))}</td>`,
+    `<td data-label="Tokens" class="num">${row.tokens === null ? muted('n/a') : escapeHtml(formatInt(row.tokens))} ${provenanceTag('tokens', row.tokenProvenance)}</td>`,
+    `<td data-label="Cost" class="num">${escapeHtml(formatCost(row.costUsd))} ${provenanceTag('cost', row.costSource)}</td>`,
     `<td data-label="Skills">${skillCell(row.skills)}</td>`,
     `<td data-label="Anomaly">${anomaly}</td>`,
     `<td data-label="Signed">${signed}</td>`,
@@ -389,8 +397,17 @@ function runDetailMain(row) {
       `<dd><span class="tag ${escapeHtml(row.outcome)}">${escapeHtml(row.outcome)}</span></dd>`
     ),
     detailRow('Rework', detailValue(formatInt(row.rework))),
-    detailRow('Tokens', detailValue(tokens === null ? null : formatInt(tokens))),
-    detailRow('Cost', detailValue(formatCost(row.cost_usd))),
+    detailRow(
+      'Tokens',
+      `<dd class="num">${tokens === null ? '<span class="muted">n/a</span>' : escapeHtml(formatInt(tokens))} ${provenanceTag(
+        'tokens',
+        tokenProvenanceFrom(row.tokens)
+      )}</dd>`
+    ),
+    detailRow(
+      'Cost',
+      `<dd class="num">${escapeHtml(formatCost(row.cost_usd))} ${provenanceTag('cost', costSourceFrom(row.cost_source))}</dd>`
+    ),
     detailRow('Skills', `<dd>${skillCell(skillsFrom(row.skills))}</dd>`),
     detailRow('Duration', detailValue(formatDuration(row.duration_ms))),
     detailRow(

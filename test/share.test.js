@@ -126,7 +126,7 @@ test('share: envelope joins spawn and outcome, hashes the task and carries only 
 
   assert.deepEqual(Object.keys(envl), [
     'schema', 'id', 'at', 'host', 'tool', 'model', 'effort', 'kind',
-    'outcome', 'rework', 'durationMs', 'costUsd', 'taskHash', 'taskLabel', 'skills', 'source',
+    'outcome', 'rework', 'durationMs', 'costUsd', 'costSource', 'taskHash', 'taskLabel', 'skills', 'source',
   ]);
   assert.equal(envl.schema, 1);
   assert.equal(envl.id, spawn.runId);
@@ -138,6 +138,7 @@ test('share: envelope joins spawn and outcome, hashes the task and carries only 
   assert.equal(envl.rework, 2);
   assert.equal(envl.durationMs, 120000);
   assert.equal(envl.costUsd, 0.04);
+  assert.equal(envl.costSource, 'measured');
   assert.equal(envl.taskHash, crypto.createHash('sha256').update('fix the login timeout in secret-repo').digest('hex'));
   assert.equal('tokens' in envl, false);
   assert.match(envl.source, /^roostr\//);
@@ -315,9 +316,32 @@ test('share: cost is computed from recorded usage and the pricing table', () => 
   const envl = share.envelopeFor(spawn, outcome, { row, labels: false });
   assert.equal(envl.tokens.v, 2000000);
   assert.ok(envl.costUsd > 0);
+  assert.equal(envl.costSource, 'estimated');
+  assert.equal(envl.tokens.provenance, 'reported');
   const none = share.envelopeFor(spawn, outcome, { labels: false });
   assert.equal('costUsd' in none, false);
+  assert.equal('costSource' in none, false);
   assert.equal('tokens' in none, false);
+});
+
+test('share: a reported cost is measured, a priced one is estimated', () => {
+  const spawn = { runId: 'r', at: '2026-11-25T00:00:00.000Z', paneId: 'w', model: 'gemini-4-argon', task: 'x' };
+
+  const measured = share.envelopeFor(spawn, { runId: 'r', outcome: 'pass', cost: 0.04 }, { labels: false });
+  assert.equal(measured.costUsd, 0.04);
+  assert.equal(measured.costSource, 'measured');
+
+  const zero = share.envelopeFor(spawn, { runId: 'r', outcome: 'pass', cost: 0 }, { labels: false });
+  assert.equal(zero.costUsd, 0);
+  assert.equal(zero.costSource, 'measured');
+
+  const estimated = share.envelopeFor(
+    spawn,
+    { runId: 'r', outcome: 'pass' },
+    { labels: false, row: { id: 'w', usage: { input: 1000, output: 1000 } } }
+  );
+  assert.ok(estimated.costUsd > 0);
+  assert.equal(estimated.costSource, 'estimated');
 });
 
 test('share: timestamp and signature headers match the contract vector', () => {

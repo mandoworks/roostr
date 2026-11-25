@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
+const crypto = require('node:crypto');
 
 const {
   MAX_BODY_BYTES,
@@ -259,6 +260,34 @@ test('cost, tokens and task hash are validated', async () => {
   const noTokens = validateEnvelope(envelope({ tokens: null }), NOW);
   assert.equal(noTokens.ok, true);
   assert.equal(noTokens.row.tokens, null);
+});
+
+test('cost provenance is stored on insert when it is a known value', async () => {
+  for (const source of ['measured', 'estimated', 'n/a']) {
+    const store = createStore();
+    const result = await send(store, { body: JSON.stringify(envelope({ id: crypto.randomUUID(), costSource: source })) });
+    assert.equal(result.status, 201, source);
+    assert.equal(store.rows[0].cost_source, source);
+  }
+
+  const store = createStore();
+  const padded = await send(store, { body: JSON.stringify(envelope({ id: crypto.randomUUID(), costSource: '  measured  ' })) });
+  assert.equal(padded.status, 201);
+  assert.equal(store.rows[0].cost_source, 'measured');
+});
+
+test('an unknown or malformed cost provenance is dropped, never a rejection', async () => {
+  for (const costSource of ['guessed', 'MEASURED', 42, null, {}, ['measured']]) {
+    const store = createStore();
+    const result = await send(store, { body: JSON.stringify(envelope({ id: crypto.randomUUID(), costSource })) });
+    assert.equal(result.status, 201, String(costSource));
+    assert.equal(store.rows[0].cost_source, null, String(costSource));
+    assert.equal(result.body.accepted, true);
+  }
+
+  const missing = validateEnvelope(envelope(), NOW);
+  assert.equal(missing.ok, true);
+  assert.equal(missing.row.costSource, null);
 });
 
 test('skills are stored by name and hash and unknown names never reject', async () => {

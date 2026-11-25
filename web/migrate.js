@@ -5,7 +5,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const KNOWN_VERSION = 7;
+const KNOWN_VERSION = 8;
 
 function migrations(dir = __dirname) {
   return fs.readdirSync(dir)
@@ -26,6 +26,7 @@ async function currentVersion(pool) {
 // role may not own.
 async function detectVersion(pool) {
   const probes = [
+    [8, `select 1 from information_schema.columns where table_schema='public' and table_name='contributions' and column_name='cost_source'`],
     [7, `select 1 from information_schema.tables where table_schema='public' and table_name='contribution_skills'`],
     [6, `select 1 from information_schema.columns where table_schema='public' and table_name='model_folds' and column_name='cost_passes'`],
     [5, `select 1 from information_schema.columns where table_schema='public' and table_name='public_contributions' and column_name='kind'`],

@@ -205,15 +205,20 @@ function tokenCount(row, keys) {
 
 // Cost is the reported figure when the outcome has one, otherwise the offline
 // pricing catalog applied to usage the run actually recorded. No usage, no cost.
+// `costSource` says which of the two it was, so the board can tell a measured
+// figure from an estimate instead of presenting both as the same number.
 function costFrom(outcome, spawn, row) {
   const reported = finiteOrNull(outcome.cost);
-  if (reported !== null) return { costUsd: reported };
+  if (reported !== null) return { costUsd: reported, costSource: 'measured' };
   const input = tokenCount(row, ['input', 'promptTokens', 'prompt_tokens']) ?? 0;
   const output = tokenCount(row, ['output', 'completionTokens', 'completion_tokens']) ?? 0;
   const out = {};
   if (input + output > 0) out.tokens = { v: input + output, provenance: 'reported' };
   const est = input + output > 0 ? pricing.estimate(spawn.model, { input, output }) : null;
-  if (est) out.costUsd = est.cost;
+  if (est) {
+    out.costUsd = est.cost;
+    out.costSource = 'estimated';
+  }
   return out;
 }
 

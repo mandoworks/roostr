@@ -513,8 +513,8 @@ function createStore(pool) {
       await pool.query(
         `insert into contributions
           (key_id, id, at, host, tool, model, effort, kind, outcome, rework, duration_ms,
-           cost_usd, task_hash, task_label, tokens, source, private, anomaly)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+           cost_usd, cost_source, task_hash, task_label, tokens, source, private, anomaly)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
          on conflict (key_id, id) do nothing`,
         [
           row.key_id,
@@ -529,6 +529,7 @@ function createStore(pool) {
           row.rework,
           row.duration_ms,
           row.cost_usd,
+          row.cost_source,
           row.task_hash,
           row.task_label,
           row.tokens === null ? null : JSON.stringify(row.tokens),

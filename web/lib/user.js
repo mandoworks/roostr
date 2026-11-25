@@ -56,6 +56,7 @@ function exportable(row) {
     rework: Number(row.rework || 0),
     durationMs: row.duration_ms === null || row.duration_ms === undefined ? null : Number(row.duration_ms),
     costUsd: row.cost_usd === null || row.cost_usd === undefined ? null : Number(row.cost_usd),
+    costSource: row.cost_source === undefined ? null : row.cost_source,
     taskHash: row.task_hash === undefined ? null : row.task_hash,
     tokens: row.tokens === undefined ? null : row.tokens,
     source: row.source === undefined ? null : row.source,
