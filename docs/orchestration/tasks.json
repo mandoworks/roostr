@@ -425,6 +425,37 @@
       "depends_on": [
         "pkg-p3-model-routing-data"
       ]
+    },
+    {
+      "id": "pkg-p4-web-auth-dashboard",
+      "title": "Add email magic-link plus passkey auth and the personal dashboard",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p4-web-auth-dashboard.md",
+      "report": "docs/orchestration/reports/pkg-p4-web-auth-dashboard.md",
+      "status": "pending",
+      "tool": "opencode",
+      "effort": "medium",
+      "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash"
+      ],
+      "owns": [
+        "web/schema-v2.sql",
+        "web/lib/auth.js",
+        "web/lib/session.js",
+        "web/lib/mail.js",
+        "web/lib/user.js",
+        "web/server.js",
+        "web/public/user/settings.html",
+        "web/public/user/settings.js",
+        "web/public/user/settings.css",
+        "web/test/auth.test.js",
+        "web/test/user.test.js",
+        "docs/orchestration/reports/pkg-p4-web-auth-dashboard.md"
+      ],
+      "depends_on": [
+        "pkg-p4-web-foundation"
+      ]
     }
   ]
 }
