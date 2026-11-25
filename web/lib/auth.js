@@ -82,13 +82,32 @@ async function consumeToken({ store, token, nowMs = Date.now() }) {
   return user || null;
 }
 
-function rpFrom(hostHeader, override) {
-  if (override) return override;
+// The deployed name is ROOSTR_WEB_PUBLIC_HOST and nothing else. RP_ID is the
+// legacy fallback so an env rendered before the rename still pins the host.
+function pinnedHost(env = process.env) {
+  const raw = env.ROOSTR_WEB_PUBLIC_HOST || env.ROOSTR_WEB_RP_ID || '';
+  return String(raw).trim();
+}
+
+function bareHost(value) {
+  const text = String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^[a-z][a-z0-9+.-]*:\/\//, '');
+  return text.split('/')[0].split(':')[0];
+}
+
+function rpFrom(hostHeader, override, env = process.env) {
+  const pinned = pinnedHost(env);
+  if (pinned) return bareHost(pinned);
+  if (override) return bareHost(override);
   const host = String(hostHeader || '127.0.0.1').split(':')[0].toLowerCase();
   return host || '127.0.0.1';
 }
 
 function originFrom(req, env = process.env) {
+  const pinned = pinnedHost(env);
+  if (pinned) return /^[a-z][a-z0-9+.-]*:\/\//i.test(pinned) ? pinned.replace(/\/$/, '') : `https://${bareHost(pinned)}`;
   if (env.ROOSTR_WEB_ORIGIN) return env.ROOSTR_WEB_ORIGIN.replace(/\/$/, '');
   const proto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim().toLowerCase();
   const safeProto = proto === 'https' ? 'https' : 'http';

@@ -437,7 +437,7 @@ test('the API returns header counts, both splits, weeks and recent rows', async 
     const res = await get(port, '/api/model/opencode/explabs%2Fdeepseek-v4.1-flash');
     assert.equal(res.status, 200);
     assert.equal(res.headers.get('content-type').includes('application/json'), true);
-    assert.equal(res.headers.get('cache-control'), 'no-store');
+    assert.equal(res.headers.get('cache-control'), 'public, max-age=15, stale-while-revalidate=30');
     const body = JSON.parse(res.text);
     assert.equal(body.tool, TOOL);
     assert.equal(body.model, MODEL);
