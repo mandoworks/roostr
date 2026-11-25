@@ -210,7 +210,7 @@ test('80x24 fits, keeps the tree, the columns and the clock, and says workers no
   const lines = out.split('\n');
   assert.equal(lines.length, 24);
   for (const line of lines) assert.ok(ui.strWidth(line) <= 80, line);
-  assert.match(lines[0], /orch · 6 workers/);
+  assert.match(lines[0], /orch · 4 workers/);
   assert.match(lines[0], /09:30/);
   assert.ok(lines.some((l) => /owner/.test(l)));
   assert.ok(lines.some((l) => /state/.test(l)));

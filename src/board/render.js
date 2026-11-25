@@ -561,11 +561,12 @@ function render(model, {
   const blocked = statusOf('blocked');
   const done = statusOf('done');
   const orchCount = (model.orchestrators || []).length;
+  const workerCount = Math.max(0, model.rows.length - (model.orchestrators || []).filter((n) => n.row).length);
   const crewName = ui.clean(crewTitle(model));
   const tight = width < 110;
   const z1 = bold(C.accent(tight
-    ? `${orchCount} orch · ${model.rows.length} workers`
-    : `${orchCount} orchestrator${orchCount === 1 ? '' : 's'} · ${model.rows.length} worker${model.rows.length === 1 ? '' : 's'}`))
+    ? `${orchCount} orch · ${workerCount} workers`
+    : `${orchCount} orchestrator${orchCount === 1 ? '' : 's'} · ${workerCount} worker${workerCount === 1 ? '' : 's'}`))
     + (crewName && !tight ? C.dim(`   ${crewName}`) : '');
   const tiny = width < 90;
   let z2 = tiny
@@ -837,7 +838,7 @@ function render(model, {
   const ts = model.tokscale;
   const spend = ts ? (_model.BUDGET_PAINT[_model.budgetState(ts.total, model.dailyBudget)] || C.text)(`today ${_model.fmtCost(ts.total)}`) + C.dim(' · via tokscale') : '';
   let foot = [
-    C.dim(`${model.rows.length} workers`),
+    C.dim(`${workerCount} workers`),
     C.green(`● ${count('working')} working`),
     C.amber(`○ ${count('idle')} idle`),
     C.red(`◼ ${count('blocked')} blocked`),
@@ -847,7 +848,7 @@ function render(model, {
   ].filter(Boolean).join('  ');
   if (ui.strWidth(foot) > width) {
     foot = [
-      C.dim(`${model.rows.length} workers`),
+      C.dim(`${workerCount} workers`),
       C.green(`● ${count('working')}`),
       C.amber(`○ ${count('idle')}`),
       C.red(`◼ ${count('blocked')}`),

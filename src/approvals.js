@@ -1123,6 +1123,7 @@ async function cmdDecide(args, deps, out, err) {
         err.statusCode = 403;
         throw err;
       }
+      if (!actor) actor = actorRole || null;
       if (!actorRole) {
         const existing = getApproval(id, options);
         // Only a routine ovh approval can be decided by a token at all, so only
