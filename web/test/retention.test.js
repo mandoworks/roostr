@@ -34,6 +34,7 @@ function fakeDb(rows) {
     folds: new Map(),
     state: { folded_through: null, last_fold_at: null },
     log: [],
+    deleted: 0,
     released: 0,
     snapshot: null,
     failOn: null,
@@ -107,6 +108,7 @@ function fakeDb(rows) {
           rows: db.rows.map((r) => ({ ...r })),
           folds: new Map([...db.folds].map(([k, v]) => [k, { ...v }])),
           state: { ...db.state },
+          deleted: db.deleted,
         };
         return { rows: [] };
       }
@@ -115,16 +117,17 @@ function fakeDb(rows) {
         db.rows = db.snapshot.rows;
         db.folds = db.snapshot.folds;
         db.state = db.snapshot.state;
+        db.deleted = db.snapshot.deleted;
         return { rows: [] };
       }
-      if (text === retention.COUNT_SQL) return { rows: [{ n: publicOld(params[0]).length }] };
+      // One statement: delete the old public rows, aggregate the same rows into
+      // the fold, and report the moved count.
       if (text === retention.FOLD_SQL) {
+        const moved = publicOld(params[0]);
         foldIn(params[0]);
-        return { rows: [] };
-      }
-      if (text === retention.DELETE_SQL) {
         db.rows = db.rows.filter((r) => r.private || !(r.at < params[0]));
-        return { rows: [] };
+        db.deleted += moved.length;
+        return { rows: moved.length ? [{ moved: moved.length }] : [] };
       }
       if (text === retention.STATE_SQL) {
         db.state.folded_through = params[0];
@@ -214,7 +217,7 @@ test('a fold moves old public rows and leaves new and private rows alone', async
   assert.equal(db.folds.get(JSON.stringify(['opencode', 'fold-me', 'low'])).runs, 1);
   assert.equal(db.state.last_fold_at.getTime(), NOW);
   assert.equal(db.released, 1);
-  assert.deepEqual(db.log.slice(0, 2), ['begin', 'select']);
+  assert.deepEqual(db.log.slice(0, 2), ['begin', 'with']);
   assert.deepEqual(db.log.slice(-1), ['commit']);
 });
 
@@ -262,10 +265,13 @@ test('a second fold is a no-op and does not double the counters', async () => {
 
 test('a failure rolls the whole fold back', async () => {
   const { db, connect } = fakeDb([row({ model: 'a' }), row({ model: 'a' })]);
-  db.failOn = retention.DELETE_SQL;
+  // Fail after the delete and insert, on the state write, so the rollback has
+  // to undo the moved rows and the fold rows too.
+  db.failOn = retention.STATE_SQL;
   await assert.rejects(() => retention.foldOnce({ connect, nowMs: NOW, days: 730 }), /boom/);
   assert.equal(db.rows.length, 2);
   assert.equal(db.folds.size, 0);
+  assert.equal(db.deleted, 0);
   assert.equal(db.released, 1);
   assert.ok(db.log.includes('rollback'));
 });

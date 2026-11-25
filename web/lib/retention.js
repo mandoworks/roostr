@@ -35,10 +35,17 @@ function dueForFold(lastFoldAt, nowMs, intervalMs = FOLD_INTERVAL_MS) {
   return nowMs - last >= intervalMs;
 }
 
-const COUNT_SQL =
-  'select count(*)::int as n from contributions where at < $1 and not private';
-
+// One statement is the whole fold. The same `moved` rows feed the aggregate
+// and the outer `returning`, so the folded count and the deleted rows are the
+// same set by construction. A row committed after the statement's snapshot
+// stays live for the next run; a row committed before it is in `moved` and
+// counted. A row can never be deleted without being counted.
 const FOLD_SQL = `
+  with moved as (
+    delete from contributions
+    where at < $1 and not private
+    returning *
+  )
   insert into model_folds
     (tool, model, effort, runs, first_try_pass, anomaly_runs, cost_runs,
      cost_passes, cost_sum, verified_runs, github_logins, first_at, last_at, folded_through)
@@ -55,19 +62,17 @@ const FOLD_SQL = `
     count(*) filter (where k.verified)::int,
     coalesce((
       select array_agg(distinct u.github_login)
-      from contributions c2
+      from moved c2
       join user_keys uk on uk.key_id = c2.key_id
       join users u on u.id = uk.user_id
-      where c2.at < $1 and not c2.private
-        and c2.tool = c.tool and c2.model = c.model and c2.effort = c.effort
+      where c2.tool = c.tool and c2.model = c.model and c2.effort = c.effort
         and u.github_login is not null
     ), '{}'),
     min(c.at),
     max(c.at),
     $1
-  from contributions c
-  join keys k on k.id = c.key_id
-  where c.at < $1 and not c.private
+  from moved c
+  left join keys k on k.id = c.key_id
   group by c.tool, c.model, c.effort
   on conflict (tool, model, effort) do update set
     runs = model_folds.runs + excluded.runs,
@@ -84,10 +89,8 @@ const FOLD_SQL = `
     first_at = least(model_folds.first_at, excluded.first_at),
     last_at = greatest(model_folds.last_at, excluded.last_at),
     folded_through = greatest(model_folds.folded_through, excluded.folded_through)
+  returning (select count(*) from moved)::int as moved
 `;
-
-const DELETE_SQL =
-  'delete from contributions where at < $1 and not private';
 
 const STATE_SQL = `
   insert into retention_state (id, folded_through, last_fold_at)
@@ -97,31 +100,23 @@ const STATE_SQL = `
     last_fold_at = excluded.last_fold_at
 `;
 
-// Count, insert the aggregate, delete exactly the rows that were counted and
-// record the fold, all on one client inside one transaction. A failure rolls
-// the whole thing back, so a half fold can never drop rows without counting
-// them. Re-running is safe: deleted rows no longer match the cutoff and the
-// upsert adds nothing.
+// The delete-and-fold statement runs on one client inside one transaction.
+// Because the count comes from the same `moved` rows the aggregate is built
+// from, there is no count/insert/delete window to race. A failure rolls the
+// whole thing back. Re-running is safe: deleted rows no longer match the
+// cutoff and the upsert adds nothing.
 async function foldOnce({ connect, nowMs = Date.now(), days = DEFAULT_RETENTION_DAYS } = {}) {
   if (typeof connect !== 'function') throw new Error('fold needs a connect function');
   const cutoff = cutoffFor(nowMs, days);
   const client = await connect();
   try {
     await client.query('begin');
-    const counted = await client.query(COUNT_SQL, [cutoff]);
-    const folded = counted && counted.rows && counted.rows[0] ? Number(counted.rows[0].n) || 0 : 0;
-    if (folded === 0) {
-      // Still record the attempt so the 24h guard holds, and commit the empty
-      // transaction rather than leave one open.
-      await client.query(STATE_SQL, [cutoff, new Date(nowMs)]);
-      await client.query('commit');
-      return { folded: 0, cutoff: cutoff.toISOString(), skipped: true };
-    }
-    await client.query(FOLD_SQL, [cutoff]);
-    await client.query(DELETE_SQL, [cutoff]);
+    const result = await client.query(FOLD_SQL, [cutoff]);
+    const folded = result && result.rows && result.rows[0] ? Number(result.rows[0].moved) || 0 : 0;
+    // Still record the attempt when nothing moved so the 24h guard holds.
     await client.query(STATE_SQL, [cutoff, new Date(nowMs)]);
     await client.query('commit');
-    return { folded, cutoff: cutoff.toISOString(), skipped: false };
+    return { folded, cutoff: cutoff.toISOString(), skipped: folded === 0 };
   } catch (err) {
     try {
       await client.query('rollback');
@@ -153,9 +148,7 @@ async function runDailyFold(store, { nowMs = Date.now(), days = retentionDays(),
 module.exports = {
   DEFAULT_RETENTION_DAYS,
   FOLD_INTERVAL_MS,
-  COUNT_SQL,
   FOLD_SQL,
-  DELETE_SQL,
   STATE_SQL,
   retentionDays,
   cutoffFor,
