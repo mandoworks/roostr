@@ -62,10 +62,17 @@ KEEP_DAYS="${ROOSTR_WEB_BACKUP_KEEP_DAYS:-14}"
 AGE_KEY="${ROOSTR_WEB_BACKUP_AGE:-}"
 REMOTE="${ROOSTR_WEB_BACKUP_REMOTE:-}"
 MARKER="$BACKUP_DIR/.last-event"
+SUCCESS_MARKER="$BACKUP_DIR/.last-success"
+ALERT_HOOK="${ROOSTR_WEB_BACKUP_ON_FAILURE:-}"
 DEBOUNCE_MIN=10
 
 log() { printf '%s backup-web: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >&2; }
-die() { log "error: $*"; exit 1; }
+# An operator can point this at an executable that pages on failure.
+alert() {
+  [ -n "$ALERT_HOOK" ] && [ -x "$ALERT_HOOK" ] || return 0
+  "$ALERT_HOOK" "$1" || true
+}
+die() { log "error: $*"; alert backup-failed; exit 1; }
 
 log "reason=$REASON"
 
@@ -132,6 +139,8 @@ fi
 # The marker records the last good dump, of any reason, and drives the debounce.
 printf '%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$MARKER"
 chmod 600 "$MARKER"
+printf '%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$SUCCESS_MARKER"
+chmod 600 "$SUCCESS_MARKER"
 
 log "pruning dumps older than $KEEP_DAYS days"
 # The newest event dump is the one a restore after an incident is most likely to

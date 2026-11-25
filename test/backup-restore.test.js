@@ -137,6 +137,19 @@ test('backup writes a dated dump, 0600 in a 0700 directory', () => {
   assert.match(calls(box), /docker exec infisical-postgres-1 pg_dump --format=custom/);
   assert.match(calls(box), /pg_restore --list/);
   assert.ok(r.stdout.trim().endsWith(names[0]), r.stdout);
+  assert.ok(fs.existsSync(path.join(box.backups, '.last-success')));
+});
+
+test('a failed backup calls the operator hook', () => {
+  const box = sandbox();
+  const hook = path.join(box.dir, 'alert.sh');
+  const seen = path.join(box.dir, 'alert.txt');
+  fs.writeFileSync(hook, `#!/usr/bin/env bash\nprintf '%s\\n' "$1" > ${JSON.stringify(seen)}\n`);
+  fs.chmodSync(hook, 0o755);
+  const r = run(backupScript, box, [], { FAIL_DUMP: '1', ROOSTR_WEB_BACKUP_ON_FAILURE: hook });
+  assert.notEqual(r.status, 0);
+  assert.ok(fs.existsSync(seen), r.stderr + r.stdout);
+  assert.equal(fs.readFileSync(seen, 'utf8').trim(), 'backup-failed');
 });
 
 test('an age recipient encrypts and removes the plaintext dump', () => {

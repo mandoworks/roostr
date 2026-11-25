@@ -95,6 +95,7 @@ systemctl enable --now roostr-web-backup.timer
 | `ROOSTR_WEB_BACKUP_REMOTE` | `user@host:dir`. Set means every dump is copied with `scp`; a failed copy fails the run. |
 | `ROOSTR_WEB_BACKUP_DIR` | Default `~/.roostr/web-backups`. |
 | `ROOSTR_WEB_BACKUP_KEEP_DAYS` | Default 14. |
+| `ROOSTR_WEB_BACKUP_ON_FAILURE` | Executable called with `backup-failed` on a failed run; exits still non-zero. |
 | `ROOSTR_WEB_DB_CONTAINER` / `ROOSTR_WEB_DB` / `ROOSTR_WEB_DB_USER` | Default `infisical-postgres-1`, `roostr_web`, `infisical`. |
 | `ROOSTR_WEB_HEALTH_URL` | Default `http://127.0.0.1:8970/api/healthz`. |
 
