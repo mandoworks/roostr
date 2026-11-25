@@ -1748,8 +1748,9 @@ describe('dashboard herdr client and HTTP app', () => {
         sendRelay: async (msg) => { relayed.push(msg); return { ok: true }; },
         pushUrl: '',
         grilldUrl: 'http://127.0.0.1:7433',
+        grillToken: 'test-grill-token',
         fetchImpl: async (url, opts) => {
-          grilled.push({ url, body: JSON.parse(opts.body) });
+          grilled.push({ url, body: JSON.parse(opts.body), headers: opts.headers });
           return {
             ok: true,
             status: 200,
@@ -1899,11 +1900,13 @@ describe('dashboard herdr client and HTTP app', () => {
       assert.equal(grillRes.status, 200);
       const grillBody = JSON.parse(grillRes.body);
       assert.equal(grillBody.grillSessionId, 'grill-1');
-      assert.equal(grillBody.coopBoardUrl, '/coop/grill-1');
+      assert.equal(grillBody.grillUrl, 'http://127.0.0.1:7433/?session=grill-1');
       assert.equal(grillBody.approval.grillSessionId, 'grill-1');
       assert.equal(grillBody.approval.grillSpecPath, '/specs/cooked.md');
       assert.equal(grilled.length, 1);
-      assert.equal(grilled[0].body.action, 'sensitive change');
+      assert.equal(grilled[0].headers.Authorization, 'Bearer test-grill-token');
+      assert.equal(grilled[0].body.title, 'Approval: sensitive change');
+      assert.equal(grilled[0].body.decision_list[0].decision_id, 'approve');
 
       // Grill requires a passkey session (token callers hit the CSRF gate).
       const grillNoSession = await invokeHandler(h.handler, {
