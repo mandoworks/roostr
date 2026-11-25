@@ -118,7 +118,7 @@ test('the page carries every column and the beta banner', () => {
     assert.ok(html.includes(column), column);
   }
   assert.ok(html.includes('Beta.'));
-  assert.ok(html.includes('No accounts yet'));
+  assert.ok(html.includes('Sign in'));
   assert.ok(html.includes('href="/style.css"'));
   assert.ok(html.includes('action="/user/"'));
 });

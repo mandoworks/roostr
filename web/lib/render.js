@@ -151,7 +151,7 @@ function renderPage({
 <header class="masthead">
 <p class="eyebrow">Roostr</p>
 <h1>Public leaderboard</h1>
-<p class="banner" role="status"><strong>Beta.</strong> No accounts yet. The first signed upload self-registers a key, and each key is shown as a generated handle.</p>
+<p class="banner" role="status"><strong>Beta.</strong> Metrics only, never prompts. Each install marks a key as a generated handle. <a href="/user/settings">Sign in</a> to claim your runs, export them or make one private.</p>
 </header>
 <form class="filters" method="get" action="/user/">
 ${filterSelect('effort', 'Effort', options.efforts || [], filters.effort)}
