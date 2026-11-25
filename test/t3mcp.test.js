@@ -349,7 +349,8 @@ test('runner: no token means ssh and never touches fetch', () => withEnv(async (
       kind: 't3', task: 'do it', id: 'mac-1', t3Provider: 'claude',
       placement: 'mac', placementReason: 'needs macOS',
       cwd: '/tmp/local-repo/pkg',
-      remote: remoteSettings(),
+      // The real home token file must not make this mcp on one machine only.
+      remote: remoteSettings({ tokenFile: path.join(root, 'no-token') }),
       mcpFetch: async () => { fetched += 1; throw new Error('should not fetch'); },
     }, { spawn: fakeSpawn(captured), execFile: exec, samplePidRssKb: async () => null });
     assert.equal(r.error, undefined, r.error);

@@ -35,6 +35,10 @@ const approvePolicy = require('./approve-policy');
 
 const DEFAULT_TTL_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_WAIT_MS = 60 * 1000;
+// A resume must not fork a second client on a session the old process still
+// holds. Signal the stored pid, give it this long to leave, then spawn anyway.
+const RESUME_SIGNAL_WAIT_MS = 2000;
+const RESUME_RETRY_MS = 3000;
 const VALID_RISK_CLASSES = new Set(['routine', 'big-decision']);
 // `answered` is written by the daemon's T3 unblock reconciliation: the operator
 // (or the agent itself) answered the native question in T3, so the mirrored
@@ -186,11 +190,12 @@ function getApproval(id, options = {}) {
 
 // Transition any pending approval whose TTL has elapsed to denied-timeout.
 // Never a silent approval: an unanswered request expires as a denial.
-function expireStaleApprovals(now = Date.now(), options = {}) {
-  return state.withFileLock(approvalsFile(options), () => {
-  const list = loadApprovals(options);
+function expireStaleApprovals(now = Date.now(), options = {}, deps = {}) {
+  const expired = [];
+  const list = state.withFileLock(approvalsFile(options), () => {
+  const items = loadApprovals(options);
   let changed = false;
-  for (const item of list) {
+  for (const item of items) {
     if (item.status !== 'pending') continue;
     const expiresMs = Date.parse(item.expiresAt);
     if (!Number.isFinite(expiresMs) || now < expiresMs) continue;
@@ -199,12 +204,49 @@ function expireStaleApprovals(now = Date.now(), options = {}) {
     item.decidedBy = 'system:ttl';
     item.decisionNote = 'Expired after TTL without approval';
     changed = true;
+    expired.push(item);
     appendDecisionLog({ event: 'decision', ...item }, options);
     approvalBus.emit(`decided:${item.id}`, item);
   }
-  if (changed) saveApprovals(list, options);
-  return list;
+  if (changed) saveApprovals(items, options);
+  return items;
   });
+  // A denial that never reaches the worker leaves a silent hibernated row, so
+  // expiry resumes it exactly like a human denial (or fails it loudly when the
+  // thread id needed for a T3 send is gone).
+  for (const item of expired) queueTimeoutResume(item, options, deps);
+  return list;
+}
+
+// Resume (or fail) the worker behind an approval that just expired. Runs off
+// the approvals lock: the resume spawns a process and patches the registry.
+function queueTimeoutResume(item, options = {}, deps = {}) {
+  if (isT3Question(item)) {
+    let worker = null;
+    try {
+      worker = findWorkerForApproval(item, options);
+    } catch {
+      worker = null;
+    }
+    const threadId = (worker && worker.session) || (item.context && item.context.threadId);
+    if (!threadId) {
+      try {
+        patchWorker(item.agentId, {
+          state: 'failed',
+          hibernated: false,
+          pendingApprovalId: null,
+          resumeError: 'denied-timeout: no t3 thread to send the denial into',
+          rssKb: null,
+          updatedAt: new Date().toISOString(),
+          lastHeartbeat: new Date().toISOString(),
+        }, options);
+      } catch {
+        // The approval stays denied-timeout either way.
+      }
+      return null;
+    }
+  }
+  return maybeResumeAfterDecision(item, { options, deps: { ...deps, forceResume: true } });
 }
 
 function normalizeCommand(command) {
@@ -219,9 +261,8 @@ function normalizeContext(context) {
   return { summary: String(context) };
 }
 
-function createApproval(input = {}, options = {}) {
+function buildApproval(input = {}, now = Date.now()) {
   if (!isPlainObject(input)) throw new Error('createApproval requires an input object');
-  const now = Number.isFinite(options.now) ? options.now : Date.now();
   const riskClass = input.riskClass || 'routine';
   if (!VALID_RISK_CLASSES.has(riskClass)) {
     const err = new Error(`Invalid riskClass: ${riskClass} (expected routine or big-decision)`);
@@ -235,7 +276,7 @@ function createApproval(input = {}, options = {}) {
   }
   const ttlMs = Number(input.ttlMs) > 0 ? Number(input.ttlMs) : DEFAULT_TTL_MS;
   const host = String(input.host || 'ovh').toLowerCase();
-  const item = {
+  return {
     id: `apr_${now}_${crypto.randomBytes(3).toString('hex')}`,
     agentId: String(input.agentId),
     owner: String(input.owner || 'orchestrator'),
@@ -250,12 +291,19 @@ function createApproval(input = {}, options = {}) {
     expiresAt: new Date(now + ttlMs).toISOString(),
     decidedAt: null,
     decidedBy: null,
+    authType: null,
+    actorAuth: null,
     decisionNote: null,
     grillSessionId: null,
     grillSpecPath: input.grillSpecPath ? String(input.grillSpecPath) : null,
     grillCallbackSecret: null,
     grillStatus: null,
   };
+}
+
+function createApproval(input = {}, options = {}) {
+  const now = Number.isFinite(options.now) ? options.now : Date.now();
+  const item = buildApproval(input, now);
   state.withFileLock(approvalsFile(options), () => {
     const list = expireStaleApprovals(now, options);
     list.push(item);
@@ -263,6 +311,35 @@ function createApproval(input = {}, options = {}) {
   });
   approvalBus.emit('created', item);
   return item;
+}
+
+// Find the one pending approval that already mirrors a T3 question for this
+// worker or thread, so two sweeps racing never file a duplicate.
+function findPendingT3Mirror(list, { agentId, threadId } = {}) {
+  return (Array.isArray(list) ? list : []).find((a) => a
+    && a.status === 'pending'
+    && a.context
+    && a.context.kind === 't3-question'
+    && (a.agentId === agentId || (threadId && a.context.threadId === threadId))) || null;
+}
+
+// Create at most one mirror for a blocked T3 question. Returns the existing row
+// with `created: false` when the worker or thread already has a pending mirror.
+function createT3Approval(input = {}, options = {}) {
+  const now = Number.isFinite(options.now) ? options.now : Date.now();
+  const agentId = String(input.agentId || '');
+  const threadId = (input.context && input.context.threadId) || input.threadId || null;
+  const result = state.withFileLock(approvalsFile(options), () => {
+    const list = expireStaleApprovals(now, options);
+    const existing = findPendingT3Mirror(list, { agentId, threadId });
+    if (existing) return { approval: existing, created: false };
+    const item = buildApproval(input, now);
+    list.push(item);
+    saveApprovals(list, options);
+    return { approval: item, created: true };
+  });
+  if (result.created) approvalBus.emit('created', result.approval);
+  return result;
 }
 
 // Patch mutable display fields (used by the Chicken-Grill bridge to attach a
@@ -349,6 +426,7 @@ function decideApproval({
   authType,
   actorRole,
   actorHostScope,
+  actorAuth,
   note,
   grillSpecPath,
   auto,
@@ -363,7 +441,7 @@ function decideApproval({
   }
   const at = Number.isFinite(now) ? now : Date.now();
   const item = state.withFileLock(approvalsFile(options), () => {
-    const list = expireStaleApprovals(at, options);
+    const list = expireStaleApprovals(at, options, deps);
     const found = list.find((a) => a.id === id);
     if (!found) {
       const err = new Error(`Approval not found: ${id}`);
@@ -383,6 +461,10 @@ function decideApproval({
     found.decidedBy = String(
       actor || (authType === 'passkey' ? 'operator-passkey' : 'unknown')
     );
+    // Keep the claimed authority on the object and in the log. A CLI passkey
+    // claim is an assertion, not a verified WebAuthn session, so it is named.
+    found.authType = String(authType);
+    found.actorAuth = String(actorAuth || (authType === 'passkey' ? 'passkey-session' : 'token'));
     found.actorHostScope = actorHostScope ? String(actorHostScope) : null;
     found.decisionNote = note ? String(note) : null;
     if (grillSpecPath) found.grillSpecPath = String(grillSpecPath);
@@ -435,8 +517,11 @@ function maybeResumeAfterDecision(item, { options = {}, deps = {} } = {}) {
   }
   const forced = Boolean(deps.forceResume);
   // A mirrored T3 question always needs the answer sent into the thread, even
-  // if the row somehow is not marked hibernated.
-  if (!forced && !isT3Question(item) && !(worker && worker.hibernated === true)) return null;
+  // if the row somehow is not marked hibernated. A row the daemon noticed dying
+  // while hibernated is `failed`, but the pending decision must still revive it.
+  const awaiting = Boolean(worker && (worker.hibernated === true
+    || (worker.state === 'failed' && worker.pendingApprovalId === item.id)));
+  if (!forced && !isT3Question(item) && !awaiting) return null;
   const promise = resumeHibernatedWorker(item, { options, deps, worker });
   pendingResumes.set(item.id, promise);
   promise.catch(() => {}).finally(() => pendingResumes.delete(item.id));
@@ -568,6 +653,63 @@ function isT3Question(approval) {
     || Boolean(approval.context && approval.context.kind === 't3-question');
 }
 
+function resumeDelay(deps = {}) {
+  return deps.delay || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+}
+
+function storedPidAlive(pid, deps = {}) {
+  const alive = deps.processAlive || ((target) => {
+    try {
+      process.kill(Number(target), 0);
+      return true;
+    } catch (err) {
+      return Boolean(err && err.code === 'EPERM');
+    }
+  });
+  return Boolean(alive(pid));
+}
+
+// Stop the process the hibernated row still points at, so the resume cannot
+// fork a second client on the same session. Bounded to RESUME_SIGNAL_WAIT_MS;
+// a pid that refuses to leave is reported, not fatal.
+async function stopStoredPid(worker, deps = {}) {
+  const pid = worker && Number.isInteger(Number(worker.pid)) ? Number(worker.pid) : null;
+  if (!pid || !storedPidAlive(pid, deps)) return { signalled: false, exited: true };
+  const kill = deps.kill || process.kill.bind(process);
+  try {
+    kill(pid, 'SIGTERM');
+  } catch {
+    return { signalled: false, exited: false };
+  }
+  const wait = resumeDelay(deps);
+  const clock = deps.now || Date.now;
+  const deadline = clock() + RESUME_SIGNAL_WAIT_MS;
+  while (clock() < deadline) {
+    await wait(100);
+    if (!storedPidAlive(pid, deps)) return { signalled: true, exited: true };
+  }
+  return { signalled: true, exited: false };
+}
+
+function resumeSpawnOpts(approval, w, task, options = {}) {
+  return {
+    id: approval.agentId,
+    kind: (w && w.kind) || (isT3Question(approval) ? 't3' : 'opencode'),
+    session: (w && w.session) || (approval.context && approval.context.threadId) || null,
+    task,
+    cwd: (w && w.cwd) || approval.cwd,
+    host: (w && w.host) || approval.host,
+    owner: (w && w.owner) || approval.owner,
+    model: (w && w.model) || null,
+    effort: (w && w.effort) || null,
+    placement: (w && w.placement) || 'ovh',
+    placementReason: (w && w.placementReason) || null,
+    ...(w && w.remoteHost ? { remote: { sshHost: w.remoteHost } } : {}),
+    registryFile: registryFile(options),
+    logsDir: logsDir(options),
+  };
+}
+
 // Wake a hibernated worker from its stored session id. Prefers a
 // runner.resumeAfterApproval hook when present; otherwise falls back to the
 // public runner.spawnHeadless API.
@@ -576,31 +718,56 @@ async function resumeHibernatedWorker(approval, { options = {}, deps = {}, worke
   const task = buildResumeTask(approval);
   const resumeFn = deps.resumeAfterApproval
     || (runner && typeof runner.resumeAfterApproval === 'function' ? runner.resumeAfterApproval : null);
+  const oldPid = w && Number.isInteger(Number(w.pid)) ? Number(w.pid) : null;
+  const stopped = await stopStoredPid(w, deps);
+  const warnings = [];
+  if (oldPid && stopped.signalled && !stopped.exited) {
+    warnings.push(`old pid ${oldPid} was still alive after ${RESUME_SIGNAL_WAIT_MS}ms`);
+  }
 
   let out;
   if (typeof resumeFn === 'function') {
-    out = await resumeFn(w, approval, { task });
+    try {
+      out = await resumeFn(w, approval, { task });
+    } catch (err) {
+      out = { error: (err && err.message) || String(err) };
+    }
   } else {
     const spawnFn = deps.spawnHeadless || (runner && runner.spawnHeadless);
     if (typeof spawnFn !== 'function') {
-      return { ok: false, error: 'no headless runner available to resume the worker' };
+      out = { error: 'no headless runner available to resume the worker' };
+    } else {
+      try {
+        out = await spawnFn(resumeSpawnOpts(approval, w, task, options), deps.spawnDeps || {});
+      } catch (err) {
+        out = { error: (err && err.message) || String(err) };
+      }
     }
-    const spawnOpts = {
-      id: approval.agentId,
-      kind: (w && w.kind) || 'opencode',
-      session: w ? w.session : null,
-      task,
-      cwd: (w && w.cwd) || approval.cwd,
-      host: (w && w.host) || approval.host,
-      owner: (w && w.owner) || approval.owner,
-      registryFile: registryFile(options),
-      logsDir: logsDir(options),
-    };
-    out = await spawnFn(spawnOpts, deps.spawnDeps || {});
+  }
+
+  // One retry after a short pause, so a transient spawn error is not a parked
+  // worker forever. A second failure marks the row failed with the reason.
+  if (!out || out.error) {
+    await resumeDelay(deps)(Number.isFinite(deps.resumeRetryMs) ? deps.resumeRetryMs : RESUME_RETRY_MS);
+    out = await spawnFnRetry(resumeFn, deps, w, approval, task, options);
   }
 
   if (!out || out.error) {
-    return { ok: false, error: (out && out.error) || 'resume failed' };
+    const error = (out && out.error) || 'resume failed';
+    try {
+      patchWorker(approval.agentId, {
+        state: 'failed',
+        hibernated: false,
+        pendingApprovalId: null,
+        resumeError: String(error),
+        rssKb: null,
+        updatedAt: new Date().toISOString(),
+        lastHeartbeat: new Date().toISOString(),
+      }, options);
+    } catch {
+      // The failure is still returned to the caller.
+    }
+    return { ok: false, error };
   }
 
   // A denied T3 question ends the thread only when T3 reports it stopped.
@@ -620,22 +787,58 @@ async function resumeHibernatedWorker(approval, { options = {}, deps = {}, worke
     }
   }
 
+  const newPid = Number.isFinite(out.pid) ? out.pid : null;
+  if (oldPid && newPid === oldPid) {
+    warnings.push(`resume reused pid ${oldPid}; the old client may still hold the session`);
+  }
+  if (warnings.length) {
+    const warn = deps.warn || ((message) => {
+      try { process.stderr.write(`roostr approval: ${message}\n`); } catch { /* closed */ }
+    });
+    for (const message of warnings) {
+      try { warn(message); } catch { /* warning is advisory */ }
+    }
+  }
+
   // Un-hibernate the worker and point it at the freshly spawned pid.
   try {
+    const when = new Date().toISOString();
     patchWorker(approval.agentId, {
       state: nextState,
       hibernated: false,
       pendingApprovalId: null,
-      pid: Number.isFinite(out.pid) ? out.pid : null,
+      pid: newPid,
       rssKb: null,
-      updatedAt: new Date().toISOString(),
-      lastHeartbeat: new Date().toISOString(),
+      resumeError: null,
+      resumedAt: when,
+      resumeWarning: warnings.length ? warnings.join('; ') : null,
+      updatedAt: when,
+      lastHeartbeat: when,
     }, options);
   } catch {
     // The resume itself succeeded; a registry patch failure is not fatal.
   }
 
-  return { ok: true, id: out.id || approval.agentId, pid: out.pid || null, task };
+  return { ok: true, id: out.id || approval.agentId, pid: out.pid || null, task, warnings };
+}
+
+// The single retry body, kept separate so both resume strategies are retried
+// the same way.
+async function spawnFnRetry(resumeFn, deps, w, approval, task, options) {
+  if (typeof resumeFn === 'function') {
+    try {
+      return await resumeFn(w, approval, { task });
+    } catch (err) {
+      return { error: (err && err.message) || String(err) };
+    }
+  }
+  const spawnFn = deps.spawnHeadless || (runner && runner.spawnHeadless);
+  if (typeof spawnFn !== 'function') return { error: 'no headless runner available to resume the worker' };
+  try {
+    return await spawnFn(resumeSpawnOpts(approval, w, task, options), deps.spawnDeps || {});
+  } catch (err) {
+    return { error: (err && err.message) || String(err) };
+  }
 }
 
 // --- waiting ---------------------------------------------------------------
@@ -711,8 +914,8 @@ const USAGE = [
   'usage: roostr approval request --agent <id> --action <text> [--risk routine|big-decision] [--host ovh|mac]',
   '       [--command <cmd>] [--cwd <dir>] [--context <text>] [--owner <name>] [--ttl-ms <n>] [--json]',
   '       roostr approval wait <id> [--timeout-sec 60] [--worker <id>] [--poll-ms 1000] [--json]',
-  '       roostr approval decide <id> --decision approved|denied [--actor <name>] [--auth passkey|token]',
-  '       [--role resident-operator] [--token-label <label>] [--host-scope ovh|mac] [--note <text>] [--grill-spec <path>] [--json]',
+  '       roostr approval decide <id> --decision approved|denied --auth passkey|token',
+  '       [--actor <name>] [--role resident-operator] [--token-label <label>] [--host-scope ovh|mac] [--note <text>] [--grill-spec <path>] [--json]',
   '       roostr approval list [--status pending|all] [--json]',
   '       roostr approval policy list [--json]',
   '       roostr approval policy add <match> [--prefix] [--allow-denylisted]',
@@ -806,6 +1009,7 @@ async function cmdRequest(args, deps, out, err) {
           decision: 'approved',
           actor: `policy:${verdict.rule.id}`,
           authType: 'token',
+          actorAuth: 'policy',
           actorRole: 'resident-operator',
           note: `auto-approved by policy ${verdict.rule.id}`,
           auto: true,
@@ -874,13 +1078,29 @@ async function cmdDecide(args, deps, out, err) {
   if (!id) { err.write(`roostr approval decide: <id> is required\n${USAGE}\n`); return 2; }
   const options = { ...parseOptions(deps) };
   const decideFn = deps.decideApproval || decideApproval;
-  const authType = flags.auth || 'passkey';
+  // No default: whichever authority the caller claims is written to the audit
+  // log, so an unnamed `passkey` can no longer look like a real human session.
+  const authType = flags.auth;
+  if (!authType) {
+    err.write('roostr approval decide: --auth passkey|token is required\n');
+    return 2;
+  }
+  if (authType !== 'passkey' && authType !== 'token') {
+    err.write(`roostr approval decide: --auth must be passkey or token (got ${authType})\n`);
+    return 2;
+  }
+  const actorAuth = authType === 'passkey' ? 'cli-passkey' : 'cli-token';
   try {
     let actor = flags.actor;
     let actorRole = flags.role;
     let actorHostScope = flags['host-scope'];
     const tokenLabel = flags['token-label'];
-    if (authType === 'token') {
+    if (authType === 'passkey') {
+      if (!actor) {
+        err.write('roostr approval decide: --auth passkey requires --actor <name>\n');
+        return 2;
+      }
+    } else {
       // A token caller must state a role or name the token label it holds; the
       // legacy `--actor hermita` name alone is no longer proof of residency.
       if (tokenLabel) {
@@ -895,6 +1115,13 @@ async function cmdDecide(args, deps, out, err) {
           if (!actorHostScope) actorHostScope = entry.hostScope;
         }
         if (!actor) actor = entry.label;
+      }
+      if (actorRole && actorRole !== 'resident-operator') {
+        const err = new Error(
+          `token role ${actorRole} cannot decide; use --role resident-operator or a resident token label`
+        );
+        err.statusCode = 403;
+        throw err;
       }
       if (!actorRole) {
         const existing = getApproval(id, options);
@@ -917,6 +1144,7 @@ async function cmdDecide(args, deps, out, err) {
       authType,
       actorRole,
       actorHostScope,
+      actorAuth,
       note: flags.note,
       grillSpecPath: flags['grill-spec'],
       options,
@@ -987,6 +1215,8 @@ module.exports = {
   findTokenLabel,
   expireStaleApprovals,
   createApproval,
+  createT3Approval,
+  findPendingT3Mirror,
   updateApproval,
   decideApproval,
   markApprovalAnswered,

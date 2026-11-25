@@ -294,11 +294,11 @@ function createApprovalsBridge(deps = {}) {
       };
       const onDecide = (updated) => finish(updated);
       const poller = setInterval(() => {
-        const current = approvals.expireStaleApprovals(Date.now(), options).find((a) => a.id === id);
+        const current = approvals.expireStaleApprovals(Date.now(), options, deps).find((a) => a.id === id);
         if (current && current.status !== 'pending') finish(current);
       }, 1000);
       const timer = setTimeout(() => {
-        const current = approvals.expireStaleApprovals(Date.now(), options).find((a) => a.id === id);
+        const current = approvals.expireStaleApprovals(Date.now(), options, deps).find((a) => a.id === id);
         finish(current || first);
       }, ms);
       bus.once(`decided:${id}`, onDecide);
@@ -313,6 +313,7 @@ function createApprovalsBridge(deps = {}) {
       authType: payload.authType,
       actorRole: payload.actorRole,
       actorHostScope: payload.actorHostScope,
+      actorAuth: payload.actorAuth,
       note: payload.note,
       grillSpecPath: payload.grillSpecPath,
       options,

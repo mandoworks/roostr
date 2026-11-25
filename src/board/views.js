@@ -2556,6 +2556,7 @@ function approvalAction(st, id, decision, opts = {}) {
       decision,
       actor: opts.actor || 'local-tui',
       authType: 'passkey',
+      actorAuth: 'cli-passkey',
       note: opts.note || 'Decided in the local board TUI',
       options,
     });

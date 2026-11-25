@@ -1993,6 +1993,33 @@ describe('dashboard herdr client and HTTP app', () => {
         body: { items: [{ name: 'web-skill', hash }], stepUpToken },
       });
       assert.equal(verified.status, 200);
+      const verifiedBody = JSON.parse(verified.body);
+      assert.ok(verifiedBody.actor, 'the verifying actor is returned');
+      assert.deepEqual(verifiedBody.hashes, [hash], 'the verified hashes are returned');
+
+      const auditRes = await invokeHandler(h.handler, { url: '/agents/api/audit', headers: { cookie } });
+      const { entries } = JSON.parse(auditRes.body);
+      const verifyEntry = entries.find((e) => e.action === 'skills.verify' && e.ok === true);
+      assert.ok(verifyEntry, 'a successful verify is audited');
+      assert.match(verifyEntry.summary, /actor=/);
+      assert.ok(verifyEntry.summary.includes(hash), 'the hash is in the audit summary');
+
+      // A bare X-Roostr-Token call is refused with 403 even though it never
+      // reached a step-up: verify is a human action.
+      const rawToken = 'skills-token-123';
+      const tokenHash = crypto.createHash('sha256').update(rawToken, 'utf8').digest('hex');
+      fs.writeFileSync(
+        path.join(h.config.roostrStateDir, 'tokens.json'),
+        JSON.stringify({ schema: 1, tokens: [{ label: 'skills-agent', hash: tokenHash }] })
+      );
+      const tokenOnly = await invokeHandler(h.handler, {
+        method: 'POST',
+        url: '/agents/api/skills/verify',
+        headers: { 'x-roostr-token': rawToken },
+        body: { items: [{ name: 'web-skill', hash }], stepUpToken },
+      });
+      assert.equal(tokenOnly.status, 403);
+      assert.match(JSON.parse(tokenOnly.body).error, /passkey/);
 
       const list = await invokeHandler(h.handler, { url: '/agents/api/skills', headers: { cookie } });
       const rows = JSON.parse(list.body).skills;
