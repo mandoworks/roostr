@@ -226,6 +226,29 @@
       "depends_on": [
         "pkg-p3-t3-backend-adapter"
       ]
+    },
+    {
+      "id": "pkg-p3-t3-question-approvals",
+      "title": "Mirror T3 native thread questions into Roostr approvals",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p3-t3-question-approvals.md",
+      "report": "docs/orchestration/reports/pkg-p3-t3-question-approvals.md",
+      "status": "pending",
+      "tool": "opencode",
+      "effort": "low",
+      "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash"
+      ],
+      "owns": [
+        "src/approvals.js",
+        "src/roostrd.js",
+        "test/t3-questions.test.js",
+        "docs/orchestration/reports/pkg-p3-t3-question-approvals.md"
+      ],
+      "depends_on": [
+        "pkg-p3-t3-backend-adapter"
+      ]
     }
   ]
 }
