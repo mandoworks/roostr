@@ -43,6 +43,7 @@ const {
 const { createApprovalsBridge } = require('./approvals-bridge');
 const { createModelsBridge } = require('./models-bridge');
 const { createActiveSessionsBridge } = require('./active-sessions-bridge');
+const { createSkillsBridge } = require('./skills-bridge');
 
 const MAX_JSON_BYTES = 64 * 1024;
 // A cooked callback can carry the whole spec record, not just the path.
@@ -274,6 +275,11 @@ function createApp({ config, store, auth, herdr, rateLimiter, audit, names, fetc
 
   const activeSessionsBridge = createActiveSessionsBridge({
     roostrStateDir: config.roostrStateDir,
+  });
+
+  const skillsBridge = createSkillsBridge({
+    roostrStateDir: config.roostrStateDir,
+    execFile: execFileImpl,
   });
 
   function getSession(req) {
@@ -712,6 +718,36 @@ function createApp({ config, store, auth, herdr, rateLimiter, audit, names, fetc
       });
     }
 
+    // Fresh passkey step-up, used before a skill verify or bulk verify. It is a
+    // separate challenge and token, so a stolen session alone cannot bless a
+    // swapped skill file.
+    if (pathname === '/agents/api/skills/step-up/options' && method === 'POST') {
+      const started = await auth.beginLogin();
+      if (!started.ok) return sendJson(res, started.status, { error: started.error });
+      return sendJson(res, 200, { challengeId: started.challengeId, options: started.options });
+    }
+
+    if (pathname === '/agents/api/skills/step-up/verify' && method === 'POST') {
+      let body;
+      try {
+        body = await readJsonBody(req);
+      } catch (err) {
+        return sendJson(res, err.statusCode || 400, { error: err.message });
+      }
+      const result = await auth.finishLogin(body.challengeId, body.response);
+      if (!result.ok) {
+        audit.log({ ip: clientIp, action: 'skills.step_up', summary: `err=${result.error}`, ok: false });
+        return sendJson(res, result.status, { error: result.error });
+      }
+      const token = signSession(
+        { sub: 'pio', credId: result.credential.id, label: result.credential.label || 'Passkey' },
+        store.getSessionSecret(),
+        { ttlMs: 120000, extra: { stepUp: true } }
+      );
+      audit.log({ ip: clientIp, action: 'skills.step_up', summary: `label=${result.credential.label}`, ok: true });
+      return sendJson(res, 200, { ok: true, stepUpToken: token });
+    }
+
     // Allowlist suggestions from the approval decision history. Accept writes an
     // exact policy rule; ignore hides the match until it is cleared.
     if (pathname === '/agents/api/approvals/suggestions/accept' && method === 'POST') {
@@ -815,6 +851,39 @@ function createApp({ config, store, auth, herdr, rateLimiter, audit, names, fetc
           ok,
         });
       }
+      return sendJson(res, out.status, out.body);
+    }
+
+    // Skill library and review queue. The session is already required here and
+    // the generic POST guard enforced CSRF and Origin. Verify additionally
+    // demands a live step-up token from a fresh passkey.
+    if (pathname === skillsBridge.base || pathname.startsWith(`${skillsBridge.base}/`)) {
+      let body = null;
+      if (method === 'POST') {
+        if (pathname === '/agents/api/skills/step-up/options' || pathname === '/agents/api/skills/step-up/verify') {
+          // handled above
+        } else {
+          try {
+            body = await readJsonBody(req);
+          } catch (err) {
+            return sendJson(res, err.statusCode || 400, { error: err.message });
+          }
+        }
+      }
+      if (body === null) body = {};
+      let steppedUp = false;
+      if (pathname === '/agents/api/skills/verify' && method === 'POST') {
+        const claims = verifySession(body.stepUpToken, store.getSessionSecret());
+        steppedUp = Boolean(claims && claims.stepUp === true && claims.credId === session.credId);
+      }
+      const out = await skillsBridge.handle({ method, pathname, body, session, steppedUp });
+      const action = `skills.${pathname.slice(skillsBridge.base.length + 1) || 'list'}`;
+      audit.log({
+        ip: clientIp,
+        action,
+        summary: out.status === 200 ? `ok=${pathname}` : `err=${(out.body && out.body.error) || 'failed'}`,
+        ok: out.status === 200,
+      });
       return sendJson(res, out.status, out.body);
     }
 

@@ -1929,4 +1929,77 @@ describe('dashboard herdr client and HTTP app', () => {
       h.cleanup();
     }
   });
+
+  it('imports a skill and verifies it only with a fresh passkey step-up', async () => {
+    const h = createHarness();
+    try {
+      const token = h.store.getEnrollToken();
+      const opt = await invokeHandler(h.handler, {
+        method: 'POST',
+        url: '/agents/api/auth/register/options',
+        headers: { 'x-roostr-csrf': '1', origin: h.config.origin },
+        body: { token },
+      });
+      const ver = await invokeHandler(h.handler, {
+        method: 'POST',
+        url: '/agents/api/auth/register/verify',
+        headers: { 'x-roostr-csrf': '1', origin: h.config.origin },
+        body: { token, challengeId: JSON.parse(opt.body).challengeId, response: { id: 'cred-skill' } },
+      });
+      const cookie = ver.headers['set-cookie'].split(';')[0];
+      const headers = { cookie, 'x-roostr-csrf': '1', origin: h.config.origin };
+
+      const source = path.join(h.tmpBase, 'skill-src', 'web-skill');
+      fs.mkdirSync(source, { recursive: true });
+      fs.writeFileSync(path.join(source, 'SKILL.md'), '---\nname: web-skill\ndescription: Web test.\n---\n\nBody.\n');
+
+      const imported = await invokeHandler(h.handler, {
+        method: 'POST',
+        url: '/agents/api/skills/import',
+        headers,
+        body: { path: source },
+      });
+      assert.equal(imported.status, 200);
+      const hash = JSON.parse(imported.body).hash;
+
+      const noStep = await invokeHandler(h.handler, {
+        method: 'POST',
+        url: '/agents/api/skills/verify',
+        headers,
+        body: { items: [{ name: 'web-skill', hash }] },
+      });
+      assert.equal(noStep.status, 403);
+
+      const stepOpt = await invokeHandler(h.handler, {
+        method: 'POST',
+        url: '/agents/api/skills/step-up/options',
+        headers,
+        body: {},
+      });
+      assert.equal(stepOpt.status, 200);
+      const stepVer = await invokeHandler(h.handler, {
+        method: 'POST',
+        url: '/agents/api/skills/step-up/verify',
+        headers,
+        body: { challengeId: JSON.parse(stepOpt.body).challengeId, response: { id: 'cred-skill' } },
+      });
+      assert.equal(stepVer.status, 200);
+      const stepUpToken = JSON.parse(stepVer.body).stepUpToken;
+
+      const verified = await invokeHandler(h.handler, {
+        method: 'POST',
+        url: '/agents/api/skills/verify',
+        headers,
+        body: { items: [{ name: 'web-skill', hash }], stepUpToken },
+      });
+      assert.equal(verified.status, 200);
+
+      const list = await invokeHandler(h.handler, { url: '/agents/api/skills', headers: { cookie } });
+      const rows = JSON.parse(list.body).skills;
+      const row = rows.find((s) => s.name === 'web-skill');
+      assert.equal(row.state, 'verified');
+    } finally {
+      h.cleanup();
+    }
+  });
 });

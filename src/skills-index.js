@@ -13,6 +13,7 @@ const config = require('./config');
 const state = require('./state');
 const stateDir = require('./state-dir');
 const log = require('./log');
+const skillLibrary = require('./skill-library');
 
 const REPO_ROOT = path.join(__dirname, '..');
 const INDEX_ENV = ['ROOSTR_SKILLS_INDEX'];
@@ -21,7 +22,14 @@ const USAGE = [
   'usage: roostr skills index [--json]',
   '       roostr skills list [--json]',
   '       roostr skills recommend --task "<text>" --kind <kind> [--json]',
+  '       roostr skills import|queue|verify|disable|enable|diff|trust|untrust|dry-run ...',
 ].join('\n');
+
+// The library is the only production root. The repo skills/ dir is a seed: it
+// is imported once, then read through the library like any other revision.
+function libraryDir() {
+  return stateDir.resolvePath('skills', ['ROOSTR_SKILLS_DIR']);
+}
 
 function text(v, max = 400) {
   return typeof v === 'string' ? v.replace(/[\x00-\x1f\x7f-\x9f]/g, '').trim().slice(0, max) : '';
@@ -32,12 +40,16 @@ function indexPath() {
 }
 
 // ROOSTR_SKILLS_ROOTS is a colon list and wins over config. Relative roots are
-// resolved from the repo root so a checked-in `./skills` stays portable.
+// resolved from the repo root so a checked-in `./skills` stays portable. With
+// no override the library comes first, then the configured extra roots.
 function roots(cfg = null) {
   const env = text(process.env[ROOTS_ENV], 4000);
+  if (env) {
+    return env.split(':').map((r) => text(r, 400)).filter(Boolean).map((r) => (path.isAbsolute(r) ? r : path.resolve(REPO_ROOT, r)));
+  }
   const source = cfg && cfg.skills ? cfg : config.loadConfig().config;
-  const list = env ? env.split(':') : (source && source.skills && Array.isArray(source.skills.roots) ? source.skills.roots : []);
-  return list.map((r) => text(r, 400)).filter(Boolean).map((r) => (path.isAbsolute(r) ? r : path.resolve(REPO_ROOT, r)));
+  const list = source && source.skills && Array.isArray(source.skills.roots) ? source.skills.roots.slice() : [];
+  return [libraryDir(), ...list.map((r) => (path.isAbsolute(r) ? r : path.resolve(REPO_ROOT, r)))];
 }
 
 function unquote(v) {
@@ -72,14 +84,68 @@ function isDirectory(p) {
   }
 }
 
-// Build the index from every readable root. A root that cannot be listed is a
-// warning; a single bad skill file is simply not indexed.
+function put(byName, entry) {
+  if (byName.has(entry.name)) {
+    const prev = byName.get(entry.name);
+    if (path.basename(prev.dir) === entry.name) return;
+    if (path.basename(entry.dir) !== entry.name) return;
+    byName.delete(entry.name);
+  }
+  byName.set(entry.name, entry);
+}
+
+// Read only the active verified revision of each enabled skill. A new
+// unverified revision therefore never reaches a spawn until a human verifies.
+function addFromLibrary(byName, warn) {
+  const lib = skillLibrary.defaultLibrary;
+  let doc;
+  try {
+    lib.ensureSeeded();
+    doc = lib.load();
+  } catch (e) {
+    warn(`skills library skipped: ${e.message}`);
+    return 0;
+  }
+  for (const skill of doc.skills) {
+    if (skill.state === 'disabled') continue;
+    const rev = lib.activeRevision(skill);
+    if (!rev) continue;
+    let source;
+    let bytes;
+    try {
+      bytes = fs.statSync(path.join(rev.path, 'SKILL.md')).size;
+      source = fs.readFileSync(path.join(rev.path, 'SKILL.md'), 'utf8');
+    } catch {
+      continue;
+    }
+    const front = parseFrontMatter(source);
+    if (!front) continue;
+    put(byName, {
+      name: front.name,
+      description: front.description,
+      tags: front.tags,
+      bytes,
+      root: path.dirname(rev.path),
+      dir: rev.path,
+      hash: rev.hash,
+    });
+  }
+  return doc.skills.length ? 1 : 0;
+}
+
+// Build the index from the library, then from any explicit or configured live
+// roots. A root that cannot be listed is a warning; a single bad skill file is
+// simply not indexed.
 function buildIndex(options = {}) {
   const warn = options.warn || log.warn;
+  const liveOnly = Boolean(options.roots || text(process.env[ROOTS_ENV], 4000));
   const list = options.roots || roots(options.config);
   const byName = new Map();
   let scannedRoots = 0;
+  if (!liveOnly) scannedRoots += addFromLibrary(byName, warn);
+  const skip = liveOnly ? null : libraryDir();
   for (const root of list) {
+    if (skip && path.resolve(root) === path.resolve(skip)) continue;
     let entries;
     try {
       entries = fs.readdirSync(root, { withFileTypes: true });
@@ -104,13 +170,7 @@ function buildIndex(options = {}) {
       }
       const front = parseFrontMatter(source);
       if (!front) continue;
-      if (byName.has(front.name)) {
-        const prev = byName.get(front.name);
-        if (path.basename(prev.dir) === front.name) continue;
-        if (path.basename(dir) !== front.name) continue;
-        byName.delete(front.name);
-      }
-      byName.set(front.name, {
+      put(byName, {
         name: front.name,
         description: front.description,
         tags: front.tags,
@@ -134,6 +194,7 @@ function writeIndex(index, file = indexPath()) {
       bytes: s.bytes,
       root: s.root,
       dir: s.dir,
+      hash: s.hash || null,
     })),
   };
   state.writeJson(file, doc);
@@ -160,6 +221,7 @@ function loadIndex(file = indexPath()) {
       bytes: Number.isFinite(Number(s.bytes)) ? Number(s.bytes) : 0,
       root: text(s.root, 400),
       dir: text(s.dir, 400),
+      hash: /^[0-9a-f]{64}$/.test(String(s.hash || '')) ? String(s.hash) : null,
     });
   }
   return { generatedAt: text(doc.generatedAt, 60), skills };
