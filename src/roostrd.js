@@ -1,0 +1,582 @@
+'use strict';
+// roostrd: the unified roostr control-plane daemon.
+//
+// One process owns the standalone control plane: it samples host memory and
+// per-worker RSS, reconciles crashed workers in the registry, sweeps expired
+// approvals, reaps idle workers with a PID and command check, and streams
+// newline-delimited JSON events to every connected client (the TUI and the
+// web dashboard). It listens on a Unix domain socket under ~/.roostr/ and
+// writes a PID file next to it.
+//
+// The daemon is the single long-lived writer in the standalone architecture,
+// but it is deliberately forgiving: every tick is independently try/caught and
+// the per-tick work is dependency injected, so the module can be tested, and a
+// failed probe never takes the loop down. When roostrd is not running, callers
+// fall back to the atomic, lock-guarded file reads and writes in src/state.js
+// and src/registry.js.
+//
+// Privacy line: events carry numbers, ids and state names, never prompts,
+// transcripts or pane screens.
+
+const fs = require('fs');
+const net = require('node:net');
+const os = require('os');
+const path = require('path');
+const state = require('./state');
+const stateDir = require('./state-dir');
+const registry = require('./registry');
+const ram = require('./ram');
+const governor = require('./governor');
+const approvals = require('./approvals');
+const runner = require('./runner');
+
+const DEFAULT_TICK_MS = Number(process.env.ROOSTR_TICK_MS) || 10000;
+const DIR_ENV_NAMES = ['ROOSTR_STATE_DIR', 'CREW_BOARD_STATE_DIR'];
+
+const USAGE = [
+  'usage: roostr daemon <serve|ensure|status|stop>',
+  '       roostr daemon serve    run the control plane in the foreground',
+  '       roostr daemon ensure   start it in the background when it is not running',
+  '       roostr daemon status   report whether it is running',
+  '       roostr daemon stop     stop a running control plane',
+].join('\n');
+
+// Resolve one state path. Explicit options win so tests and sibling callers can
+// point at an isolated dir without touching process.env.
+function resolvePath(relPath, fileEnvNames, options = {}) {
+  if (options.file) return options.file;
+  if (options.dir) return path.join(options.dir, relPath);
+  const env = options.env;
+  if (env) {
+    for (const name of fileEnvNames) {
+      if (env[name]) return env[name];
+    }
+    for (const name of DIR_ENV_NAMES) {
+      if (env[name]) return path.join(env[name], relPath);
+    }
+  }
+  return stateDir.resolvePath(relPath, fileEnvNames, { dirEnvNames: DIR_ENV_NAMES });
+}
+
+function socketPath(options = {}) {
+  return resolvePath('roostrd.sock', ['ROOSTR_DAEMON_SOCK', 'CREW_BOARD_DAEMON_SOCK'], options);
+}
+
+function pidFile(options = {}) {
+  return resolvePath('roostrd.pid', ['ROOSTR_DAEMON_PID', 'CREW_BOARD_DAEMON_PID'], options);
+}
+
+function swapyCensusFile(options = {}) {
+  return resolvePath('swapy-census.json', ['ROOSTR_SWAPY_CENSUS', 'CREW_BOARD_SWAPY_CENSUS'], options);
+}
+
+function registryOptions(options = {}) {
+  if (options.registryOptions) return options.registryOptions;
+  if (options.dir) return { dir: options.dir };
+  if (options.env) return { env: options.env };
+  return {};
+}
+
+// ---- sampling --------------------------------------------------------------
+
+// Parse /proc/meminfo into KiB numbers and two percentages. Unknown keys are
+// ignored, so a trimmed or unusual file still yields what it can.
+function parseMeminfo(text) {
+  const out = {
+    totalKb: null,
+    freeKb: null,
+    availableKb: null,
+    swapTotalKb: null,
+    swapFreeKb: null,
+  };
+  const want = {
+    MemTotal: 'totalKb',
+    MemFree: 'freeKb',
+    MemAvailable: 'availableKb',
+    SwapTotal: 'swapTotalKb',
+    SwapFree: 'swapFreeKb',
+  };
+  for (const line of String(text).split('\n')) {
+    const m = /^([A-Za-z()_]+):\s+(\d+)\s*kB\s*$/.exec(line.trim());
+    if (!m) continue;
+    const key = want[m[1]];
+    if (key) out[key] = Number(m[2]);
+  }
+  const usedKb = out.totalKb != null && out.availableKb != null ? out.totalKb - out.availableKb : null;
+  out.memUsedPct = usedKb != null && out.totalKb > 0 ? Math.round((usedKb / out.totalKb) * 1000) / 10 : null;
+  const swapUsedKb = out.swapTotalKb != null && out.swapFreeKb != null ? out.swapTotalKb - out.swapFreeKb : null;
+  out.swapUsedKb = swapUsedKb;
+  out.swapUsedPct = swapUsedKb != null && out.swapTotalKb > 0 ? Math.round((swapUsedKb / out.swapTotalKb) * 1000) / 10 : null;
+  return out;
+}
+
+// Host memory plus the optional Swapy census (a macOS swap sampler). Both are
+// best effort: a missing /proc or census file is a null field, never a throw.
+function sampleHostMemory(options = {}) {
+  const meminfoFile = options.meminfoFile || '/proc/meminfo';
+  let meminfo = null;
+  try {
+    meminfo = parseMeminfo(fs.readFileSync(meminfoFile, 'utf8'));
+  } catch {
+    meminfo = null;
+  }
+  let swapy = null;
+  try {
+    swapy = JSON.parse(fs.readFileSync(options.swapyCensusFile || swapyCensusFile(options), 'utf8'));
+  } catch {
+    swapy = null;
+  }
+  return { meminfo, swapy };
+}
+
+// Per-worker resident size from one process census. A pid that is gone reports
+// rssKb null and alive false.
+function sampleWorkerRss({ workers = [], table = null } = {}) {
+  return workers.map((w) => {
+    let rssKb = null;
+    let alive = false;
+    if (table && Number.isInteger(w.pid)) {
+      alive = table.has(w.pid);
+      if (alive) rssKb = ram.treeRss(table, w.pid);
+    }
+    return { id: w.id, pid: w.pid == null ? null : w.pid, rssKb, alive };
+  });
+}
+
+function isPidAlive(pid, kill = process.kill.bind(process)) {
+  const target = Number(pid);
+  if (!Number.isInteger(target) || target <= 0) return false;
+  try {
+    kill(target, 0);
+    return true;
+  } catch (err) {
+    // EPERM means the process exists but belongs to another user.
+    return Boolean(err && err.code === 'EPERM');
+  }
+}
+
+// ---- reconciliation --------------------------------------------------------
+
+// Mark crashed `working` workers as `failed`. A worker parked in zero-RAM
+// hibernation has no live pid on purpose, so `hibernated: true` is skipped. The
+// update function is injected so a caller can point at any registry.
+function reconcileDeadWorkers({
+  workers = [],
+  table = null,
+  updateStatus,
+  now = Date.now(),
+  processAlive = isPidAlive,
+} = {}) {
+  const reconciled = [];
+  for (const w of workers) {
+    if (!w || !w.id) continue;
+    if (w.state !== 'working') continue;
+    if (w.hibernated === true) continue;
+    if (!Number.isInteger(w.pid)) continue;
+    const alive = table ? table.has(w.pid) : processAlive(w.pid);
+    if (alive) continue;
+    if (typeof updateStatus === 'function') updateStatus(w.id, { state: 'failed' }, { now });
+    reconciled.push(w.id);
+  }
+  return reconciled;
+}
+
+// ---- idle reap -------------------------------------------------------------
+
+// Registry workers in a terminal-but-open state look like panes to the
+// governor. The mapping keeps the governor's Swapy rule (pid and command must
+// match the record before a SIGTERM) unchanged.
+function workerToPane(w) {
+  return {
+    pane_id: w.id,
+    shell_pid: w.pid,
+    pid: w.pid,
+    command: w.command,
+    agent: w.kind,
+    model: w.model,
+    rssKb: w.rssKb,
+    workspace_id: w.placement,
+    agent_session: w.session,
+    agent_status: w.state,
+    status_since: w.updatedAt || w.lastHeartbeat,
+  };
+}
+
+// Governance reaper. `idle` and `done` workers past the threshold (30 minutes
+// by default) are stopped only when governor.reapWorker confirms the pid and
+// command still match the record. Returns { reaped, skipped, idle }.
+function reapIdle(options = {}) {
+  const gov = options.governor || governor;
+  const now = typeof options.now === 'number' ? options.now : Date.now();
+  const workers = Array.isArray(options.workers) ? options.workers : [];
+  const thresholdMs = Number.isFinite(options.idleMinutes) ? options.idleMinutes * 60 * 1000 : undefined;
+  const panes = workers.filter((w) => w && (w.state === 'idle' || w.state === 'done')).map(workerToPane);
+  const statusMap = {};
+  for (const p of panes) statusMap[p.pane_id] = { status: p.agent_status, since: p.status_since };
+  const idle = gov.findIdlePanes(panes, statusMap, now, thresholdMs);
+  const reaped = [];
+  const skipped = [];
+  for (const pane of idle) {
+    const w = workers.find((x) => x.id === pane.pane_id);
+    if (!w) continue;
+    const res = gov.reapWorker({
+      id: w.id,
+      pid: w.pid,
+      command: w.command,
+      record: w,
+      processTable: options.table,
+      registry: options.registry,
+      registryDir: options.registryDir,
+      now,
+      killImpl: options.killImpl,
+    });
+    if (res && res.killed) reaped.push(w.id);
+    else skipped.push({ id: w.id, reason: (res && res.reason) || 'not reaped' });
+  }
+  return { reaped, skipped, idle: idle.map((p) => p.pane_id) };
+}
+
+// ---- approval sweep --------------------------------------------------------
+
+function expireApprovals(options = {}, now = Date.now()) {
+  const api = options.approvals || approvals;
+  if (!api || typeof api.expireStaleApprovals !== 'function') return [];
+  const opts = options.approvalsOptions || (options.dir ? { dir: options.dir } : {});
+  let list;
+  try {
+    list = api.expireStaleApprovals(now, opts);
+  } catch {
+    return [];
+  }
+  const stamp = new Date(now).toISOString();
+  return (Array.isArray(list) ? list : [])
+    .filter((a) => a && a.status === 'denied-timeout' && a.decidedBy === 'system:ttl' && a.decidedAt === stamp)
+    .map((a) => a.id);
+}
+
+// ---- the tick --------------------------------------------------------------
+
+// One full control-plane cycle. Returns the event that was broadcast. Every
+// dependency is injectable for tests.
+async function runCycle(options = {}) {
+  const now = typeof options.now === 'number' ? options.now : Date.now();
+  const regOpts = registryOptions(options);
+  const processTable = options.processTable !== undefined
+    ? options.processTable
+    : await ram.processTable();
+  const workers = Array.isArray(options.workers) ? options.workers : registry.listWorkers(regOpts);
+  const updateStatus = typeof options.updateStatus === 'function'
+    ? options.updateStatus
+    : (id, patch) => registry.updateStatus(id, patch, regOpts);
+
+  const memory = sampleHostMemory(options);
+  const workerRss = sampleWorkerRss({ workers, table: processTable });
+  const reconciled = reconcileDeadWorkers({ workers, table: processTable, updateStatus, now });
+  const reaped = reapIdle({
+    workers,
+    table: processTable,
+    now,
+    idleMinutes: options.idleMinutes,
+    registry: options.registry,
+    registryDir: options.registryDir,
+    governor: options.governor,
+    killImpl: options.killImpl,
+  });
+  const expired = expireApprovals(options, now);
+
+  const event = {
+    type: 'tick',
+    at: new Date(now).toISOString(),
+    host: os.hostname(),
+    memory,
+    workers: workerRss,
+    reconciled,
+    reaped: reaped.reaped,
+    reapSkipped: reaped.skipped,
+    expired,
+  };
+  const broadcast = options.broadcast || (options.server && options.server.broadcast);
+  if (typeof broadcast === 'function') broadcast(event);
+  return event;
+}
+
+// ---- socket server ---------------------------------------------------------
+
+// NDJSON broadcast server. Each client gets a hello line, then every event.
+function createServer(options = {}) {
+  const clients = new Set();
+  function safeWrite(socket, obj) {
+    try {
+      socket.write(JSON.stringify(obj) + '\n');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  const server = net.createServer((socket) => {
+    clients.add(socket);
+    socket.on('close', () => clients.delete(socket));
+    socket.on('error', () => clients.delete(socket));
+    safeWrite(socket, { type: 'hello', pid: process.pid, at: new Date().toISOString() });
+  });
+  server.on('error', () => {});
+  function broadcast(event) {
+    for (const socket of clients) safeWrite(socket, event);
+    return clients.size;
+  }
+  function close() {
+    for (const socket of clients) {
+      try {
+        socket.destroy();
+      } catch {
+        // Already gone.
+      }
+    }
+    clients.clear();
+    return new Promise((resolve) => {
+      try {
+        server.close(() => resolve());
+      } catch {
+        resolve();
+      }
+    });
+  }
+  return { server, broadcast, clients, close, safeWrite };
+}
+
+function cleanupFiles(options = {}) {
+  for (const file of [socketPath(options), pidFile(options)]) {
+    try {
+      fs.unlinkSync(file);
+    } catch {
+      // Already gone.
+    }
+  }
+}
+
+// Bind the socket, write the pid file, and return a handle the caller drives.
+// `runOnce()` performs a single cycle; `stop()` tears everything down.
+async function startServer(options = {}) {
+  const sock = socketPath(options);
+  const pid = pidFile(options);
+  fs.mkdirSync(path.dirname(sock), { recursive: true, mode: 0o700 });
+  try {
+    if (fs.existsSync(sock)) fs.unlinkSync(sock);
+  } catch {
+    // A stale socket will be replaced by listen() anyway.
+  }
+  const ctl = createServer(options);
+  await new Promise((resolve, reject) => {
+    const onError = (err) => {
+      ctl.server.off('listening', onListening);
+      reject(err);
+    };
+    const onListening = () => {
+      ctl.server.off('error', onError);
+      resolve();
+    };
+    ctl.server.once('error', onError);
+    ctl.server.once('listening', onListening);
+    ctl.server.listen(sock);
+  });
+  try {
+    fs.chmodSync(sock, 0o600);
+  } catch {
+    // Non-POSIX filesystems have no modes.
+  }
+  state.writeJson(pid, { pid: process.pid, socket: sock, startedAt: new Date().toISOString() });
+  try {
+    fs.chmodSync(pid, 0o600);
+  } catch {
+    // Non-POSIX filesystems have no modes.
+  }
+
+  let timer = null;
+  const handle = {
+    socket: sock,
+    pidFile: pid,
+    server: ctl.server,
+    broadcast: ctl.broadcast,
+    clients: ctl.clients,
+    runOnce: () => runCycle({ ...options, broadcast: ctl.broadcast }),
+    async stop() {
+      if (timer) clearInterval(timer);
+      timer = null;
+      await ctl.close();
+      cleanupFiles(options);
+    },
+  };
+  return handle;
+}
+
+// Foreground daemon: start, tick on an interval, and shut down on a signal.
+async function serve(options = {}) {
+  const handle = await startServer(options);
+  const tickMs = Number.isFinite(options.tickMs) ? options.tickMs : DEFAULT_TICK_MS;
+  let running = false;
+  const loop = async () => {
+    if (running) return;
+    running = true;
+    try {
+      await handle.runOnce();
+    } catch {
+      // A failed tick must never end the loop.
+    } finally {
+      running = false;
+    }
+  };
+  const timer = setInterval(loop, tickMs);
+  if (typeof timer.unref === 'function') timer.unref();
+  const shutdown = () => {
+    handle.stop().then(() => process.exit(0), () => process.exit(0));
+  };
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
+  await loop();
+  return handle;
+}
+
+// ---- status / ensure / stop ------------------------------------------------
+
+function readPidDoc(options = {}) {
+  try {
+    return JSON.parse(fs.readFileSync(pidFile(options), 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function status(options = {}) {
+  const doc = readPidDoc(options);
+  const sock = socketPath(options);
+  const pid = doc && Number.isInteger(Number(doc.pid)) ? Number(doc.pid) : null;
+  const running = pid != null && isPidAlive(pid, options.killImpl || undefined);
+  return {
+    running,
+    pid: running ? pid : (doc && doc.pid) || null,
+    socket: sock,
+    pidFile: pidFile(options),
+    startedAt: (doc && doc.startedAt) || null,
+    stale: Boolean(doc) && !running,
+  };
+}
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// Idempotent background start: a running daemon is left alone, otherwise a
+// detached `roostr daemon serve` is spawned and we wait briefly for its pid.
+async function ensure(options = {}) {
+  const before = status(options);
+  if (before.running) return { ...before, started: false };
+  const spawnFn = options.spawn || require('child_process').spawn;
+  const bin = options.bin || path.join(__dirname, '..', 'bin', 'roostr');
+  const child = spawnFn(process.execPath, [bin, 'daemon', 'serve'], {
+    detached: true,
+    stdio: 'ignore',
+    env: process.env,
+  });
+  if (child && typeof child.unref === 'function') child.unref();
+  const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 2000;
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    await delay(100);
+    const now = status(options);
+    if (now.running) return { ...now, started: true };
+  }
+  return { ...status(options), started: true, error: 'roostrd did not start in time' };
+}
+
+function stop(options = {}) {
+  const st = status(options);
+  if (!st.running) {
+    cleanupFiles(options);
+    return { ...st, stopped: false };
+  }
+  try {
+    (options.killImpl || process.kill.bind(process))(st.pid, 'SIGTERM');
+  } catch {
+    // The process may have exited between the check and the signal.
+  }
+  cleanupFiles(options);
+  return { ...st, stopped: true };
+}
+
+// ---- CLI -------------------------------------------------------------------
+
+async function main(argv = [], deps = {}) {
+  const stdout = deps.stdout || process.stdout;
+  const stderr = deps.stderr || process.stderr;
+  const args = Array.isArray(argv) ? argv : [];
+  const sub = args[0] || 'status';
+  const rest = args.slice(1);
+  const options = deps.dir ? { dir: deps.dir } : (deps.env ? { env: deps.env } : {});
+
+  if (sub === '-h' || sub === '--help' || rest.includes('-h') || rest.includes('--help')) {
+    stdout.write(`${USAGE}\n`);
+    return 0;
+  }
+
+  if (sub === 'serve') {
+    await serve({ ...options, ...(deps.tickMs ? { tickMs: deps.tickMs } : {}) });
+    return 0;
+  }
+
+  if (sub === 'ensure') {
+    const res = await ensure(options);
+    stdout.write(res.running
+      ? `roostrd running pid=${res.pid} socket=${res.socket}\n`
+      : `roostrd not running: ${res.error || 'unknown error'}\n`);
+    return res.running ? 0 : 1;
+  }
+
+  if (sub === 'status') {
+    const st = status(options);
+    if (rest.includes('--json')) {
+      stdout.write(JSON.stringify(st, null, 2) + '\n');
+    } else {
+      stdout.write(st.running
+        ? `roostrd running pid=${st.pid} since ${st.startedAt || '?'} socket=${st.socket}\n`
+        : `roostrd not running${st.stale ? ' (stale pid file)' : ''}\n`);
+    }
+    return st.running ? 0 : 1;
+  }
+
+  if (sub === 'stop') {
+    const res = stop(options);
+    stdout.write(res.stopped
+      ? `roostrd stopped pid=${res.pid}\n`
+      : 'roostrd was not running\n');
+    return 0;
+  }
+
+  stderr.write(`roostr daemon: unknown subcommand ${sub}\n${USAGE}\n`);
+  return 2;
+}
+
+module.exports = {
+  DEFAULT_TICK_MS,
+  USAGE,
+  resolvePath,
+  socketPath,
+  pidFile,
+  swapyCensusFile,
+  parseMeminfo,
+  sampleHostMemory,
+  sampleWorkerRss,
+  isPidAlive,
+  reconcileDeadWorkers,
+  workerToPane,
+  reapIdle,
+  expireApprovals,
+  runCycle,
+  createServer,
+  startServer,
+  serve,
+  readPidDoc,
+  status,
+  ensure,
+  stop,
+  main,
+};
