@@ -28,7 +28,7 @@ fi
 
 CONTAINER="${ROOSTR_WEB_DB_CONTAINER:-infisical-postgres-1}"
 DB="${ROOSTR_WEB_DB:-roostr_web}"
-DB_USER="${ROOSTR_WEB_DB_USER:-postgres}"
+DB_USER="${ROOSTR_WEB_DB_USER:-infisical}"
 BACKUP_DIR="${ROOSTR_WEB_BACKUP_DIR:-$HOME/.roostr/web-backups}"
 KEEP_DAYS="${ROOSTR_WEB_BACKUP_KEEP_DAYS:-14}"
 AGE_KEY="${ROOSTR_WEB_BACKUP_AGE:-}"
@@ -38,7 +38,7 @@ log() { printf '%s backup-web: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >&2; 
 die() { log "error: $*"; exit 1; }
 
 command -v docker > /dev/null 2>&1 || die "docker is not on PATH"
-command -v pg_restore > /dev/null 2>&1 || die "pg_restore is not on PATH"
+command -v docker > /dev/null 2>&1 || die "docker is not on PATH"
 if [ -n "$AGE_KEY" ]; then
   command -v age > /dev/null 2>&1 || die "ROOSTR_WEB_BACKUP_AGE is set but age is not on PATH"
 fi
@@ -65,7 +65,7 @@ fi
 [ -s "$TMP" ] || die "pg_dump produced an empty file, previous dumps are untouched"
 
 log "verifying the archive listing"
-LISTING="$(pg_restore --list "$TMP" 2>&1)" || die "pg_restore --list failed on the new dump, previous dumps are untouched"
+LISTING="$(docker exec -i "$CONTAINER" pg_restore --list < "$TMP" 2>&1)" || die "pg_restore --list failed on the new dump, previous dumps are untouched"
 [ -n "$LISTING" ] || die "pg_restore --list returned nothing, previous dumps are untouched"
 
 if [ -n "$AGE_KEY" ]; then

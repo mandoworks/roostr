@@ -21,7 +21,7 @@ fi
 
 CONTAINER="${ROOSTR_WEB_DB_CONTAINER:-infisical-postgres-1}"
 DB="${ROOSTR_WEB_DB:-roostr_web}"
-DB_USER="${ROOSTR_WEB_DB_USER:-postgres}"
+DB_USER="${ROOSTR_WEB_DB_USER:-infisical}"
 HEALTH_URL="${ROOSTR_WEB_HEALTH_URL:-http://127.0.0.1:8970/api/healthz}"
 
 usage() {
@@ -49,7 +49,7 @@ done
 [ -r "$FILE" ] || { echo "error: unreadable file: $FILE" >&2; exit 1; }
 
 command -v docker > /dev/null 2>&1 || { echo "error: docker is not on PATH" >&2; exit 1; }
-command -v pg_restore > /dev/null 2>&1 || { echo "error: pg_restore is not on PATH" >&2; exit 1; }
+
 
 ARCHIVE="$FILE"
 DECRYPTED=""
@@ -76,7 +76,7 @@ esac
 TMP_LIST="$(mktemp "${TMPDIR:-/tmp}/roostr-restore-list-XXXXXX")"
 chmod 600 "$TMP_LIST"
 echo "listing $FILE"
-pg_restore --list "$ARCHIVE" > "$TMP_LIST" \
+docker exec -i "$CONTAINER" pg_restore --list < "$ARCHIVE" > "$TMP_LIST" \
   || { echo "error: pg_restore --list failed, the archive is damaged" >&2; exit 1; }
 [ -s "$TMP_LIST" ] || { echo "error: the archive lists nothing, refusing to restore" >&2; exit 1; }
 
