@@ -331,7 +331,9 @@ async function dispatch(argv = [], deps = {}) {
         const out = await spawnHeadless({
           id: t.id,
           kind: t.tool || 'opencode',
-          task: t.title,
+          task: t.brief
+            ? `${t.title}\n\nRead and follow ${t.brief}. Write the report to ${t.report}. Work only inside this worktree; run the package tests and ./verify.sh before reporting.`
+            : t.title,
           cwd: worktree,
           model: t.model || null,
           effort: t.effort || null,
