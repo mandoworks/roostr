@@ -12,6 +12,7 @@
     "node": ">=22"
   },
   "dependencies": {
+    "@simplewebauthn/server": "^14.1.0",
     "pg": "^8.13.1"
   }
 }

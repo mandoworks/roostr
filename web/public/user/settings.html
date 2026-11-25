@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Your Roostr account</title>
+<link rel="stylesheet" href="/user/settings.css">
+<script src="/user/settings.js" defer></script>
+</head>
+<body data-state="{{state}}">
+<div class="wrap">
+<header class="masthead">
+<p class="eyebrow">Roostr</p>
+<h1>Your account</h1>
+<p class="lede">Claim a local share key, see the runs it sent, and choose what stays private. Only metrics are here, never a prompt or a diff.</p>
+<p class="who">
+<a href="/user/">Public leaderboard</a>
+<span class="handle" data-handle>{{handle}}</span>
+<button type="button" class="ghost" data-action="logout"{{signedOut}}>Sign out</button>
+</p>
+</header>
+<main id="main">
+{{main}}
+</main>
+<footer class="foot">
+<p>Roostr keeps only run metrics. Deleting an account is a request an operator completes within 7 days; the email stays until then.</p>
+</footer>
+</div>
+</body>
+</html>
