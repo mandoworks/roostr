@@ -5,6 +5,7 @@
 
 
 const fs = require('fs');
+const path = require('path');
 const { parseScreen, hasAdapter } = require('../adapters');
 const checks = require('../checks');
 const ram = require('../ram');
@@ -59,6 +60,7 @@ function headlessRow(entry, rss, now, showArchived = false) {
     isNamed: true,
     labelName: null,
     role: entry.role || null,
+    parentId: entry.parentId || null,
     about: null,
     task: entry.task || null,
     taskSrc: entry.task ? 'exact' : 'unknown',
@@ -93,6 +95,7 @@ function headlessRow(entry, rss, now, showArchived = false) {
     source: 'reported',
     pid: entry.pid || null,
     command: entry.command || null,
+    hibernated: entry.hibernated === true,
     startedAt: entry.startedAt || null,
     heartbeatAt,
     logFile: entry.logFile || null,
@@ -215,13 +218,170 @@ function titleTask(a) {
 }
 
 
+// A task line is a display label, not a path: a task id from tasks.json wins,
+// else the file's basename. 48 cells is the widest a tree child can read.
+const TASK_LABEL_MAX = 48;
+
+const ORCH_ROLES = new Set(['orchestrator', 'head-honcho']);
+
+function isPathLike(task) {
+  return typeof task === 'string' && /[/\\]/.test(task);
+}
+
+// tasks.json rows keyed by id, brief path and basename so a worker carrying any
+// of them finds its title.
+function taskTitlesFrom(raw) {
+  const out = {};
+  const rows = raw && Array.isArray(raw.tasks) ? raw.tasks : [];
+  for (const t of rows) {
+    if (!t || typeof t.title !== 'string' || !t.title.trim()) continue;
+    const title = t.title.trim();
+    if (t.id) out[t.id] = title;
+    if (t.brief) {
+      out[t.brief] = title;
+      out[path.basename(t.brief)] = title;
+      out[path.basename(t.brief, '.md')] = title;
+    }
+  }
+  return out;
+}
+
+// Read tasks.json from each directory (first hit wins) and return the title map.
+function loadTaskTitles(dirs = []) {
+  for (const dir of dirs) {
+    if (!dir) continue;
+    try {
+      const raw = JSON.parse(fs.readFileSync(path.join(dir, 'docs', 'orchestration', 'tasks.json'), 'utf8'));
+      return taskTitlesFrom(raw);
+    } catch {
+      // Try the next directory.
+    }
+  }
+  return {};
+}
+
+// The short label a tree child shows next to its task line.
+function taskLabelFor(task, titles = {}) {
+  if (typeof task !== 'string' || !task.trim()) return null;
+  const raw = task.trim();
+  const base = isPathLike(raw) ? path.basename(raw.replace(/[/\\]+$/, '')) : raw;
+  const bare = base.replace(/\.md$/i, '');
+  const byId = (titles && (titles[raw] || titles[base] || titles[bare])) || null;
+  const label = byId || bare || base;
+  return ui.truncate(label, TASK_LABEL_MAX);
+}
+
+
+// Heads always belong at the top level even before a role is written: the
+// configured name, or every built-in boss title when the config says "auto".
+function headNameSet(headName, headNames = []) {
+  const set = new Set((headNames || []).filter(Boolean).map((n) => String(n).toLowerCase()));
+  if (headName && headName !== 'auto') set.add(String(headName).toLowerCase());
+  return set;
+}
+
+function isOrchestratorRow(row, heads) {
+  if (!row) return false;
+  if (ORCH_ROLES.has(String(row.role || '').toLowerCase())) return true;
+  return Boolean(row.name && heads.has(String(row.name).toLowerCase()));
+}
+
+function blockedChildren(node) {
+  return (node.children || []).filter((r) => r.status === 'blocked' || r.status === 'failed');
+}
+
+// The collapsed orchestrator summary: how many workers it owns and how many of
+// them need a human.
+function orchestratorSummary(node) {
+  const total = (node.children || []).length;
+  const bad = blockedChildren(node).length;
+  return `${total} worker${total === 1 ? '' : 's'}${bad ? ` · ${bad} blocked/failed` : ''}`;
+}
+
+// Build the orchestrator tree. A worker belongs to the orchestrator its
+// `parentId` names, else the one whose name matches its `orchestrator` string.
+// An old record with neither groups under a synthetic head-honcho node, so
+// nothing ever disappears from the board.
+function buildTree(rows, { headName = null, headNames = [] } = {}) {
+  const heads = headNameSet(headName, headNames);
+  const list = Array.isArray(rows) ? rows : [];
+  const nodes = new Map();
+  const top = [];
+  for (const row of list) {
+    if (!isOrchestratorRow(row, heads)) continue;
+    const node = { id: row.paneId, name: row.name, role: row.role || 'orchestrator', row, children: [], synthetic: false };
+    nodes.set(row.paneId, node);
+    top.push(node);
+  }
+  let head = null;
+  const fallbackName = headName && headName !== 'auto' ? String(headName) : 'head-honcho';
+  const headNode = () => {
+    if (head) return head;
+    const existing = top.find((n) => String(n.name).toLowerCase() === fallbackName.toLowerCase());
+    if (existing) {
+      head = existing;
+      return head;
+    }
+    head = { id: fallbackName, name: fallbackName, role: 'head-honcho', row: null, children: [], synthetic: true };
+    top.unshift(head);
+    return head;
+  };
+  // A configured head is a top row even before anyone reports to it.
+  if (headName && headName !== 'auto') {
+    const named = top.find((n) => String(n.name).toLowerCase() === String(headName).toLowerCase());
+    if (!named) headNode();
+  }
+  for (const row of list) {
+    if (isOrchestratorRow(row, heads)) continue;
+    let parent = row.parentId ? nodes.get(row.parentId) : null;
+    if (!parent && row.orchestrator) {
+      parent = top.find((n) => n.name === row.orchestrator) || nodes.get(row.orchestrator) || null;
+    }
+    if (!parent) parent = headNode();
+    parent.children.push(row);
+  }
+  // A configured head with no children is still a top node; a synthetic node
+  // only appears when it actually holds an orphan.
+  top.sort((a, b) => {
+    const ab = blockedChildren(a).length > 0 ? 0 : 1;
+    const bb = blockedChildren(b).length > 0 ? 0 : 1;
+    return ab - bb || String(a.name).localeCompare(String(b.name));
+  });
+  return top;
+}
+
+// A single-orchestrator install starts open; two or more start folded.
+function treeOpenDefault(orchestrators) {
+  return (orchestrators || []).length <= 1;
+}
+
+function treeIsOpen(model, id, treeOpen) {
+  if (!treeOpen || typeof treeOpen.has !== 'function') return treeOpenDefault(model.orchestrators);
+  if (treeOpen.has(id)) return Boolean(treeOpen.get(id));
+  return treeOpenDefault(model.orchestrators);
+}
+
+// Visible display entries in tree order: the orchestrator, then its children
+// while it is open.
+function visibleTree(model, treeOpen = null) {
+  const out = [];
+  for (const node of model.orchestrators || []) {
+    const open = treeIsOpen(model, node.id, treeOpen);
+    out.push({ node, row: node.row, depth: 0, open, index: out.length });
+    if (!open) continue;
+    for (const row of node.children || []) out.push({ node, row, depth: 1, open: true, index: out.length });
+  }
+  return out;
+}
+
+
 // Pure: Herdr snapshot + screens + reports + crew files -> board model.
 // `budget` is the --budget default; `trust` maps crew files to the content
 // hash you allowed (a crew file runs commands, so a new or changed one runs
 // none until you allow it).
 function buildModel({
   snap, agents, screens = {}, reports = {}, events = {}, rss = {}, crewFor = () => null, mem, now, budget = null, trust = {}, tagScope = null,
-  registry = [], hostMem = null, herdrOnline = true, sort = null, showArchived = false,
+  registry = [], hostMem = null, herdrOnline = true, sort = null, showArchived = false, headName = null, headNames = [], taskTitles = {},
 }) {
   const paneById = new Map(snap.panes.map((p) => [p.pane_id, p]));
   const tabById = new Map((snap.tabs || []).map((t) => [t.tab_id, t]));
@@ -317,6 +477,7 @@ function buildModel({
       isNamed,
       labelName: parsed.name,
       role: rep.role || null,
+      parentId: rep.parentId || null,
       about: rep.about || null,
       task: task.v,
       taskSrc: task.src,
@@ -349,6 +510,9 @@ function buildModel({
       owner: null,
       orchestrator: null,
       host: null,
+      pid: null,
+      command: null,
+      hibernated: false,
       mode: 'pane',
       source: 'observed',
       startedAt: null,
@@ -390,6 +554,10 @@ function buildModel({
       target.orchestrator = entry.orchestrator || null;
       target.host = entry.host || null;
       target.role = entry.role || target.role;
+      target.parentId = entry.parentId || target.parentId;
+      target.hibernated = entry.hibernated === true;
+      target.pid = Number.isFinite(entry.pid) ? entry.pid : target.pid;
+      target.command = entry.command || target.command;
       target.startedAt = entry.startedAt || target.startedAt;
       target.logFile = entry.logFile || target.logFile;
       target.threadLink = entry.threadLink || target.threadLink;
@@ -421,6 +589,12 @@ function buildModel({
   // ran, so turning them on does not reshuffle the visible rows.
   const visibleRows = showArchived ? rows : rows.filter((r) => r.archived !== true);
 
+  for (const r of visibleRows) {
+    r.taskLabel = taskLabelFor(r.task, taskTitles);
+    r.taskPath = isPathLike(r.task) ? r.task : null;
+  }
+  const orchestrators = buildTree(visibleRows, { headName, headNames });
+
   const crewChecks = [];
   for (const crew of crews.values()) {
     if (!trusted(crew)) continue;
@@ -434,6 +608,7 @@ function buildModel({
   const primaryCrew = trustedCrews[0] || null;
   return {
     rows: visibleRows,
+    orchestrators,
     crews: all,
     untrusted: all.filter((c) => !trusted(c) && (
       c.checks.length || Object.keys(c.panes).length || c.budget !== null || c.dailyBudget !== null || c.tags !== null
@@ -544,4 +719,4 @@ function toJson(model) {
 
 
 
-Object.assign(module.exports, { BUDGET_PAINT, DEFAULT_TITLES, budgetState, buildModel, fmtCost, fmtCtx, fmtDuration, fmtRam, fmtTokens, headlessRow, isBoardAgent, needsScreen, selectAgents, shortModel, sortRowsByRam, titleTask, toJson, toJsonRows });
+Object.assign(module.exports, { BUDGET_PAINT, DEFAULT_TITLES, ORCH_ROLES, TASK_LABEL_MAX, blockedChildren, budgetState, buildModel, buildTree, fmtCost, fmtCtx, fmtDuration, fmtRam, fmtTokens, headNameSet, headlessRow, isBoardAgent, isOrchestratorRow, isPathLike, loadTaskTitles, needsScreen, orchestratorSummary, selectAgents, shortModel, sortRowsByRam, taskLabelFor, taskTitlesFrom, titleTask, toJson, toJsonRows, treeIsOpen, treeOpenDefault, visibleTree });

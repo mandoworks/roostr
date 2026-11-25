@@ -1,14 +1,17 @@
-example crew ● 2 working · ○ 1 idle · ◼ 1 blocked · ✓ 1 done 14:30 load 1.50 1.25 1.00 <build>
+1 orchestrator · 5 workers example crew ● 2 working · ○ 1 idle · ◼ 1 blocked · ✓ 1 done 14:30 load 1.50 1.25 1.00
 ● Always  ○ Never
 ◼ 1 BLOCKED: copy 30s
 ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-   owner  worker model     eff state          ctx tokens  cost  ram task line
-▾ ━━━━━━ example-app ━━━━━━  4 workers
-🟦 docs   w1:p1  opus      med ○ idle 4m      17%    34K $2.03 1.5G write the API guide  REPORT READY   GREEN 
-🟩 api    w1:p2  ?         ?   ● working 27m  18% 208.4K $2.17 640M
-   fix the login timeout bug in the session middleware
-🟨 tests  w1:p3  from-crew ?   ● working ≥41m 34% 340.9K     ?    ? flaky suite triage
-🟪 helper w1:p4  ?         ?   ✓ done 1h05      ?      ?     ?    ? ?
-▾ ━━━━━━ site ━━━━━━  1 worker  ◼ 1 blocked
-🟧 copy   w2:p1  ?         ?   ◼ blocked 30s    ?      ?     ?    ? landing page draft
+state                owner                        worker      model     eff  ram  cost ctx tokens    task line
+▾ ● working 0s · hb 0s head-honcho · head-honcho […  5 workers · 1 blocked/failed ?         ?      ?     ?
+   └ ○ idle 4m            docs                         w1:p1       opus      med 1.5G $2.03 17%    34K 🟦
+   write the API guide  REPORT READY   GREEN 
+   └ ● working 27m        api                          w1:p2       ?         ?   640M $2.17 18% 208.4K 🟩
+   fix the login timeout bug in the session middle…
+   └ ● working ≥41m       tests                        w1:p3       from-crew ?      ?     ? 34% 340.9K 🟨
+   flaky suite triage
+   └ ✓ done 1h05          helper                       w1:p4       ?         ?      ?     ?   ?      ? 🟪
+   ?
+   └ ◼ blocked 30s        copy                         w2:p1       ?         ?      ?     ?   ?      ? 🟧
+   landing page draft
 5 workers  ● 2 working  ○ 1 idle  ◼ 1 blocked  ✓ 1 done  ? unknown  ≥ since board saw it  tinted = read from screen

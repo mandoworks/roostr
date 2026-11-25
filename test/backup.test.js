@@ -233,7 +233,7 @@ test('board: the backups view shows each workspace, its versions and the preview
   ui.setColor(false);
   const st = { list: backup.listBackups(dir), sel: 0, ver: 0, confirm: true, status: null };
   const out = board.render(m, { width: 110, backups: st });
-  assert.match(out, /backups {2}↑↓ workspace/);
+  assert.match(out, /backups {2}viewer layouts \(Herdr, optional\) · ↑↓ workspace/);
   assert.match(out, /▸ app \(w1\) {2}2t 5p 2a {2}\[1:5m\]/);
   assert.match(out, /restore app · 2 tabs, 5 Herdr panes, 2 agents · layout even · y to confirm, any other key cancels/);
   assert.match(out, /docs \(claude\)/);

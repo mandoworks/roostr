@@ -432,6 +432,7 @@ function helpLines(menu, sources, width = 100) {
     move: ['MOVE', [
       ['↑↓ jk', 'select a worker'],
       ['click', 'select a row · double click focuses · id copies'],
+      ['right click', 'menu: viewer, log, resume, id, approvals, kill'],
       ['f', 'focus: Herdr viewer (optional)'],
       ['y', 'copy worker id'],
       ['e', 'edit the task line'],
@@ -463,7 +464,7 @@ function helpLines(menu, sources, width = 100) {
       ['M', 'sort rows by RAM, heaviest first'],
       ['u', 'install the offered update'],
       ['r', 'refresh now'],
-      ['R', 'backups: check what is saved, rebuild a workspace'],
+      ['R / B', 'backups: viewer layouts (Herdr, optional), restore a session'],
       ['X', 'respawn this workspace, resuming every session'],
       ['L', 'log: reopen a recent session after its tab closed'],
       ['o', 'options: tokscale, compaction, settings'],
@@ -714,8 +715,8 @@ function refreshBackups(st) {
 // version drawn out (tabs, splits, Herdr panes, agents) so it can be checked by eye
 // before anything is closed. r then y rebuilds it as "<label> *restored".
 function backupLines(st, width, now = Date.now()) {
-  const lines = [`${bold(C.title('backups'))}  ${C.dim('↑↓ workspace · ←→ version · p layout · r restore · esc close')}`];
-  lines.push(C.dim(`layout: ${st.layout || 'even'} · Herdr panes share the space evenly unless you keep the saved shape`));
+  const lines = [`${bold(C.title('backups'))}  ${C.dim('viewer layouts (Herdr, optional) · ↑↓ workspace · ←→ version · p layout · r restore · esc close')}`];
+  lines.push(C.dim(`layout: ${st.layout || 'even'} · Herdr panes share the space evenly unless you keep the saved shape · Sessions resumes after a closed tab`));
   if (!st.list.length) {
     lines.push(C.dim('No backups yet. The board saves one for every workspace with an agent, on each refresh.'));
     return lines;
@@ -2435,6 +2436,78 @@ function orchestrateKey(st, key, model = null) {
 }
 
 
+// ------------------------------------------------------------- context menu
+// Button 2 opens this menu. Every action is worker scoped; a server side
+// action (approvals) does not need a worker at all.
+const CONTEXT_ITEMS = [
+  { key: 'o', action: 'open-viewer', label: 'Open viewer', needsSession: true },
+  { key: 't', action: 'tail-log', label: 'Tail log' },
+  { key: 'r', action: 'copy-resume', label: 'Copy resume', needsSession: true },
+  { key: 'y', action: 'copy-id', label: 'Copy id' },
+  { key: 'a', action: 'approvals', label: 'Approvals' },
+  { key: 'k', action: 'kill', label: 'Kill' },
+];
+
+// The read half of a kill check: a record owns a pid and the exact command it
+// was started with. A stale or reused pid must not be signalled on trust alone.
+function canKill(row) {
+  if (!row) return { ok: false, reason: 'no worker' };
+  if (String(row.kind) === 't3' && row.hibernated === true) return { ok: false, reason: 'dormant t3 thread' };
+  if (!Number.isFinite(row.pid)) return { ok: false, reason: 'no pid on record' };
+  if (!row.command) return { ok: false, reason: 'no command on record' };
+  return { ok: true };
+}
+
+// The write half, injectable for tests. A pid that is gone, or whose command
+// line no longer contains the recorded command, is refused.
+function verifyProcess(row, deps = {}) {
+  const base = canKill(row);
+  if (!base.ok) return base;
+  const alive = deps.alive || ((pid) => {
+    try { process.kill(pid, 0); return true; } catch { return false; }
+  });
+  const commandOf = deps.commandOf || ((pid) => {
+    try {
+      return fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0/g, ' ').trim();
+    } catch {
+      try {
+        return execFileSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8' }).trim();
+      } catch {
+        return null;
+      }
+    }
+  });
+  if (!alive(row.pid)) return { ok: false, reason: `pid ${row.pid} is not running` };
+  const command = commandOf(row.pid);
+  if (!command) return { ok: false, reason: `cannot read the command of pid ${row.pid}` };
+  if (!command.includes(row.command)) return { ok: false, reason: 'pid command does not match the record' };
+  return { ok: true };
+}
+
+// The menu itself, drawn inside the frame so it never floats over the cursor.
+function contextMenuLines(menu, model, width, target = null) {
+  // The caller passes the tree entry's row: a menu index is tree order, which
+  // can differ from the flat rows order.
+  const row = target || (model && model.rows ? model.rows[menu && menu.index] : null);
+  const lines = [];
+  const hits = [];
+  const head = row ? `${ui.clean(row.name)} ${C.dim(`· ${row.paneId}`)}` : C.dim('no worker');
+  lines.push(`${bold(C.cyan('menu'))}  ${head}`);
+  const killState = canKill(row);
+  for (const item of CONTEXT_ITEMS) {
+    let disabled = null;
+    if (item.action === 'kill' && !killState.ok) disabled = killState.reason;
+    else if (item.needsSession && !(row && row.session)) disabled = 'no session to resume';
+    const text = `[${item.key}] ${item.label}${disabled ? ` · ${disabled}` : ''}`;
+    const y = lines.length;
+    lines.push(disabled ? C.dim(`  ${text}`) : `  ${C.text(text)}`);
+    hits.push({ action: `ctx:${item.action}`, index: menu && menu.index, y, x0: 0, x1: Math.max(0, width - 1), disabled: Boolean(disabled) });
+  }
+  lines.push(C.dim('  esc close'));
+  return { lines, hits };
+}
+
+
 // ---------------------------------------------------------------- approvals
 // The `[A approvals]` tab. It reads the shared approvals queue the orchestrator
 // writes (src/approvals.js, owned by the approvals package) straight from the
@@ -2442,8 +2515,17 @@ function orchestrateKey(st, key, model = null) {
 // to be present. `routine` approvals can be decided from the local TUI; a
 // `big-decision` approval needs the web passkey and is refused here.
 
-function approvalsFile() {
-  return process.env.ROOSTR_APPROVALS_FILE || path.join(state.stateDir(), 'approvals.json');
+// The engine's own resolution: ROOSTR_APPROVALS / CREW_BOARD_APPROVALS, then
+// the state dir. ROOSTR_APPROVALS_FILE is honoured when set (older tests and
+// callers point at a fixture that way).
+function approvalsFile(opts = {}) {
+  if (opts && opts.file) return opts.file;
+  if (process.env.ROOSTR_APPROVALS_FILE) return process.env.ROOSTR_APPROVALS_FILE;
+  try {
+    return require('../approvals').approvalsFile(opts.options || {});
+  } catch {
+    return path.join(state.stateDir(), 'approvals.json');
+  }
 }
 
 function loadApprovals(file = approvalsFile()) {
@@ -2454,15 +2536,30 @@ function loadApprovals(file = approvalsFile()) {
 // Pending first (oldest first, so the queue is FIFO), then decided items. The
 // cursor also walks the suggestion section appended below the queue.
 function approvalState(list, opts = {}) {
-  const items = (Array.isArray(list) ? list.slice() : loadApprovals());
+  const explicit = (opts && opts.file) || process.env.ROOSTR_APPROVALS_FILE || null;
+  const file = explicit || approvalsFile(opts);
+  const options = explicit
+    ? (path.basename(file) === 'approvals.json'
+      ? { dir: path.dirname(file) }
+      : { env: { ...process.env, ROOSTR_APPROVALS: file, ROOSTR_STATE_DIR: path.dirname(file) } })
+    : {};
+  let loaded = list;
+  if (!Array.isArray(loaded)) {
+    try {
+      const mod = require('../approvals');
+      mod.expireStaleApprovals(Date.now(), options);
+      loaded = mod.loadApprovals(options);
+    } catch {
+      loaded = loadApprovals(file);
+    }
+  }
+  const items = (Array.isArray(loaded) ? loaded.slice() : []);
   items.sort((a, b) => {
     const pa = a && a.status === 'pending' ? 0 : 1;
     const pb = b && b.status === 'pending' ? 0 : 1;
     if (pa !== pb) return pa - pb;
     return String(a && a.requestedAt || '').localeCompare(String(b && b.requestedAt || ''));
   });
-  const file = (opts && opts.file) || approvalsFile();
-  const options = { dir: path.dirname(file) };
   let suggestions = [];
   try {
     suggestions = require('../approval-suggestions').list(options);
@@ -2545,7 +2642,11 @@ function approvalAction(st, id, decision, opts = {}) {
   // Route through the engine so the decision log, hibernated-worker resume and
   // T3 thread reply all happen exactly as they do on the Web path.
   const approvals = require('../approvals');
-  const options = { dir: path.dirname((st && st.file) || approvalsFile()) };
+  const options = (st && st.options) || (st && st.file
+    ? (path.basename(st.file) === 'approvals.json'
+      ? { dir: path.dirname(st.file) }
+      : { env: { ...process.env, ROOSTR_APPROVALS: st.file, ROOSTR_STATE_DIR: path.dirname(st.file) } })
+    : {});
   const item = approvals.getApproval(id, options);
   if (!item) return { ok: false, reason: 'approval not found' };
   if (item.status !== 'pending') return { ok: false, reason: `already ${item.status}` };
@@ -3104,4 +3205,4 @@ function skillKey(st, key, deps = {}) {
 }
 
 
-Object.assign(module.exports, { AGENT_COLOUR, EIGHTHS, EFFORT_BY_TIER, GRILL_MODES, KIND_EFFORTS, LOG_KINDS, MODEL_COLUMNS, MODEL_GAP, MODEL_LIMIT, MODEL_NAME_MAX, MODEL_ROUTE_MIN_RUNS, MODEL_ROUTE_SORTS, ORCHESTRATE_TABS, ORCH_WINDOWS, ROLE_EFFORTS, SETUP_ROWS, SPAWN_DIRECT_TOOLS, SPAWN_EFFORTS, SPAWN_FIELDS, SPAWN_HOSTS, SPAWN_T3_FIELDS, SPAWN_TOOLS, TASK_KIND_ROWS, agentPaint, apportion, approvalAction, approvalLines, approvalState, approvalSuggestionAction, approvalsFile, backupAgo, backupLines, cloneConfig, collectModels, configRouteRows, cycleValue, daemonLines, detailBox, disabledCandidates, discoverPlanDirs, findTokscale, fmtReset, headLines, helpLines, hourChart, isKnownTaskKind, loadApprovals, loadPendingSpawnTasks, loadPlanTasks, logAgo, logViewLines, modelCells, modelLayout, modelPaint, modelRouteCost, modelRouteKey, modelRouteLastUsed, modelRouteLines, modelRoutePins, modelRouteRationale, modelRouteRows, modelRouteState, modelRouteTargets, modelRouteVisible, modelShareLines, modelStatLine, modelTableLines, optionsLines, orchestrateKey, orchestrateLines, orchestrateState, paceCell, paceLine, providerOf, providers, rebuildSummaryInPlace, refreshBackups, refreshSkillState, resolveRepoRoot, routeNormalize, saveTaskOverride, setupApplyEdit, setupCycle, setupEnter, setupKey, setupLines, setupReady, setupSpace, setupState, shortDir, skillKey, skillLines, skillState, skillTargets, sourcesOf, spawnBadge, spawnCycleField, spawnCycleValue, spawnFieldLabel, spawnFields, spawnKey, spawnLaunch, spawnLines, spawnModelChoices, spawnModelsByTool, spawnState, spawnTaskFile, spawnValues, summaryModelStats, summaryRouteRows, t3EffortOptions, t3IsAvailable, t3ProviderChoices, taskKindOf, todayLines, tokensOf, workspaceRows });
+Object.assign(module.exports, { AGENT_COLOUR, CONTEXT_ITEMS, EIGHTHS, EFFORT_BY_TIER, GRILL_MODES, KIND_EFFORTS, LOG_KINDS, MODEL_COLUMNS, MODEL_GAP, MODEL_LIMIT, MODEL_NAME_MAX, MODEL_ROUTE_MIN_RUNS, MODEL_ROUTE_SORTS, ORCHESTRATE_TABS, ORCH_WINDOWS, ROLE_EFFORTS, SETUP_ROWS, SPAWN_DIRECT_TOOLS, SPAWN_EFFORTS, SPAWN_FIELDS, SPAWN_HOSTS, SPAWN_T3_FIELDS, SPAWN_TOOLS, TASK_KIND_ROWS, agentPaint, apportion, approvalAction, approvalLines, approvalState, approvalSuggestionAction, approvalsFile, backupAgo, backupLines, canKill, cloneConfig, collectModels, configRouteRows, contextMenuLines, cycleValue, daemonLines, detailBox, disabledCandidates, discoverPlanDirs, findTokscale, fmtReset, headLines, helpLines, hourChart, isKnownTaskKind, loadApprovals, loadPendingSpawnTasks, loadPlanTasks, logAgo, logViewLines, modelCells, modelLayout, modelPaint, modelRouteCost, modelRouteKey, modelRouteLastUsed, modelRouteLines, modelRoutePins, modelRouteRationale, modelRouteRows, modelRouteState, modelRouteTargets, modelRouteVisible, modelShareLines, modelStatLine, modelTableLines, optionsLines, orchestrateKey, orchestrateLines, orchestrateState, paceCell, paceLine, providerOf, providers, rebuildSummaryInPlace, refreshBackups, refreshSkillState, resolveRepoRoot, routeNormalize, saveTaskOverride, setupApplyEdit, setupCycle, setupEnter, setupKey, setupLines, setupReady, setupSpace, setupState, shortDir, skillKey, skillLines, skillState, skillTargets, sourcesOf, spawnBadge, spawnCycleField, spawnCycleValue, spawnFieldLabel, spawnFields, spawnKey, spawnLaunch, spawnLines, spawnModelChoices, spawnModelsByTool, spawnState, spawnTaskFile, spawnValues, summaryModelStats, summaryRouteRows, t3EffortOptions, t3IsAvailable, t3ProviderChoices, taskKindOf, todayLines, tokensOf, verifyProcess, workspaceRows });

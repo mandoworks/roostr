@@ -298,6 +298,17 @@ function runLive(opts) {
   let pendingApprovals = 0; // pending items, so the tab appears when the queue is not empty
   let spawn = null;     // spawnState while the [S spawn] drawer is open
   let skillsDrawer = null; // skillState while the [K skills] drawer is open
+  let contextMenu = null; // { index } while a right-click menu is open
+  // Orchestrators are folded by explicit choice; the model decides the default
+  // (single orchestrator open, several folded).
+  const treeOpen = new Map();
+
+  const treeEntries = () => (model ? _model.visibleTree(model, treeOpen) : []);
+  const selectedEntry = () => treeEntries()[selected] || null;
+  const selectedRow = () => {
+    const e = selectedEntry();
+    return e ? e.row : null;
+  };
 
   const shownProvider = () => {
     const all = _views.providers(model && model.limits);
@@ -323,7 +334,7 @@ function runLive(opts) {
       subview: prov ? shownSubview(prov) : null,
       hasSubviews: sources.length > 1,
       trust: Boolean(model && model.untrusted && model.untrusted.length),
-      approvals: Boolean(approvals) || pendingApprovals > 0,
+      approvals: true,
       spawn: true,
       skills: true,
       notice: notice || null,
@@ -335,17 +346,19 @@ function runLive(opts) {
 
   const draw = () => {
     if (!model) return;
+    const entries = treeEntries();
     if (selectedPane) {
-      const i = model.rows.findIndex((r) => r.paneId === selectedPane);
+      const i = entries.findIndex((e) => e.row && e.row.paneId === selectedPane);
       if (i >= 0) selected = i;
     }
-    selected = Math.max(0, Math.min(selected, model.rows.length - 1));
-    selectedPane = model.rows[selected] ? model.rows[selected].paneId : null;
+    selected = Math.max(0, Math.min(selected, entries.length - 1));
+    selectedPane = entries[selected] && entries[selected].row ? entries[selected].row.paneId : null;
     hits = [];
     const prov = shownProvider();
     let frame = _render.render(model, {
       width: out.columns || 100, height: out.rows || 0, error, view: opts.view, menu: menu(), selected, edit, hits, folded,
       provider: prov, subview: prov ? shownSubview(prov) : null, help, detail, today, metric, backups, logView, setup, headPicker, options, orchestrate, approvals, spawn, skills: skillsDrawer,
+      treeOpen, contextMenu,
     });
     // The collapsible log-tail split is composited over the bottom of the frame.
     if (logTail) {
@@ -433,7 +446,7 @@ function runLive(opts) {
 
   // Enter / l: open, follow or collapse the log-tail split for the selected row.
   const toggleLogTail = () => {
-    const row = model && model.rows[selected];
+    const row = selectedRow();
     if (!row) {
       flash('no worker selected');
       return;
@@ -449,9 +462,62 @@ function runLive(opts) {
     draw();
   };
 
+  // Open an on-demand Herdr viewer pane resuming the worker. Closing that pane
+  // detaches it; the worker itself is never touched. Without Herdr the resume
+  // command is copied and the flash says so.
+  const openSelectedViewer = async () => {
+    const row = selectedRow();
+    if (!row) return flash('no worker selected');
+    if (!row.session) return flash('no session to open; the worker has no resume handle', 3500);
+    if (!(await herdr.isAvailable())) {
+      const command = activeSessions.resumeCommand(row.kind, row.session);
+      copyToClipboard(command);
+      return flash(`Herdr is not available; copied ${command}`, 4500);
+    }
+    try {
+      await herdr.openViewerPane({ id: row.paneId, sessionId: row.session, tool: row.kind, cwd: row.cwd });
+      flash('viewer opened · close the pane to detach', 3500);
+    } catch (e) {
+      flash(`viewer failed: ${(e && e.message ? e.message : String(e)).split('\n')[0]}`, 4000);
+    }
+  };
+
+  // Kill: only when the recorded pid is alive and still runs the recorded
+  // command. A T3 thread is a daemon-side object with no local pid.
+  const killSelected = () => {
+    const row = selectedRow();
+    if (!row) return flash('no worker selected');
+    const verdict = _views.verifyProcess(row);
+    if (!verdict.ok) return flash(`kill refused: ${verdict.reason}`, 4000);
+    try {
+      process.kill(row.pid, 'SIGTERM');
+      flash(`killed ${row.paneId} (pid ${row.pid})`, 3000);
+    } catch (e) {
+      flash(`kill failed: ${(e && e.message ? e.message : String(e)).split('\n')[0]}`, 4000);
+    }
+    tick();
+  };
+
+  const runContextAction = (action) => {
+    const row = selectedRow();
+    if (!row && action !== 'approvals') {
+      contextMenu = null;
+      draw();
+      return flash('no worker selected');
+    }
+    if (action !== 'open-viewer') contextMenu = null;
+    if (action === 'open-viewer') { contextMenu = null; openSelectedViewer(); }
+    else if (action === 'tail-log') toggleLogTail();
+    else if (action === 'copy-resume') act('copy-command');
+    else if (action === 'copy-id') act('copy-id');
+    else if (action === 'approvals') toggleApprovals();
+    else if (action === 'kill') killSelected();
+    draw();
+  };
+
   // i: hand the terminal to the worker's native CLI and resume it in place.
   const attachSelected = () => {
-    const row = model && model.rows[selected];
+    const row = selectedRow();
     if (!row) {
       flash('no worker selected');
       return;
@@ -624,7 +690,7 @@ function runLive(opts) {
   };
 
   const recoverPane = async () => {
-    const row = model && model.rows[selected];
+    const row = selectedRow();
     if (!row) {
       flash('no worker selected');
       return;
@@ -805,7 +871,7 @@ function runLive(opts) {
   };
 
   const act = (action) => {
-    const row = model && model.rows[selected];
+    const row = selectedRow();
     if (action === 'tags') remember('tags', cycle(_render.TAG_MODES, opts.tags || 'label'));
     else if (action === 'view') remember('view', cycle(_render.VIEWS, opts.view));
     else if (action === 'provider') {
@@ -958,17 +1024,27 @@ function runLive(opts) {
     draw();
   };
 
-  // Move the selection up or down, skipping rows in folded workspaces.
-  const step = (dir) => {
-    const rows = model ? model.rows : [];
-    const multiWs = new Set(rows.map((r) => r.workspace)).size > 1;
-    for (let i = selected + dir; i >= 0 && i < rows.length; i += dir) {
-      if (!(multiWs && folded.has(rows[i].workspace))) return select(i);
+  // Enter on an orchestrator folds or unfolds it; on a worker it opens the
+  // log tail.
+  const toggleSelected = () => {
+    const e = selectedEntry();
+    if (e && e.depth === 0) {
+      treeOpen.set(e.node.id, !e.open);
+      draw();
+      return;
     }
+    toggleLogTail();
+  };
+
+  // Move the selection up or down through the visible tree entries.
+  const step = (dir) => {
+    const entries = treeEntries();
+    const next = Math.max(0, Math.min(selected + dir, entries.length - 1));
+    if (next !== selected) select(next);
   };
 
   const saveEdit = async () => {
-    const row = model.rows[selected];
+    const row = selectedRow();
     const text = edit.text;
     edit = null;
     if (row) await herdr.renamePane(row.paneId, _render.editedLabel(row, text)).catch((e) => { error = e.message; });
@@ -983,6 +1059,15 @@ function runLive(opts) {
       else if (e.action === 'backspace') edit.text = Array.from(edit.text).slice(0, -1).join('');
       else if (e.action === 'ignore') return; // arrows and other escapes do nothing while typing
       else edit.text += e.text;
+      draw();
+      return;
+    }
+    if (contextMenu) {
+      if (k === '\x03') return quit();
+      if (k === '\x1b' || k === 'q') { contextMenu = null; draw(); return; }
+      const map = { o: 'open-viewer', t: 'tail-log', r: 'copy-resume', y: 'copy-id', a: 'approvals', k: 'kill' };
+      const hit = map[k];
+      if (hit) { runContextAction(hit); return; }
       draw();
       return;
     }
@@ -1156,7 +1241,7 @@ function runLive(opts) {
     else if (k === 'r') tick();
     else if (k === '\x1b[A' || k === 'k') step(-1);
     else if (k === '\x1b[B' || k === 'j') step(1);
-    else if (k === '\r' || k === 'l') toggleLogTail();
+    else if (k === '\r' || k === 'l') toggleSelected();
     else if (k === 'D') act('detail');
     else if (k === 'i') attachSelected();
     else if (k === 'A') toggleApprovals();
@@ -1179,7 +1264,7 @@ function runLive(opts) {
     else if (k === 'c') act('copy-command');
     else if (k === 'L') act('log');
     else if (k === 'X') act('respawn');
-    else if (k === 'R') act('backups');
+    else if (k === 'R' || k === 'B') act('backups');
     else if (k === 'o') act('options');
     else if (k === 'S') toggleSpawn();
     else if (k === 'K') toggleSkills();
@@ -1190,6 +1275,17 @@ function runLive(opts) {
 
   const onClick = (x, y) => {
     const h = hits.find((r) => r.y === y - 1 && x - 1 >= r.x0 && x - 1 <= r.x1);
+    if (contextMenu) {
+      if (h && typeof h.action === 'string' && h.action.startsWith('ctx:')) {
+        if (h.disabled) { flash(h.action.includes('kill') ? 'kill unavailable' : 'nothing to copy'); return; }
+        if (typeof h.index === 'number') { selected = h.index; selectedPane = null; }
+        runContextAction(h.action.slice(4));
+        return;
+      }
+      contextMenu = null;
+      draw();
+      return;
+    }
     if (help) {
       help = false;
       draw();
@@ -1300,8 +1396,16 @@ function runLive(opts) {
       flash(h.text, 4000);
       return;
     }
+    if (h.action === 'fold-tree') {
+      if (typeof h.index === 'number') selected = h.index;
+      const e = selectedEntry();
+      if (e && e.depth === 0) treeOpen.set(e.node.id, !e.open);
+      selectedPane = null;
+      draw();
+      return;
+    }
     if (h.action === 'copy-id') {
-      const paneId = h.paneId || (model && model.rows[selected] && model.rows[selected].paneId);
+      const paneId = h.paneId || (selectedRow() && selectedRow().paneId);
       if (paneId) {
         copyToClipboard(paneId);
         notice = `copied ${paneId}`;
@@ -1315,8 +1419,8 @@ function runLive(opts) {
       return;
     }
     if (h.action === 'copy-command') {
-      const paneId = h.paneId || (model && model.rows[selected] && model.rows[selected].paneId);
-      const index = model ? model.rows.findIndex((r) => r.paneId === paneId) : -1;
+      const paneId = h.paneId || (selectedRow() && selectedRow().paneId);
+      const index = paneId ? treeEntries().findIndex((e) => e.row && e.row.paneId === paneId) : -1;
       if (index < 0) return;
       selected = index;
       selectedPane = paneId;
@@ -1325,8 +1429,8 @@ function runLive(opts) {
       return;
     }
     if (h.action === 'jump' || h.action === 'row') {
-      const index = typeof h.index === 'number' ? h.index : model.rows.findIndex((r) => r.paneId === h.paneId);
-      const row = model && model.rows[index];
+      const index = typeof h.index === 'number' ? h.index : treeEntries().findIndex((e) => e.row && e.row.paneId === h.paneId);
+      const row = treeEntries()[index] && treeEntries()[index].row;
       if (!row) return;
       const now = Date.now();
       const double = isDoubleClick(lastRowClick, row.paneId, now);
@@ -1340,13 +1444,23 @@ function runLive(opts) {
     if (h.action === 'fold') {
       if (!folded.delete(h.workspace)) folded.add(h.workspace);
       // Keep the selection on a row you can see.
-      const row = model.rows[selected];
+      const row = selectedRow();
       if (row && folded.has(row.workspace)) {
         step(1);
-        if (folded.has(model.rows[selected].workspace)) step(-1);
+        if (folded.has(selectedRow().workspace)) step(-1);
       }
       draw();
     } else act(h.action);
+  };
+
+  // Button 2: open the worker menu on the row under the pointer.
+  const onRightClick = (x, y) => {
+    const h = hits.find((r) => r.y === y - 1 && typeof r.index === 'number' && x - 1 >= r.x0 && x - 1 <= r.x1);
+    if (!h) return;
+    selected = h.index;
+    selectedPane = (treeEntries()[h.index] && treeEntries()[h.index].row && treeEntries()[h.index].row.paneId) || null;
+    contextMenu = { index: h.index, row: (treeEntries()[h.index] || {}).row || null };
+    draw();
   };
 
   const quit = () => {
@@ -1372,6 +1486,7 @@ function runLive(opts) {
       k = k.replace(MOUSE_RE, (all, b, x, y, kind) => {
         const btn = Number(b);
         if (kind === 'M' && btn === 0) onClick(Number(x), Number(y));
+        else if (kind === 'M' && btn === 2) onRightClick(Number(x), Number(y));
         else if (kind === 'M' && btn === 64 && !edit) step(-1);
         else if (kind === 'M' && btn === 65 && !edit && model) step(1);
         return '';
