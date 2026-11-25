@@ -30,6 +30,7 @@ const { EventEmitter } = require('node:events');
 const stateDir = require('./state-dir');
 const runner = require('./runner');
 const t3 = require('./t3');
+const approvePolicy = require('./approve-policy');
 
 const DEFAULT_TTL_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_WAIT_MS = 60 * 1000;
@@ -316,6 +317,7 @@ function decideApproval({
   actorHostScope,
   note,
   grillSpecPath,
+  auto,
   now,
   options = {},
   deps = {},
@@ -349,8 +351,11 @@ function decideApproval({
   item.actorHostScope = actorHostScope ? String(actorHostScope) : null;
   item.decisionNote = note ? String(note) : null;
   if (grillSpecPath) item.grillSpecPath = String(grillSpecPath);
+  if (auto === true) item.auto = true;
   saveApprovals(list, options);
-  appendDecisionLog({ event: 'decision', ...item }, options);
+  const logEntry = { event: 'decision', ...item };
+  if (auto === true) logEntry.auto = true;
+  appendDecisionLog(logEntry, options);
   approvalBus.emit(`decided:${item.id}`, item);
 
   maybeResumeAfterDecision(item, { options, deps });
@@ -666,6 +671,10 @@ const USAGE = [
   '       roostr approval decide <id> --decision approved|denied [--actor <name>] [--auth passkey|token]',
   '       [--role resident-operator] [--host-scope ovh|mac] [--note <text>] [--grill-spec <path>] [--json]',
   '       roostr approval list [--status pending|all] [--json]',
+  '       roostr approval policy list [--json]',
+  '       roostr approval policy add <match> [--prefix] [--allow-denylisted]',
+  '       roostr approval policy remove <id>',
+  '       roostr approval policy enable|disable <id>',
 ].join('\n');
 
 function parseFlags(argv) {
@@ -742,9 +751,32 @@ async function cmdRequest(args, deps, out, err) {
       context: flags.context,
       ttlMs: flags['ttl-ms'],
     }, options);
-    // A worker is parked on the approval while it polls.
-    markWorkerWaitingApproval(approval.agentId, approval, { ...options, hibernated: false });
-    if (flags.json) out.write(`${JSON.stringify(approval, null, 2)}\n`);
+    // The policy may clear it before any human sees it. A policy failure must
+    // never block the real request, so it is entirely best-effort.
+    let result = approval;
+    let auto = null;
+    try {
+      const verdict = approvePolicy.evaluate(approval, options);
+      if (verdict.matched) {
+        auto = decideApproval({
+          id: approval.id,
+          decision: 'approved',
+          actor: `policy:${verdict.rule.id}`,
+          authType: 'token',
+          actorRole: 'resident-operator',
+          note: `auto-approved by policy ${verdict.rule.id}`,
+          auto: true,
+          options,
+        });
+        approvePolicy.bumpStat(verdict.rule.id, 'approved', options);
+        result = auto;
+      }
+    } catch {
+      auto = null;
+    }
+    // Only a request still waiting on a human parks the worker.
+    if (!auto) markWorkerWaitingApproval(approval.agentId, approval, { ...options, hibernated: false });
+    if (flags.json) out.write(`${JSON.stringify(result, null, 2)}\n`);
     else out.write(`${approval.id}\n`);
     return 0;
   } catch (e) {
@@ -853,6 +885,7 @@ async function main(argv = [], deps = {}) {
   if (sub === 'wait') return cmdWait(rest, deps, out, err);
   if (sub === 'decide') return cmdDecide(rest, deps, out, err);
   if (sub === 'list') return cmdList(rest, deps, out, err);
+  if (sub === 'policy') return approvePolicy.main(rest, deps);
   err.write(`roostr approval: unknown subcommand ${sub}\n${USAGE}\n`);
   return 2;
 }
