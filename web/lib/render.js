@@ -102,7 +102,18 @@ function anomalyHtml(runs) {
   )}<span class="sr-only"> anomalous runs</span></span>`;
 }
 
-function rowHtml(row) {
+// Cost per pass never travels alone: the number after it is the coverage, the
+// costed runs over all runs. A row with no costed run has nothing to divide, so
+// the cost stays n/a and the coverage reads 0/runs.
+function costCell(row) {
+  const coverage = `${formatInt(row.costRuns)}/${formatInt(row.runs)}`;
+  return `${escapeHtml(formatCost(row.costPerPass))}<span class="note coverage" title="costed runs / all runs"> <span class="sr-only">cost coverage </span>${escapeHtml(
+    coverage
+  )}</span>`;
+}
+
+function rowHtml(row, filters = {}) {
+  const rowFilters = { kind: filters.kind || null, tool: row.tool, effort: row.effort };
   return [
     '<tr>',
     `<td data-label="Rank" class="num rank">${
@@ -113,18 +124,16 @@ function rowHtml(row) {
         ? `<a class="model-link" href="${escapeHtml(row.href)}"><span class="handle">${escapeHtml(row.model)}</span></a>`
         : `<span class="handle">${escapeHtml(row.model)}</span>`
     }${githubHtml(row.githubLogins)}</td>`,
-    `<td data-label="Tool"><a class="row-link" href="${filterHref('/leaderboard', {
-      tool: row.tool,
-      effort: row.effort,
-    })}">${escapeHtml(row.tool)}</a></td>`,
-    `<td data-label="Effort"><a class="row-link" href="${filterHref('/leaderboard', {
-      tool: row.tool,
-      effort: row.effort,
-    })}"><span class="tag">${escapeHtml(row.effort)}</span></a></td>`,
+    `<td data-label="Tool"><a class="row-link" href="${filterHref('/leaderboard', rowFilters)}">${escapeHtml(
+      row.tool
+    )}</a></td>`,
+    `<td data-label="Effort"><a class="row-link" href="${filterHref('/leaderboard', rowFilters)}"><span class="tag">${escapeHtml(
+      row.effort
+    )}</span></a></td>`,
     `<td data-label="Run count" class="num">${escapeHtml(formatInt(row.runs))}</td>`,
     `<td data-label="Pass rate" class="num">${escapeHtml(formatPercent(row.passRate))}</td>`,
     `<td data-label="Anomalies" class="num">${anomalyHtml(row.anomalyRuns)}</td>`,
-    `<td data-label="Cost/pass" class="num">${escapeHtml(formatCost(row.costPerPass))}</td>`,
+    `<td data-label="Cost/pass" class="num">${costCell(row)}</td>`,
     `<td data-label="Signed share" class="num">${escapeHtml(formatPercent(row.verifiedShare))}</td>`,
     `<td data-label="Last run" class="num">${escapeHtml(formatDay(row.lastAt))}</td>`,
     `<td data-label="Confidence"><span class="confidence confidence-${escapeHtml(row.confidence)}">${escapeHtml(row.confidence)}</span></td>`,
@@ -136,6 +145,8 @@ function legendHtml() {
   return [
     '<p class="legend">',
     '<strong>First-try pass</strong> counts a run as passed only when it passed with no rework. ',
+    '<strong>Cost/pass</strong> is total cost divided by costed first-try passes; the number beside it is <strong>costed runs / all runs</strong>, its coverage. ',
+    '<strong>n/a</strong> means no costed run, so there is no cost to divide. ',
     'A row under the minimum run count is <strong>provisional</strong> and always follows the table. ',
     '<strong>Signed share</strong> is the share of the row\'s runs from a key that is verified; it is per key, not per person, and a shared install counts several people on one key. ',
     'An <strong>anomaly</strong> is a run whose duration or rework is outside the normal range; it still counts in the row. ',
@@ -145,7 +156,7 @@ function legendHtml() {
   ].join('');
 }
 
-function tableHtml(rows, caption, sort = DEFAULT_SORT) {
+function tableHtml(rows, caption, sort = DEFAULT_SORT, filters = {}) {
   const th = (label, className, column) =>
     `<th scope="col"${className ? ` class="${className}"` : ''} aria-sort="${ariaSort(sort, column)}">${escapeHtml(
       label
@@ -168,7 +179,7 @@ function tableHtml(rows, caption, sort = DEFAULT_SORT) {
     th('Confidence', '', 'confidence'),
     '</tr></thead>',
     '<tbody>',
-    rows.map(rowHtml).join(''),
+    rows.map((row) => rowHtml(row, filters)).join(''),
     '</tbody>',
     '</table>',
     '</div>',
@@ -197,20 +208,20 @@ function emptyHtml(filtered) {
 function renderPage({
   rows = [],
   provisional = [],
-  filters = { effort: null, tool: null, minRuns: DEFAULT_MIN_RUNS },
-  options = { efforts: [], tools: [] },
+  filters = { kind: null, effort: null, tool: null, minRuns: DEFAULT_MIN_RUNS },
+  options = { efforts: [], tools: [], kinds: [] },
   sort = DEFAULT_SORT,
   generatedAt = new Date().toISOString(),
   signedIn = false,
 } = {}) {
-  const filtered = Boolean(filters.effort || filters.tool || filters.minRuns !== DEFAULT_MIN_RUNS);
-  const body = rows.length ? tableHtml(rows, 'Ranked runs', sort) : emptyHtml(filtered);
+  const filtered = Boolean(filters.kind || filters.effort || filters.tool || filters.minRuns !== DEFAULT_MIN_RUNS);
+  const body = rows.length ? tableHtml(rows, 'Ranked runs', sort, filters) : emptyHtml(filtered);
   const provisionalBlock = provisional.length
     ? [
         '<section class="provisional" aria-labelledby="provisional-heading">',
         `<h2 id="provisional-heading">Provisional (under ${escapeHtml(filters.minRuns)} runs)</h2>`,
         '<p class="note">Shown for direction only. Too few runs to rank against the table.</p>',
-        tableHtml(provisional, 'Provisional runs', sort),
+        tableHtml(provisional, 'Provisional runs', sort, filters),
         '</section>',
       ].join('')
     : '';
@@ -235,6 +246,7 @@ ${skipLink()}
 }</p>
 </header>
 <form class="filters" method="get" action="/user/">
+${filterSelect('kind', 'Kind', options.kinds || [], filters.kind)}
 ${filterSelect('effort', 'Effort', options.efforts || [], filters.effort)}
 ${filterSelect('tool', 'Tool', options.tools || [], filters.tool)}
 <label class="field" for="filter-minRuns">Min runs

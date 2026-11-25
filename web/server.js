@@ -181,6 +181,26 @@ const FOLD_AGGREGATE_SQL = `
 function aggregateQuery(filters, { folds = false } = {}) {
   const where = [];
   const params = [];
+  // Folds carry no kind, so a kind filter leaves nothing for them to add back.
+  // Excluding every fold bucket keeps the split exact instead of mixing an
+  // unfiltered fold with the filtered live rows.
+  if (folds) {
+    if (filters.kind) return { text: `${FOLD_AGGREGATE_SQL} where false`, params };
+    if (filters.effort) {
+      params.push(filters.effort);
+      where.push(`effort = $${params.length}`);
+    }
+    if (filters.tool) {
+      params.push(filters.tool);
+      where.push(`tool = $${params.length}`);
+    }
+    const clause = where.length ? `where ${where.join(' and ')}` : '';
+    return { text: `${FOLD_AGGREGATE_SQL} ${clause}`, params };
+  }
+  if (filters.kind) {
+    params.push(filters.kind);
+    where.push(`pc.kind = $${params.length}`);
+  }
   if (filters.effort) {
     params.push(filters.effort);
     where.push(`effort = $${params.length}`);
@@ -190,7 +210,6 @@ function aggregateQuery(filters, { folds = false } = {}) {
     where.push(`tool = $${params.length}`);
   }
   const clause = where.length ? `where ${where.join(' and ')}` : '';
-  if (folds) return { text: `${FOLD_AGGREGATE_SQL} ${clause}`, params };
   return {
     text: `${AGGREGATE_SQL} ${clause} group by pc.tool, pc.model, pc.effort, g.logins`,
     params,
@@ -644,13 +663,17 @@ function createStore(pool) {
       return retention.foldOnce({ connect: () => pool.connect(), nowMs, days });
     },
     async filterOptions() {
-      const [efforts, tools] = await Promise.all([
+      const [efforts, tools, kinds] = await Promise.all([
         pool.query('select distinct effort from public_contributions order by 1'),
         pool.query('select distinct tool from public_contributions order by 1'),
+        pool.query(
+          "select distinct kind from public_contributions where kind is not null and kind <> '' order by 1"
+        ),
       ]);
       return {
         efforts: efforts.rows.map((r) => r.effort),
         tools: tools.rows.map((r) => r.tool),
+        kinds: kinds.rows.map((r) => r.kind),
       };
     },
     async health() {
@@ -919,7 +942,7 @@ function pageFromStore(store, filters, signedIn = false) {
     async ([raw, folds]) => {
       const { rows, provisional } = rank(raw, { minRuns: filters.minRuns, folds });
       for (const row of [...rows, ...provisional]) row.href = modelPage.modelPath(row.tool, row.model);
-      const options = store.filterOptions ? await store.filterOptions() : { efforts: [], tools: [] };
+      const options = store.filterOptions ? await store.filterOptions() : { efforts: [], tools: [], kinds: [] };
       return renderPage({ rows, provisional, filters, options, generatedAt: new Date().toISOString(), signedIn });
     }
   );
@@ -1148,7 +1171,7 @@ function createServer({
         const filters = patterns.parseFilters(url.searchParams);
         const raw = await store.patterns(filters);
         const ranked = patterns.rankBuckets(raw, { minRuns: filters.minRuns });
-        const options = store.filterOptions ? await store.filterOptions() : { efforts: [], tools: [] };
+        const options = store.filterOptions ? await store.filterOptions() : { efforts: [], tools: [], kinds: [] };
         return sendHtml(
           res,
           200,

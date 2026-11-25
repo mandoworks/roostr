@@ -103,6 +103,26 @@ test('a zero cost is a real value and renders $0.0000', () => {
   assert.equal(formatCost(undefined), 'n/a');
 });
 
+test('a mixed-cost row renders its coverage and the cost definition', () => {
+  const row = buildRow(
+    raw({ runs: 40, first_try_pass: 20, cost_runs: 12, cost_passes: 6, total_cost_usd: 3 }),
+    0
+  );
+  assert.equal(row.costRuns, 12);
+  assert.equal(row.costPerPass, 0.5);
+  const html = renderPage({ rows: [{ ...row, rank: 1 }], filters: { minRuns: 0 } });
+  assert.ok(html.includes('12/40'));
+  assert.ok(html.includes('total cost divided by costed first-try passes'));
+  assert.ok(html.includes('no costed run'));
+});
+
+test('a no-cost row pairs n/a with a zero coverage', () => {
+  const row = buildRow(raw({ cost_runs: 0, total_cost_usd: 0 }), 0);
+  const html = renderPage({ rows: [{ ...row, rank: 1 }], filters: { minRuns: 0 } });
+  assert.ok(html.includes('>n/a<span'));
+  assert.ok(html.includes('0/40'));
+});
+
 test('a bucket follows the same null cost rules', () => {
   const bucket = buildBucket(raw({ cost_runs: 0, total_cost_usd: 0 }), 0);
   assert.equal(bucket.avgCostUsd, null);

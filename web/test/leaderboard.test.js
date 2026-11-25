@@ -11,7 +11,7 @@ const {
   parseFilters,
 } = require('../lib/leaderboard');
 const { escapeHtml, renderPage } = require('../lib/render');
-const { createServer } = require('../server');
+const { createServer, aggregateQuery } = require('../server');
 
 function raw(overrides = {}) {
   return {
@@ -105,12 +105,46 @@ test('minRuns 0 ranks everything', () => {
 });
 
 test('parseFilters defaults and bounds minRuns', () => {
-  assert.deepEqual(parseFilters(new URLSearchParams()), { effort: null, tool: null, minRuns: DEFAULT_MIN_RUNS });
+  assert.deepEqual(parseFilters(new URLSearchParams()), {
+    kind: null,
+    effort: null,
+    tool: null,
+    minRuns: DEFAULT_MIN_RUNS,
+  });
   assert.equal(parseFilters(new URLSearchParams('minRuns=0')).minRuns, 0);
   assert.equal(parseFilters(new URLSearchParams('minRuns=abc')).minRuns, DEFAULT_MIN_RUNS);
   assert.equal(parseFilters(new URLSearchParams('minRuns=-3')).minRuns, DEFAULT_MIN_RUNS);
   assert.equal(parseFilters(new URLSearchParams('effort=low&tool=opencode')).effort, 'low');
   assert.equal(parseFilters(new URLSearchParams(`effort=${'x'.repeat(200)}`)).effort, null);
+});
+
+test('parseFilters accepts a kind and rejects an overlong one', () => {
+  assert.equal(parseFilters(new URLSearchParams('kind=feature')).kind, 'feature');
+  assert.equal(parseFilters(new URLSearchParams('kind=%20bug%20')).kind, 'bug');
+  assert.equal(parseFilters(new URLSearchParams(`kind=${'x'.repeat(200)}`)).kind, null);
+  assert.deepEqual(parseFilters(new URLSearchParams('kind=feature&effort=low&tool=opencode&minRuns=50')), {
+    kind: 'feature',
+    effort: 'low',
+    tool: 'opencode',
+    minRuns: 50,
+  });
+});
+
+test('a kind filter binds the live query and excludes every fold bucket', () => {
+  const live = aggregateQuery({ kind: 'feature', effort: null, tool: null, minRuns: 20 });
+  assert.ok(live.text.includes('pc.kind = $1'));
+  assert.deepEqual(live.params, ['feature']);
+
+  const liveAll = aggregateQuery({ kind: 'feature', effort: 'low', tool: 'opencode', minRuns: 20 });
+  assert.deepEqual(liveAll.params, ['feature', 'low', 'opencode']);
+
+  const folds = aggregateQuery({ kind: 'feature', effort: null, tool: null, minRuns: 20 }, { folds: true });
+  assert.ok(folds.text.includes('where false'));
+  assert.deepEqual(folds.params, []);
+
+  const plainFolds = aggregateQuery({ kind: null, effort: null, tool: 'opencode', minRuns: 20 }, { folds: true });
+  assert.ok(plainFolds.text.includes('tool = $1'));
+  assert.deepEqual(plainFolds.params, ['opencode']);
 });
 
 test('the page carries every column and the beta banner', () => {
@@ -298,4 +332,84 @@ test('a signed-in visitor gets a board link instead of a sign-in prompt', () => 
   assert.ok(html.includes('href="/user/"'));
   assert.equal(html.includes('>Sign in<'), false);
   assert.ok(renderPage({ rows: [] }).includes('>Sign in<'));
+});
+
+test('the filter form carries a Kind select and keeps the active kind', () => {
+  const html = renderPage({
+    rows: [],
+    filters: { kind: 'bug', effort: null, tool: null, minRuns: 20 },
+    options: { efforts: ['low'], tools: ['opencode'], kinds: ['feature', 'bug'] },
+  });
+  assert.ok(html.includes('<select id="filter-kind" name="kind">'));
+  assert.ok(html.includes('value="bug" selected'));
+  assert.ok(html.indexOf('value="bug" selected') < html.indexOf('value="feature"'));
+  assert.ok(html.includes('>All kinds</option>'));
+});
+
+test('a kind filter link returns only that kind', async () => {
+  const rows = [
+    raw({ model: 'feature-model', kind: 'feature' }),
+    raw({ model: 'bug-model', kind: 'bug' }),
+  ];
+  const store = {
+    async leaderboard(filters) {
+      return rows.filter((row) => !filters.kind || row.kind === filters.kind);
+    },
+    async folds() {
+      return [];
+    },
+    async filterOptions() {
+      return { efforts: ['low'], tools: ['opencode'], kinds: ['bug', 'feature'] };
+    },
+    async health() {
+      return true;
+    },
+  };
+  const server = createServer({ store });
+  const port = await once(server);
+  try {
+    const page = await get(port, '/leaderboard?kind=feature&minRuns=0');
+    assert.equal(page.status, 200);
+    assert.ok(page.text.includes('feature-model'));
+    assert.equal(page.text.includes('bug-model'), false);
+    assert.ok(page.text.includes('value="feature" selected'));
+
+    const json = await get(port, '/api/leaderboard?kind=feature&minRuns=0');
+    const body = JSON.parse(json.text);
+    assert.equal(body.filters.kind, 'feature');
+    assert.deepEqual(body.rows.map((row) => row.model), ['feature-model']);
+
+    const bug = await get(port, '/leaderboard?kind=bug&minRuns=0');
+    assert.ok(bug.text.includes('bug-model'));
+    assert.equal(bug.text.includes('feature-model'), false);
+  } finally {
+    server.close();
+  }
+});
+
+test('minRuns=50 labels the provisional block under 50 runs', async () => {
+  const store = {
+    async leaderboard() {
+      return [raw({ model: 'rare', runs: 10, first_try_pass: 5 })];
+    },
+    async folds() {
+      return [];
+    },
+    async filterOptions() {
+      return { efforts: ['low'], tools: ['opencode'], kinds: [] };
+    },
+    async health() {
+      return true;
+    },
+  };
+  const server = createServer({ store });
+  const port = await once(server);
+  try {
+    const page = await get(port, '/leaderboard?minRuns=50');
+    assert.equal(page.status, 200);
+    assert.ok(page.text.includes('Provisional (under 50 runs)'));
+    assert.ok(page.text.includes('Provisional rows are under 50 runs'));
+  } finally {
+    server.close();
+  }
 });
