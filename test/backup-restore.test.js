@@ -131,7 +131,7 @@ test('backup writes a dated dump, 0600 in a 0700 directory', () => {
   assert.equal(r.status, 0, r.stderr);
   const names = dumps(box);
   assert.equal(names.length, 1);
-  assert.match(names[0], /^roostr_web-\d{8}T\d{6}Z\.dump$/);
+  assert.match(names[0], /^roostr_web-\d{8}T\d{6}Z-scheduled\.dump$/);
   assert.equal(modes(box, names[0]), 0o600);
   assert.equal(fs.statSync(box.backups).mode & 0o777, 0o700);
   assert.match(calls(box), /docker exec infisical-postgres-1 pg_dump --format=custom/);
