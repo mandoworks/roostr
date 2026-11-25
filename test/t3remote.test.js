@@ -314,7 +314,9 @@ test('spawnHeadless: records the remote host and mapped cwd, worker pid is ssh',
 
 function writeTaskFile(dir, task) {
   const file = path.join(dir, 'tasks.json');
-  fs.writeFileSync(file, JSON.stringify({ version: 1, tasks: [task] }));
+  const raw = { version: 1, tasks: [task] };
+  raw.approval = { approved: true, hash: tasks.planHash(raw) };
+  fs.writeFileSync(file, JSON.stringify(raw));
   return file;
 }
 

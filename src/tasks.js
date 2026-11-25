@@ -10,6 +10,7 @@
 const fs = require('fs');
 const path = require('path');
 const { execFile } = require('child_process');
+const crypto = require('node:crypto');
 const advisor = require('./advisor');
 const config = require('./config');
 const crewfile = require('./crewfile');
@@ -25,6 +26,7 @@ const STATUSES = ['pending', 'working', 'done', 'blocked'];
 const USAGE = [
   'usage: roostr tasks [--file <path>] [--crew <file>] [--json]',
   '       roostr tasks dispatch [--file <path>] [--root <dir>] [--dry-run] [--json]',
+  '       roostr tasks approve [--file <path>] [--by <name>] [--json]',
   '       roostr tasks verify <task-id> [--file <path>] [--json]',
 ].join('\n');
 
@@ -45,6 +47,47 @@ function load(file = taskFile()) {
   const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('task list must be a JSON object');
   return raw;
+}
+
+// A plan is approved for an exact content hash. Any edit after approval drops
+// the gate until it is approved again, so a changed brief cannot ride an old
+// approval. The approval block itself is excluded from the hash.
+function planHash(raw) {
+  const body = { ...(raw || {}) };
+  delete body.approval;
+  return crypto.createHash('sha256').update(JSON.stringify(body)).digest('hex');
+}
+
+function approvalStatus(raw) {
+  const approval = raw && raw.approval;
+  if (!approval || approval.approved !== true) return { ok: false, reason: 'plan not approved' };
+  if (approval.hash !== planHash(raw)) return { ok: false, reason: 'plan changed since approval' };
+  return { ok: true, approval };
+}
+
+async function approve(argv = [], deps = {}) {
+  const stdout = deps.stdout || process.stdout;
+  const stderr = deps.stderr || process.stderr;
+  const file = flagValue(argv, '--file') || deps.file || taskFile();
+  const by = flagValue(argv, '--by') || process.env.ROOSTR_ACTOR || 'orchestrator';
+  let raw;
+  try {
+    raw = load(file);
+  } catch (e) {
+    stderr.write(`roostr tasks: ${e.message}\n`);
+    return 1;
+  }
+  const hash = planHash(raw);
+  raw.approval = { approved: true, by: text(by, 80) || 'orchestrator', at: new Date().toISOString(), hash };
+  try {
+    state.writeJson(file, raw);
+  } catch (e) {
+    stderr.write(`roostr tasks: could not write ${file}: ${e.message}\n`);
+    return 1;
+  }
+  if (argv.includes('--json')) stdout.write(`${JSON.stringify(raw.approval, null, 2)}\n`);
+  else stdout.write(`approved ${path.basename(file)} by ${raw.approval.by} (${hash.slice(0, 12)})\n`);
+  return 0;
 }
 
 function validate(raw, options = {}) {
@@ -374,6 +417,17 @@ async function dispatch(argv = [], deps = {}) {
   const done = new Set(checked.tasks.filter((t) => t.status === 'done').map((t) => t.id));
   const ready = checked.tasks.filter((t) => t.status === 'pending' && (t.depends_on || []).every((d) => done.has(d)));
 
+  // A dispatch wave is gated on the plan the human actually read. `--force`
+  // exists for a repair run, and says so.
+  const gate = approvalStatus(raw);
+  const forced = argv.includes('--force') || deps.forceApproval === true;
+  if (!forced && !gate.ok && ready.length) {
+    for (const t of ready) stderr.write(`roostr tasks: blocked ${t.id}: ${gate.reason}\n`);
+    stderr.write('roostr tasks: run `roostr tasks approve` after review, or add --force\n');
+    return 3;
+  }
+  if (forced && !gate.ok) stderr.write(`roostr tasks: warning: ${gate.reason}, dispatching anyway\n`);
+
   const results = [];
   for (const t of ready) {
     const worktree = path.join(root, t.id);
@@ -555,6 +609,7 @@ async function verifyTask(argv = [], deps = {}) {
 function main(argv = []) {
   const sub = argv[0];
   if (sub === 'dispatch') return dispatch(argv.slice(1));
+  if (sub === 'approve') return approve(argv.slice(1));
   if (sub === 'verify') return verifyTask(argv.slice(1));
   if (argv.includes('-h') || argv.includes('--help')) {
     process.stdout.write(`${USAGE}\n`);
@@ -586,6 +641,6 @@ function main(argv = []) {
 }
 
 module.exports = {
-  TASK_FILE, STATUSES, USAGE, taskFile, load, validate, applyOverrides, enrich, formatTable, flagValue, main,
+  TASK_FILE, STATUSES, USAGE, taskFile, load, validate, planHash, approvalStatus, approve, applyOverrides, enrich, formatTable, flagValue, main,
   execFileP, normalizeOwn, checkOwns, changedFiles, dispatch, verifyTask, resolveSkills, buildTaskPrompt,
 };

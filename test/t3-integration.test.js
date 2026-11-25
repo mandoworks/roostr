@@ -492,7 +492,7 @@ test('watchStart returns the first provider failure and gives up quietly', async
 
 function writeTaskFile(dir) {
   const file = path.join(dir, 'tasks.json');
-  fs.writeFileSync(file, JSON.stringify({
+  const raw = {
     version: 1,
     tasks: [{
       id: 'mac-doc',
@@ -504,7 +504,9 @@ function writeTaskFile(dir) {
       tool: 't3',
       status: 'pending',
     }],
-  }));
+  };
+  raw.approval = { approved: true, hash: require('../src/tasks').planHash(raw) };
+  fs.writeFileSync(file, JSON.stringify(raw));
   return file;
 }
 

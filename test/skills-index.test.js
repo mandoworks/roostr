@@ -58,7 +58,8 @@ function fakeConfig(overrides = {}) {
 
 function taskFile(doc) {
   const file = path.join(root, `tasks-${Math.random().toString(36).slice(2)}.json`);
-  fs.writeFileSync(file, JSON.stringify(doc, null, 2));
+  const raw = { ...doc, approval: { approved: true, hash: tasks.planHash(doc) } };
+  fs.writeFileSync(file, JSON.stringify(raw, null, 2));
   return file;
 }
 

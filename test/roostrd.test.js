@@ -345,7 +345,9 @@ test('resumeArgs: maps each tool to its session flag', () => {
 
 function writeTaskFile(name, tasksList) {
   const file = path.join(tmpDir(`tasks-${name}`), 'tasks.json');
-  fs.writeFileSync(file, JSON.stringify({ version: 1, tasks: tasksList }, null, 2));
+  const raw = { version: 1, tasks: tasksList };
+  raw.approval = { approved: true, hash: tasks.planHash(raw) };
+  fs.writeFileSync(file, JSON.stringify(raw, null, 2));
   return file;
 }
 
