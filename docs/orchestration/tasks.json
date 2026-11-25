@@ -299,6 +299,55 @@
       "depends_on": [
         "pkg-p3-t3-backend-adapter"
       ]
+    },
+    {
+      "id": "pkg-p3-approval-policy",
+      "title": "Add a deterministic routine auto-approval policy",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p3-approval-policy.md",
+      "report": "docs/orchestration/reports/pkg-p3-approval-policy.md",
+      "status": "pending",
+      "tool": "opencode",
+      "effort": "low",
+      "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash"
+      ],
+      "owns": [
+        "src/approve-policy.js",
+        "src/approvals.js",
+        "bin/roostr",
+        "test/approval-policy.test.js",
+        "docs/orchestration/reports/pkg-p3-approval-policy.md"
+      ],
+      "depends_on": [
+        "pkg-p3-approvals-engine-and-web"
+      ]
+    },
+    {
+      "id": "pkg-p3-approval-suggestions",
+      "title": "Recommend allow rules from approval decisions",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p3-approval-suggestions.md",
+      "report": "docs/orchestration/reports/pkg-p3-approval-suggestions.md",
+      "status": "pending",
+      "tool": "opencode",
+      "effort": "low",
+      "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash"
+      ],
+      "owns": [
+        "src/approval-suggestions.js",
+        "src/board/views.js",
+        "dashboard/src/approvals-bridge.js",
+        "dashboard/public/control/app.js",
+        "test/approval-suggestions.test.js",
+        "docs/orchestration/reports/pkg-p3-approval-suggestions.md"
+      ],
+      "depends_on": [
+        "pkg-p3-approval-policy"
+      ]
     }
   ]
 }
