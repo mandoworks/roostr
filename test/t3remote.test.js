@@ -125,8 +125,9 @@ test('remote argv: ssh prefix, BatchMode and the mapped cwd', () => {
     remote: remoteSettings(),
   });
   assert.equal(built.bin, 'ssh');
-  assert.deepEqual(built.args.slice(0, 9), [
-    '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=2', 'mac', '--',
+  assert.deepEqual(built.args.slice(0, 10), [
+    '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=accept-new',
+    '-o', 'ConnectTimeout=2', 'mac',
     'thread', 'start', '/mnt/mac/repo/pkg',
   ]);
   assert.match(built.args.join(' '), /--wait --json/);
@@ -143,7 +144,7 @@ test('remote resume: a stored thread is a send through ssh', () => {
     remote: remoteSettings(),
   });
   assert.equal(built.bin, 'ssh');
-  assert.deepEqual(built.args.slice(6, 11), ['thread', 'send', 'th-9', 'decision', '--wait']);
+  assert.deepEqual(built.args.slice(7, 12), ['thread', 'send', 'th-9', 'decision', '--wait']);
 });
 
 test('local t3 is untouched by a mac build', () => {
@@ -174,7 +175,7 @@ test('probe: caches true and false for 30 seconds and reset clears it', () => wi
   assert.equal(await t3remote.probe({ t3Remote: remoteSettings(), execFile: ok }), true);
   assert.equal(await t3remote.probe({ t3Remote: remoteSettings(), execFile: ok }), true);
   assert.equal(ok.calls.length, 1);
-  assert.deepEqual(ok.calls[0].args.slice(0, 6), ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=2', 'mac', '--']);
+  assert.deepEqual(ok.calls[0].args.slice(0, 8), ['-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=accept-new', '-o', 'ConnectTimeout=2', 'mac', 'true']);
 
   t3remote.resetProbe();
   const off = fakeExec(() => ({ error: Object.assign(new Error('failed'), { code: 255 }), stderr: 'Connection timed out' }));
@@ -201,7 +202,7 @@ test('preflight: the remote stderr line is surfaced verbatim', () => withEnv(asy
   const out = await t3remote.preflight({ t3Remote: remoteSettings(), execFile: exec });
   assert.equal(out.ok, false);
   assert.equal(out.stderr, 'Permission denied (publickey).');
-  assert.deepEqual(exec.calls[0].args.slice(-3), ['--', 't3', '--version']);
+  assert.deepEqual(exec.calls[0].args.slice(-2), ['t3', '--version']);
 }));
 
 test('runner main: a mac t3 without a host fails before spawning', () => withEnv(async () => {
@@ -258,12 +259,12 @@ test('t3 remote lookups: list and show go through ssh with the mapped cwd', () =
   });
   assert.equal(found.id, 'th-1');
   assert.equal(exec.calls[0].bin, 'ssh');
-  assert.equal(exec.calls[0].args[4], 'mac');
-  assert.equal(exec.calls[0].args[9], '/mnt/mac/repo/pkg');
+  assert.equal(exec.calls[0].args[6], 'mac');
+  assert.equal(exec.calls[0].args[10], '/mnt/mac/repo/pkg');
 
   const st = await t3.threadStatus('th-1', { remote, execFile: exec });
   assert.equal(st.status, 'done');
-  assert.equal(exec.calls[1].args.slice(6, 9).join(' '), 'thread show th-1');
+  assert.equal(exec.calls[1].args.slice(7, 10).join(' '), 'thread show th-1');
 }));
 
 test('spawnHeadless: records the remote host and mapped cwd, worker pid is ssh', () => withEnv(async () => {

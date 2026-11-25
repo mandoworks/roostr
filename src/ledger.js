@@ -25,22 +25,25 @@ function ledgerPath() {
 }
 
 function readEntries(file = ledgerPath()) {
-  let text;
-  try {
-    text = fs.readFileSync(file, 'utf8');
-  } catch {
-    return [];
-  }
+  const files = [...rotate.archiveList(file), file];
   const out = [];
-  const lines = text.split('\n');
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (!line.trim()) continue;
+  for (const source of files) {
+    let text;
     try {
-      const entry = JSON.parse(line);
-      if (entry && typeof entry === 'object' && !Array.isArray(entry)) out.push(entry);
+      text = fs.readFileSync(source, 'utf8');
     } catch {
-      log.warn(`skipping corrupted ledger line ${i + 1} in ${file}`);
+      continue;
+    }
+    const lines = text.split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (!line.trim()) continue;
+      try {
+        const entry = JSON.parse(line);
+        if (entry && typeof entry === 'object' && !Array.isArray(entry)) out.push(entry);
+      } catch {
+        log.warn(`skipping corrupted ledger line ${i + 1} in ${source}`);
+      }
     }
   }
   return out;

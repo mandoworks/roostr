@@ -171,18 +171,20 @@ function mapCwd(cwd, options = {}) {
 }
 
 // ssh options shared by every call. BatchMode=yes means a missing key fails
-// fast instead of asking for a passphrase and hanging a worker.
+// fast instead of asking for a passphrase and hanging a worker. accept-new
+// pins a first-use host key without a prompt; there is no `--` terminator in
+// OpenSSH, so the remote command starts straight after the host.
 function sshBase(options = {}) {
   const settingsUsed = options.sshHost !== undefined ? options : settings(options);
   const seconds = Math.max(1, Math.ceil(clampTimeout(settingsUsed.connectTimeoutMs) / 1000));
-  return ['-o', 'BatchMode=yes', '-o', `ConnectTimeout=${seconds}`];
+  return ['-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=accept-new', '-o', `ConnectTimeout=${seconds}`];
 }
 
 function sshInvocation(remoteArgs, options = {}) {
   const settingsUsed = options.sshHost !== undefined ? options : settings(options);
   const host = usableHost(settingsUsed.sshHost);
   if (!host) throw new Error('t3 remote needs sshHost');
-  return { bin: 'ssh', args: [...sshBase(settingsUsed), host, '--', ...remoteArgs.map(String)] };
+  return { bin: 'ssh', args: [...sshBase(settingsUsed), host, ...remoteArgs.map(String)] };
 }
 
 function runSsh(args, options = {}, timeoutMs) {
@@ -222,7 +224,7 @@ async function probeDetail(options = {}) {
   } else {
     try {
       const result = await runSsh(
-        [...sshBase(settingsUsed), host, '--', 'true'],
+        [...sshBase(settingsUsed), host, 'true'],
         options,
         settingsUsed.connectTimeoutMs + 2000,
       );
@@ -248,7 +250,7 @@ async function preflight(options = {}) {
   if (!host) return { ok: false, stdout: '', stderr: 'no sshHost configured' };
   try {
     const result = await runSsh(
-      [...sshBase(settingsUsed), host, '--', 't3', '--version'],
+      [...sshBase(settingsUsed), host, 't3', '--version'],
       options,
       settingsUsed.connectTimeoutMs + 4000,
     );

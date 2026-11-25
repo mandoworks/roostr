@@ -3029,9 +3029,12 @@
     }
   }
 
-  async function postSkill(path, payload) {
+  async function postSkill(path, payload, options) {
     try {
-      await apiFetch(`/agents/api/skills/${path}`, { method: 'POST', body: JSON.stringify(payload || {}) });
+      const body = { ...(payload || {}) };
+      // Trust and an unverified attach are step-up acts, same as verify.
+      if (options && options.stepUp) body.stepUpToken = await requestStepUp();
+      await apiFetch(`/agents/api/skills/${path}`, { method: 'POST', body: JSON.stringify(body) });
       await refreshSkills();
     } catch {
       // The banner is handled by apiFetch.
@@ -3123,7 +3126,7 @@
       actions.appendChild(skillButton('Verify passkey', 'primary', () => verifySkillItems([{ name: skill.name, hash: skill.latest.hash }], note.value)));
     }
     actions.appendChild(skillButton(skill.state === 'disabled' ? 'Enable' : 'Disable', skill.state === 'disabled' ? '' : 'danger', () => postSkill(skill.state === 'disabled' ? 'enable' : 'disable', { name: skill.name })));
-    actions.appendChild(skillButton(skill.trustedSource ? 'Untrust source' : 'Trust source', '', () => postSkill('trust', { source: skill.source, trusted: !skill.trustedSource })));
+    actions.appendChild(skillButton(skill.trustedSource ? 'Untrust source' : 'Trust source', '', () => postSkill('trust', { source: skill.source, trusted: !skill.trustedSource }, { stepUp: !skill.trustedSource })));
     card.appendChild(actions);
 
     if (tasks.length) {
@@ -3148,7 +3151,7 @@
           showError('pick a task to attach', 'warn');
           return;
         }
-        postSkill('attach', { name: skill.name, taskId: select.value, allowUnverified: unverified.input.checked });
+        postSkill('attach', { name: skill.name, taskId: select.value, allowUnverified: unverified.input.checked }, { stepUp: unverified.input.checked });
       }));
       attach.appendChild(skillButton('Dry run', '', () => dryRunSkill(select.value)));
       card.appendChild(attach);

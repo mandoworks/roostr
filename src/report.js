@@ -194,11 +194,10 @@ function usagePath() {
 }
 
 function readUsage(file = usagePath(), options = {}) {
-  const files = [file];
-  if (options && options.includeArchive) {
-    const archive = file + (options.suffix || rotate.DEFAULT_ARCHIVE_SUFFIX);
-    if (fs.existsSync(archive)) files.unshift(archive);
-  }
+  const archives = options && options.includeArchive
+    ? rotate.archiveList(file, options.suffix ? { suffix: options.suffix } : {})
+    : [];
+  const files = [...archives, file];
   const out = [];
   for (const f of files) {
     let text;

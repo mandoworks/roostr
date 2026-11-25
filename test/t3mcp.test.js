@@ -547,7 +547,7 @@ test('t3 status: an MCP error falls back to ssh once and notes it', () => withEn
     assert.equal(st.status, 'done');
     assert.equal(fetch.calls.length, 1);
     assert.equal(exec.calls.length, 1);
-    assert.equal(exec.calls[0].args[4], 'mac');
+    assert.equal(exec.calls[0].args[6], 'mac');
     assert.equal(notes.length, 1);
     assert.equal(notes[0].transport, 'ssh');
     assert.match(notes[0].error, /timeout/);

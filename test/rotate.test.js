@@ -141,3 +141,26 @@ test('rotate: age rotation triggers with custom setting or maxDays option', () =
   assert.ok(fs.existsSync(file2 + '.1'));
   assert.ok(!fs.existsSync(file2));
 });
+
+test('rotate: a second rotation keeps two numbered archives and prunes beyond the keep count', () => {
+  const file = path.join(tmpRoot, 'numbered.jsonl');
+  fs.writeFileSync(file, '{"gen":1}\n');
+  assert.equal(rotate.maybeRotate(file, { maxBytes: 1 }), true);
+  fs.writeFileSync(file, '{"gen":2}\n');
+  assert.equal(rotate.maybeRotate(file, { maxBytes: 1 }), true);
+  assert.equal(fs.readFileSync(file + '.1', 'utf8'), '{"gen":2}\n');
+  assert.equal(fs.readFileSync(file + '.2', 'utf8'), '{"gen":1}\n');
+
+  fs.writeFileSync(file, '{"gen":3}\n');
+  assert.equal(rotate.maybeRotate(file, { maxBytes: 1, maxArchives: 2 }), true);
+  assert.ok(!fs.existsSync(file + '.3'));
+  assert.equal(fs.readFileSync(file + '.1', 'utf8'), '{"gen":3}\n');
+});
+
+test('ledger: readEntries reads numbered archives oldest first and the active file', () => {
+  const file = path.join(tmpRoot, 'ledger-read.jsonl');
+  fs.writeFileSync(file + '.2', '{"seq":1}\n');
+  fs.writeFileSync(file + '.1', '{"seq":2}\n');
+  fs.writeFileSync(file, '{"seq":3}\n');
+  assert.deepEqual(ledger.readEntries(file).map((e) => e.seq), [1, 2, 3]);
+});

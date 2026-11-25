@@ -62,7 +62,12 @@ async function startEmail({
   if (used >= EMAIL_PER_HOUR) return { status: 200, body: { ok: true } };
   await store.recordEmailRequest(ip, new Date(nowMs));
 
-  const user = (await store.getUserByEmail(to)) || (await store.createUser(to));
+  const found = await store.getUserByEmail(to);
+  const user = found || (await store.createUser(to));
+  // A fresh link is the way back in after a deletion request was recorded.
+  if (found && found.delete_requested_at && typeof store.clearDelete === 'function') {
+    await store.clearDelete(found.id);
+  }
   const token = newToken();
   const expiresAt = new Date(nowMs + TOKEN_TTL_MS);
   await store.createMagicToken({ tokenHash: token.hash, userId: user.id, expiresAt });

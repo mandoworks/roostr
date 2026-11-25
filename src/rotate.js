@@ -13,6 +13,7 @@ const crewfile = require('./crewfile');
 const DEFAULT_MAX_BYTES = 5 * 1024 * 1024; // 5 MB
 const DEFAULT_MAX_DAYS = 30;
 const DEFAULT_ARCHIVE_SUFFIX = '.1';
+const DEFAULT_MAX_ARCHIVES = 10;
 
 function resolveRetentionDays(options = {}) {
   if (typeof options.maxDays === 'number' && Number.isFinite(options.maxDays) && options.maxDays > 0) {
@@ -29,6 +30,27 @@ function resolveRetentionDays(options = {}) {
     }
   }
   return DEFAULT_MAX_DAYS;
+}
+
+// Archives for `file`, oldest first: `<file>.2`, `<file>.1` when both exist. A
+// suffix given by the caller wins and keeps the single-generation behaviour.
+function archiveList(file, options = {}) {
+  if (options.suffix) {
+    const one = file + options.suffix;
+    return fs.existsSync(one) ? [one] : [];
+  }
+  const dir = path.dirname(file);
+  const base = path.basename(file) + '.';
+  let names;
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return [];
+  }
+  return names
+    .filter((name) => name.startsWith(base) && /^\d+$/.test(name.slice(base.length)))
+    .sort((a, b) => Number(b.slice(base.length)) - Number(a.slice(base.length)))
+    .map((name) => path.join(dir, name));
 }
 
 function rotate(file, options = {}) {
@@ -51,12 +73,35 @@ function rotate(file, options = {}) {
   if (!options.force && !sizeExceeded && !ageExceeded) {
     return false;
   }
-  const archive = file + suffix;
+  if (options.suffix) {
+    try {
+      fs.renameSync(file, file + options.suffix);
+      return true;
+    } catch {
+      return false;
+    }
+  }
   try {
-    // Atomic rename in POSIX replaces archive if it exists.
-    // Active file handle writers will continue to write to the old inode,
-    // and subsequent appends will open a new active file.
-    fs.renameSync(file, archive);
+    // Numbered archives keep more than one generation. Rename from the top
+    // down so nothing is overwritten, and prune beyond the keep count.
+    const keep = Number.isInteger(options.maxArchives) && options.maxArchives > 0
+      ? options.maxArchives
+      : DEFAULT_MAX_ARCHIVES;
+    const existing = archiveList(file)
+      .map((p) => Number(p.slice((file + '.').length)))
+      .filter(Number.isFinite)
+      .sort((a, b) => a - b);
+    // Shift upward from the oldest so nothing is overwritten, then the active
+    // file becomes generation 1.
+    for (const n of existing.reverse()) {
+      try { fs.renameSync(`${file}.${n}`, `${file}.${n + 1}`); } catch { /* keep going */ }
+    }
+    fs.renameSync(file, `${file}.1`);
+    // archiveList is oldest first, so the excess sits at the front.
+    const archives = archiveList(file);
+    for (const old of archives.slice(0, Math.max(0, archives.length - keep))) {
+      try { fs.unlinkSync(old); } catch { /* keep it */ }
+    }
     return true;
   } catch {
     return false;
@@ -75,6 +120,8 @@ module.exports = {
   DEFAULT_MAX_BYTES,
   DEFAULT_MAX_DAYS,
   DEFAULT_ARCHIVE_SUFFIX,
+  DEFAULT_MAX_ARCHIVES,
+  archiveList,
   resolveRetentionDays,
   rotate,
   maybeRotate,

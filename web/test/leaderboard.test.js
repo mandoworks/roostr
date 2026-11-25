@@ -223,7 +223,7 @@ test('the server redirects / and serves the page, JSON and health', async () => 
 
     const health = await get(port, '/api/healthz');
     assert.equal(health.status, 200);
-    assert.deepEqual(JSON.parse(health.text), { ok: true, db: 'up', queued: 0 });
+    assert.deepEqual(JSON.parse(health.text), { ok: true, db: 'up', schema: 'ok', queued: 0 });
 
     const missing = await get(port, '/nope');
     assert.equal(missing.status, 404);
@@ -245,6 +245,24 @@ test('a down database makes health a 503', async () => {
     const health = await get(port, '/api/healthz');
     assert.equal(health.status, 503);
     assert.equal(JSON.parse(health.text).db, 'down');
+  } finally {
+    server.close();
+  }
+});
+
+test('a reachable database with a missing schema makes health a 503', async () => {
+  const server = createServer({
+    store: {
+      async health() {
+        return { schema: 'missing' };
+      },
+    },
+  });
+  const port = await once(server);
+  try {
+    const health = await get(port, '/api/healthz');
+    assert.equal(health.status, 503);
+    assert.deepEqual(JSON.parse(health.text), { ok: false, db: 'up', schema: 'missing', queued: 0 });
   } finally {
     server.close();
   }

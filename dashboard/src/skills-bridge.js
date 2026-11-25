@@ -105,6 +105,11 @@ function createSkillsBridge(deps = {}) {
       }
 
       if (urlPath === '/trust') {
+        // Trust is a human act: it promotes every unverified revision of the
+        // source, so a bare session is not enough.
+        if (body && body.trusted !== false && !steppedUp) {
+          return { status: 403, body: { error: 'passkey verification required' } };
+        }
         const out = body && body.trusted === false
           ? lib.untrust(body && body.source)
           : lib.trust(body && body.source);
@@ -113,7 +118,9 @@ function createSkillsBridge(deps = {}) {
 
       if (urlPath === '/attach') {
         const out = lib.attach(body && body.name, body && body.taskId, {
-          allowUnverified: Boolean(body && body.allowUnverified),
+          // An unverified attach is the step-up exception, so it needs the
+          // same fresh token as verify.
+          allowUnverified: Boolean(body && body.allowUnverified) && Boolean(steppedUp),
         });
         return ok(out);
       }

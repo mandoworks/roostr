@@ -18,6 +18,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Install test deps
+        run: npm ci --prefix dashboard && npm ci --prefix web
       - name: Check the tag matches the manifest
         run: |
           manifest=$(sed -n 's/^version = "\(.*\)"$/\1/p' herdr-plugin.toml | head -1)

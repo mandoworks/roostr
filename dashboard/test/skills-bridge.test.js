@@ -113,8 +113,25 @@ describe('skills bridge', () => {
       pathname: '/agents/api/skills/trust',
       body: { source },
       session,
+      steppedUp: true,
     });
     assert.equal(trusted.body.trusted, true);
+
+    const noStep = await bridge.handle({
+      method: 'POST',
+      pathname: '/agents/api/skills/trust',
+      body: { source },
+      session,
+    });
+    assert.equal(noStep.status, 403);
+
+    const untrust = await bridge.handle({
+      method: 'POST',
+      pathname: '/agents/api/skills/trust',
+      body: { source, trusted: false },
+      session,
+    });
+    assert.equal(untrust.status, 200);
 
     const disabled = await bridge.handle({
       method: 'POST',

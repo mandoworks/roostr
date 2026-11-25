@@ -888,7 +888,9 @@ function createApp({ config, store, auth, herdr, rateLimiter, audit, names, fetc
       }
       if (body === null) body = {};
       let steppedUp = false;
-      if (pathname === '/agents/api/skills/verify' && method === 'POST') {
+      if (method === 'POST' && (pathname === '/agents/api/skills/verify'
+        || pathname === '/agents/api/skills/trust'
+        || pathname === '/agents/api/skills/attach')) {
         const claims = verifySession(body.stepUpToken, store.getSessionSecret());
         steppedUp = Boolean(claims && claims.stepUp === true && claims.credId === session.credId);
       }

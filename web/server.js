@@ -593,6 +593,17 @@ function createStore(pool) {
       const { rows } = await pool.query(SKILL_INDEX_SQL);
       return rows;
     },
+    // Expired rows have indexes for exactly this sweep and nothing else did it.
+    async sweepExpired(nowMs = Date.now()) {
+      const at = new Date(nowMs).toISOString();
+      const sessions = await pool.query('delete from sessions where expires_at < $1', [at]);
+      const tokens = await pool.query('delete from magic_tokens where expires_at < $1', [at]);
+      const requests = await pool.query(
+        "delete from email_requests where requested_at < $1::timestamptz - interval '7 days'",
+        [at]
+      );
+      return { sessions: sessions.rowCount, tokens: tokens.rowCount, requests: requests.rowCount };
+    },
     async lastFoldAt() {
       const { rows } = await pool.query('select last_fold_at from retention_state where id = 1');
       return rows[0] ? rows[0].last_fold_at : null;
@@ -612,7 +623,15 @@ function createStore(pool) {
     },
     async health() {
       await pool.query('select 1');
-      return true;
+      // Reachability alone hides a deploy that never applied the schema: the
+      // leaderboard needs these two objects, both created by later files.
+      try {
+        await pool.query('select 1 from model_folds limit 1');
+        await pool.query('select 1 from public_contributions limit 1');
+        return { schema: 'ok' };
+      } catch {
+        return { schema: 'missing' };
+      }
     },
 
     // Auth
@@ -687,7 +706,7 @@ function createStore(pool) {
     async getSessionUser(sessionId, now) {
       const { rows } = await pool.query(
         `select u.* from sessions s join users u on u.id = s.user_id
-         where s.id = $1 and s.expires_at > $2`,
+         where s.id = $1 and s.expires_at > $2 and u.delete_requested_at is null`,
         [sessionId, now]
       );
       return rows[0] || null;
@@ -696,6 +715,9 @@ function createStore(pool) {
       await pool.query('delete from sessions where id = $1', [sessionId]);
     },
 
+    async clearDelete(userId) {
+      await pool.query('update users set delete_requested_at = null where id = $1', [userId]);
+    },
     // Dashboard
     async getKeyHandle(keyId) {
       const { rows } = await pool.query('select id, handle from keys where id = $1', [keyId]);
@@ -811,6 +833,9 @@ function createStore(pool) {
       return result.rowCount > 0;
     },
     async requestDelete(userId, at) {
+      // Delete the live sessions first: a request must end access now, not when
+      // the cookie happens to expire.
+      await pool.query('delete from sessions where user_id = $1', [userId]);
       const { rows } = await pool.query(
         'update users set delete_requested_at = coalesce(delete_requested_at, $2) where id = $1 returning delete_requested_at',
         [userId, at]
@@ -1194,16 +1219,16 @@ function createServer({
 
       if (req.method === 'GET' && url.pathname === '/api/healthz') {
         let db = 'up';
+        let schema = 'ok';
         try {
-          await store.health();
+          const state = await store.health();
+          schema = state === true ? 'ok' : (state && state.schema) || 'unknown';
         } catch {
           db = 'down';
+          schema = 'unknown';
         }
-        return sendJson(res, db === 'up' ? 200 : 503, {
-          ok: db === 'up',
-          db,
-          queued: 0,
-        });
+        const ok = db === 'up' && schema === 'ok';
+        return sendJson(res, ok ? 200 : 503, { ok, db, schema, queued: 0 });
       }
 
       if (req.method === 'POST' && url.pathname === '/api/contribute') {
@@ -1672,6 +1697,10 @@ function start() {
     );
   }
   const pool = new Pool({ connectionString: url, max: POOL_MAX, connectionTimeoutMillis: 5000 });
+  // An idle client reset re-emits on the pool; without this the process dies.
+  pool.on('error', (err) => {
+    process.stderr.write(`roostr-web: idle database client error: ${err && err.message}\n`);
+  });
   const store = createStore(pool);
   const server = createServer({ store });
   server.listen(PORT, HOST, () => {
@@ -1691,6 +1720,16 @@ function start() {
       } else if (result.error) {
         process.stderr.write(`roostr-web: retention fold failed: ${result.error}\n`);
       }
+      if (typeof store.sweepExpired === 'function') {
+        try {
+          const swept = await store.sweepExpired();
+          if (swept.sessions || swept.tokens || swept.requests) {
+            process.stdout.write(`roostr-web: swept ${swept.sessions} sessions, ${swept.tokens} tokens, ${swept.requests} email requests\n`);
+          }
+        } catch (err) {
+          process.stderr.write(`roostr-web: expired-row sweep failed: ${err && err.message}\n`);
+        }
+      }
     } finally {
       folding = false;
     }
@@ -1698,9 +1737,16 @@ function start() {
   foldNow();
   const foldTimer = setInterval(foldNow, retention.FOLD_INTERVAL_MS);
   if (typeof foldTimer.unref === 'function') foldTimer.unref();
+  // Bound the drain: a wedged client must not push systemd into SIGKILL, which
+  // can land in the middle of a fold transaction.
+  let stopping = false;
   const stop = () => {
+    if (stopping) return;
+    stopping = true;
     clearInterval(foldTimer);
-    server.close(() => pool.end().then(() => process.exit(0)));
+    const deadline = setTimeout(() => process.exit(0), 10000);
+    if (typeof deadline.unref === 'function') deadline.unref();
+    server.close(() => pool.end().then(() => process.exit(0)).catch(() => process.exit(0)));
   };
   process.on('SIGTERM', stop);
   process.on('SIGINT', stop);
