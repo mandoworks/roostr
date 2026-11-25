@@ -29,11 +29,15 @@ const { EventEmitter } = require('node:events');
 
 const stateDir = require('./state-dir');
 const runner = require('./runner');
+const t3 = require('./t3');
 
 const DEFAULT_TTL_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_WAIT_MS = 60 * 1000;
 const VALID_RISK_CLASSES = new Set(['routine', 'big-decision']);
-const VALID_STATUSES = new Set(['pending', 'approved', 'denied', 'denied-timeout']);
+// `answered` is written by the daemon's T3 unblock reconciliation: the operator
+// (or the agent itself) answered the native question in T3, so the mirrored
+// approval closes without a Roostr decision.
+const VALID_STATUSES = new Set(['pending', 'approved', 'denied', 'denied-timeout', 'answered']);
 const VALID_DECISIONS = new Set(['approved', 'denied']);
 const VALID_AUTH_TYPES = new Set(['passkey', 'token']);
 
@@ -348,6 +352,29 @@ function decideApproval({
   return item;
 }
 
+// Close a pending approval because the question it mirrors was answered in T3
+// itself. No worker resume: the thread is already unblocked. This is the
+// daemon's reconciliation path, so it records an audit entry like a decision.
+function markApprovalAnswered(id, { decidedBy = 't3', note, now } = {}, options = {}) {
+  const at = Number.isFinite(now) ? now : Date.now();
+  const list = loadApprovals(options);
+  const item = list.find((a) => a.id === id);
+  if (!item) {
+    const err = new Error(`Approval not found: ${id}`);
+    err.statusCode = 404;
+    throw err;
+  }
+  if (item.status !== 'pending') return item;
+  item.status = 'answered';
+  item.decidedAt = new Date(at).toISOString();
+  item.decidedBy = String(decidedBy || 't3');
+  item.decisionNote = note ? String(note) : null;
+  saveApprovals(list, options);
+  appendDecisionLog({ event: 'decision', ...item }, options);
+  approvalBus.emit(`decided:${item.id}`, item);
+  return item;
+}
+
 // If the worker behind this approval is hibernated, wake it up. Best-effort:
 // a resume failure must never undo or block the recorded decision.
 function maybeResumeAfterDecision(item, { options = {}, deps = {} } = {}) {
@@ -358,7 +385,9 @@ function maybeResumeAfterDecision(item, { options = {}, deps = {} } = {}) {
     worker = null;
   }
   const forced = Boolean(deps.forceResume);
-  if (!forced && !(worker && worker.hibernated === true)) return null;
+  // A mirrored T3 question always needs the answer sent into the thread, even
+  // if the row somehow is not marked hibernated.
+  if (!forced && !isT3Question(item) && !(worker && worker.hibernated === true)) return null;
   const promise = resumeHibernatedWorker(item, { options, deps, worker });
   pendingResumes.set(item.id, promise);
   promise.catch(() => {});
@@ -458,6 +487,15 @@ function markWorkerWaitingApproval(workerId, approval, options = {}) {
 }
 
 function buildResumeTask(approval) {
+  // A T3 native question is resumed by a thread send, so the whole message is
+  // the operator's answer. Keep it short and literal: the thread is blocked on
+  // its own question, not on a Roostr approval.
+  if (isT3Question(approval)) {
+    if (approval.status === 'approved') {
+      return approval.decisionNote ? String(approval.decisionNote) : 'approved, continue';
+    }
+    return approval.decisionNote ? `denied: ${approval.decisionNote}` : 'denied';
+  }
   const lines = [
     `Approval ${approval.id} for "${approval.action}" was ${approval.status} by ${approval.decidedBy}.`,
   ];
@@ -468,6 +506,13 @@ function buildResumeTask(approval) {
   }
   lines.push('Continue your task with this decision applied.');
   return lines.join('\n');
+}
+
+// A mirrored native T3 question (as opposed to a Roostr-filed approval).
+function isT3Question(approval) {
+  if (!approval) return false;
+  return approval.action === 'answer T3 question'
+    || Boolean(approval.context && approval.context.kind === 't3-question');
 }
 
 // Wake a hibernated worker from its stored session id. Prefers a
@@ -505,10 +550,27 @@ async function resumeHibernatedWorker(approval, { options = {}, deps = {}, worke
     return { ok: false, error: (out && out.error) || 'resume failed' };
   }
 
+  // A denied T3 question ends the thread only when T3 reports it stopped.
+  // Otherwise the agent got the "denied: ..." send and keeps working.
+  let nextState = 'working';
+  if (isT3Question(approval) && approval.status === 'denied') {
+    const statusFn = deps.threadStatus
+      || (t3 && typeof t3.threadStatus === 'function' ? t3.threadStatus : null);
+    const threadId = (w && w.session) || approval.context && approval.context.threadId;
+    if (typeof statusFn === 'function' && threadId) {
+      try {
+        const st = await statusFn(threadId, deps.threadStatusOpts || {});
+        if (st && st.status === 'stopped') nextState = 'failed';
+      } catch {
+        // The send already happened; an unreadable status is not fatal.
+      }
+    }
+  }
+
   // Un-hibernate the worker and point it at the freshly spawned pid.
   try {
     patchWorker(approval.agentId, {
-      state: 'working',
+      state: nextState,
       hibernated: false,
       pendingApprovalId: null,
       pid: Number.isFinite(out.pid) ? out.pid : null,
@@ -809,6 +871,7 @@ module.exports = {
   createApproval,
   updateApproval,
   decideApproval,
+  markApprovalAnswered,
   waitForApproval,
   waitForApprovalFile,
   findWorkerForApproval,

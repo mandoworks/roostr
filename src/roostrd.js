@@ -237,6 +237,118 @@ async function sweepT3Workers({
   return changed;
 }
 
+// ---- t3 native questions -> approvals --------------------------------------
+
+// Find the one pending approval that already mirrors this worker or thread.
+// The id on the worker wins, then any pending approval for the worker id, then
+// any pending approval carrying the same thread id.
+function findPendingApprovalFor(api, w, approvalsOptions) {
+  const load = api && api.loadApprovals;
+  if (typeof load !== 'function' || !w) return null;
+  let list;
+  try {
+    list = load(approvalsOptions) || [];
+  } catch {
+    return null;
+  }
+  return list.find((a) => a && a.status === 'pending' && (
+    a.id === w.pendingApprovalId
+    || a.agentId === w.id
+    || (w.session && a.context && a.context.threadId === w.session)
+  )) || null;
+}
+
+// Mirror a blocked T3 native question into exactly one Roostr approval, and
+// close the mirror once the thread stops being blocked. An approval creation
+// failure must never fail a tick.
+async function sweepT3Questions({
+  workers = [],
+  updateStatus,
+  approvalsApi = approvals,
+  approvalsOptions = {},
+  now = Date.now(),
+  statusFn = t3.threadStatus,
+} = {}) {
+  const created = [];
+  const answered = [];
+  const patch = typeof updateStatus === 'function' ? updateStatus : () => {};
+
+  for (const w of workers) {
+    if (!w || !w.id || w.kind !== 't3' || !w.session || w.archived === true) continue;
+    if (w.state === 'done' || w.state === 'failed') continue;
+
+    let st = null;
+    try {
+      st = await statusFn(w.session);
+    } catch {
+      st = null;
+    }
+    if (!st) continue;
+
+    try {
+      if (st.blocked) {
+        const existing = findPendingApprovalFor(approvalsApi, w, approvalsOptions);
+        if (existing) {
+          // Reuse; never file a second approval for the same worker or thread.
+          if (w.pendingApprovalId !== existing.id || w.state !== 'waiting-approval') {
+            patch(w.id, {
+              pendingApprovalId: existing.id,
+              state: 'waiting-approval',
+              hibernated: true,
+              rssKb: 0,
+            }, { now });
+          }
+          continue;
+        }
+        const link = st.link || w.threadLink || null;
+        const threadId = w.session;
+        const approval = approvalsApi.createApproval({
+          agentId: w.id,
+          action: 'answer T3 question',
+          host: w.host || 'ovh',
+          cwd: w.cwd || process.cwd(),
+          riskClass: 'routine',
+          owner: w.owner || 'orchestrator',
+          context: {
+            kind: 't3-question',
+            summary: `T3 thread ${link || threadId} is waiting for an answer`,
+            threadLink: link,
+            threadId,
+          },
+        }, approvalsOptions);
+        // A t3 local CLI is disposable and the thread keeps running, so park
+        // the row as hibernated: the decision resumes it with a thread send.
+        patch(w.id, {
+          pendingApprovalId: approval.id,
+          state: 'waiting-approval',
+          hibernated: true,
+          rssKb: 0,
+        }, { now });
+        created.push({ id: w.id, approvalId: approval.id });
+      } else if (w.pendingApprovalId) {
+        const markAnswered = approvalsApi && approvalsApi.markApprovalAnswered;
+        if (typeof markAnswered !== 'function') continue;
+        const current = approvalsApi.getApproval
+          ? approvalsApi.getApproval(w.pendingApprovalId, approvalsOptions)
+          : null;
+        if (current && current.status === 'pending') {
+          markAnswered(w.pendingApprovalId, { decidedBy: 't3', now }, approvalsOptions);
+          answered.push({ id: w.id, approvalId: w.pendingApprovalId });
+        }
+        patch(w.id, {
+          pendingApprovalId: null,
+          state: t3State(st.status, false),
+          hibernated: false,
+          rssKb: undefined,
+        }, { now });
+      }
+    } catch {
+      // Never fail a tick on one approval.
+    }
+  }
+  return { created, answered };
+}
+
 // ---- t3 thread retention ---------------------------------------------------
 
 const DEFAULT_THREAD_RETENTION_DAYS = 7;
@@ -403,6 +515,14 @@ async function runCycle(options = {}) {
   const workerRss = sampleWorkerRss({ workers, table: processTable });
   const reconciled = reconcileDeadWorkers({ workers, table: processTable, updateStatus, now });
   const t3Changed = await sweepT3Workers({ workers, updateStatus, now, statusFn: options.threadStatus });
+  const t3Approvals = await sweepT3Questions({
+    workers,
+    updateStatus,
+    now,
+    statusFn: options.threadStatus,
+    approvalsApi: options.approvals,
+    approvalsOptions: options.approvalsOptions || (options.dir ? { dir: options.dir } : {}),
+  });
   const archived = archiveStaleT3({
     workers,
     updateStatus,
@@ -432,6 +552,7 @@ async function runCycle(options = {}) {
     workers: workerRss,
     reconciled,
     t3Changed,
+    t3Approvals,
     archived,
     reaped: reaped.reaped,
     reapSkipped: reaped.skipped,
@@ -710,6 +831,8 @@ module.exports = {
   isPidAlive,
   reconcileDeadWorkers,
   sweepT3Workers,
+  sweepT3Questions,
+  findPendingApprovalFor,
   threadRetentionDays,
   approvalPending,
   archiveStaleT3,
