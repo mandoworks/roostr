@@ -66,6 +66,10 @@
     modelsRowErrors: {},
     modelsMinRuns: 0,
     modelsSort: { key: 'runs', dir: 'desc' },
+    activeSessions: null,
+    activeSessionsError: null,
+    sessionsLimit: 100,
+    sessionLogId: null,
     filterText: '',
     statusFilter: 'all',
     collapsed: loadCollapsedState(),
@@ -2006,6 +2010,211 @@
     }
   }
 
+  // ----------------------------------------------------------- sessions view
+
+  const SESSION_STATE_BADGE = {
+    working: 'state-working',
+    'waiting-approval': 'state-waiting',
+    idle: 'state-idle',
+    failed: 'state-failed',
+  };
+
+  async function copyText(text, label) {
+    if (!text) return;
+    let copied = false;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+    if (!copied) {
+      try {
+        const area = document.createElement('textarea');
+        area.value = text;
+        area.setAttribute('readonly', '');
+        area.style.position = 'fixed';
+        area.style.opacity = '0';
+        document.body.appendChild(area);
+        area.select();
+        copied = document.execCommand('copy');
+        area.remove();
+      } catch {
+        copied = false;
+      }
+    }
+    const status = document.getElementById('sessions-status');
+    if (status) status.textContent = copied ? `copied ${label}` : `copy failed for ${label}`;
+  }
+
+  async function showSessionLog(id) {
+    const preview = document.getElementById('session-log-preview');
+    state.sessionLogId = id;
+    if (preview) preview.textContent = `Loading log for ${id}...`;
+    const data = await optionalGet(`/agents/api/registry/${encodeURIComponent(id)}/log?lines=40`);
+    if (preview) preview.textContent = (data && data.text) ? data.text : `(no log output for ${id})`;
+  }
+
+  function sessionAction(label, cls, onClick, disabled = false) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `small ${cls || ''}`.trim();
+    btn.textContent = label;
+    btn.disabled = disabled;
+    btn.addEventListener('click', onClick);
+    return btn;
+  }
+
+  function renderActiveSessions() {
+    const content = document.getElementById('sessions-content');
+    const statusEl = document.getElementById('sessions-status');
+    const countEl = document.getElementById('sessions-count');
+    if (!content) return;
+    content.textContent = '';
+
+    if (countEl) {
+      const rows = state.activeSessions && Array.isArray(state.activeSessions.sessions)
+        ? state.activeSessions.sessions.length
+        : 0;
+      countEl.textContent = String(rows);
+    }
+
+    if (state.activeSessionsError) {
+      if (statusEl) statusEl.textContent = 'sessions unavailable';
+      const err = document.createElement('span');
+      err.className = 'models-error';
+      err.textContent = state.activeSessionsError;
+      content.appendChild(err);
+      return;
+    }
+
+    const data = state.activeSessions;
+    if (!data) {
+      if (statusEl) statusEl.textContent = 'loading...';
+      return;
+    }
+
+    const sessions = Array.isArray(data.sessions) ? data.sessions : [];
+    if (statusEl) {
+      const total = Number.isFinite(data.total) ? data.total : sessions.length;
+      statusEl.textContent = `${sessions.length} of ${total} at ${new Date().toLocaleTimeString()}`;
+    }
+
+    if (sessions.length === 0) {
+      const empty = document.createElement('span');
+      empty.className = 'muted';
+      empty.textContent = 'No active sessions in the last 24 hours. Start one with roostr attach, or run roostr spawn.';
+      content.appendChild(empty);
+      return;
+    }
+
+    const wrap = document.createElement('div');
+    wrap.className = 'monitor-table-wrap';
+    const table = document.createElement('table');
+    table.className = 'monitor-table sessions-table';
+
+    const thead = document.createElement('thead');
+    const headRow = document.createElement('tr');
+    for (const heading of ['Owner', 'Tool', 'Host', 'State', 'Task', 'Session', 'Resume', 'Actions']) {
+      const th = document.createElement('th');
+      th.textContent = heading;
+      headRow.appendChild(th);
+    }
+    thead.appendChild(headRow);
+    table.appendChild(thead);
+
+    const tbody = document.createElement('tbody');
+    for (const s of sessions) {
+      const tr = document.createElement('tr');
+
+      const ownerTd = document.createElement('td');
+      const owner = document.createElement('strong');
+      owner.textContent = s.name || s.id;
+      ownerTd.appendChild(owner);
+      if (s.owner && s.owner !== s.id) {
+        const idNote = document.createElement('span');
+        idNote.className = 'muted';
+        idNote.textContent = ` ${s.id}`;
+        ownerTd.appendChild(idNote);
+      }
+      tr.appendChild(ownerTd);
+
+      for (const value of [s.tool || '-', s.host || '-']) {
+        const td = document.createElement('td');
+        td.textContent = value;
+        tr.appendChild(td);
+      }
+
+      const stateTd = document.createElement('td');
+      stateTd.appendChild(badge(s.state || '-', SESSION_STATE_BADGE[s.state] || ''));
+      tr.appendChild(stateTd);
+
+      const taskTd = document.createElement('td');
+      taskTd.textContent = s.taskLabel || '-';
+      tr.appendChild(taskTd);
+
+      const sessionTd = document.createElement('td');
+      const sessionCode = document.createElement('code');
+      sessionCode.className = s.resumable ? 'session-command' : 'session-fresh';
+      sessionCode.textContent = s.session || 'fresh';
+      sessionTd.appendChild(sessionCode);
+      tr.appendChild(sessionTd);
+
+      const resumeTd = document.createElement('td');
+      if (s.resumeCommand) {
+        const command = document.createElement('code');
+        command.className = 'session-command';
+        command.textContent = s.resumeCommand;
+        resumeTd.appendChild(command);
+      } else {
+        const fresh = document.createElement('span');
+        fresh.className = 'session-fresh';
+        fresh.textContent = 'fresh';
+        resumeTd.appendChild(fresh);
+      }
+      tr.appendChild(resumeTd);
+
+      const actionsTd = document.createElement('td');
+      const actions = document.createElement('div');
+      actions.className = 'monitor-actions';
+      actions.appendChild(sessionAction('Copy command', '', () => copyText(s.resumeCommand, 'command'), !s.resumeCommand));
+      actions.appendChild(sessionAction('Copy id', '', () => copyText(s.id, 'id')));
+      if (s.threadLink) {
+        actions.appendChild(sessionAction('Open T3', '', () => {
+          window.open(s.threadLink, '_blank', 'noopener');
+        }));
+      }
+      actions.appendChild(sessionAction('Log tail', '', () => { showSessionLog(s.id); }));
+      actionsTd.appendChild(actions);
+      tr.appendChild(actionsTd);
+
+      tbody.appendChild(tr);
+    }
+    table.appendChild(tbody);
+    wrap.appendChild(table);
+    content.appendChild(wrap);
+  }
+
+  async function refreshActiveSessions() {
+    const limitEl = document.getElementById('sessions-limit');
+    const raw = limitEl ? Number(limitEl.value) : state.sessionsLimit;
+    state.sessionsLimit = Number.isFinite(raw) && raw > 0 ? Math.min(500, Math.trunc(raw)) : 100;
+    try {
+      const data = await optionalGet(`/agents/api/active-sessions?limit=${state.sessionsLimit}`);
+      if (data) {
+        state.activeSessions = data;
+        state.activeSessionsError = null;
+      } else if (state.activeSessions === null) {
+        state.activeSessionsError = 'Active sessions endpoint unavailable.';
+      }
+    } catch (err) {
+      state.activeSessionsError = `Active sessions request failed: ${(err && err.message) || 'network error'}.`;
+    }
+    renderActiveSessions();
+  }
+
   // ------------------------------------------------------------- models view
 
   const MODEL_SORTS = ['runs', 'pass', 'cost', 'confidence'];
@@ -2152,8 +2361,8 @@
   }
 
   function setPageView(view) {
-    state.pageView = ['monitor', 'approvals', 'models'].includes(view) ? view : 'monitor';
-    document.body.classList.remove('page-monitor', 'page-approvals', 'page-models');
+    state.pageView = ['monitor', 'approvals', 'sessions', 'models'].includes(view) ? view : 'monitor';
+    document.body.classList.remove('page-monitor', 'page-approvals', 'page-sessions', 'page-models');
     document.body.classList.add(`page-${state.pageView}`);
     document.querySelectorAll('#page-tabs [data-page]').forEach((btn) => {
       const active = btn.getAttribute('data-page') === state.pageView;
@@ -2164,6 +2373,10 @@
       const card = document.getElementById('models-details');
       if (card) card.open = true;
       refreshModels();
+    } else if (state.pageView === 'sessions') {
+      const card = document.getElementById('sessions-details');
+      if (card) card.open = true;
+      refreshActiveSessions();
     } else if (state.pageView === 'approvals') {
       const card = document.getElementById('approvals-details');
       if (card) card.open = true;
@@ -3420,6 +3633,21 @@
       approvalsRefreshBtn.addEventListener('click', refreshApprovals);
     }
 
+    const sessionsDetails = document.getElementById('sessions-details');
+    if (sessionsDetails) {
+      sessionsDetails.addEventListener('toggle', () => {
+        if (sessionsDetails.open) refreshActiveSessions();
+      });
+    }
+    const sessionsRefreshBtn = document.getElementById('sessions-refresh-btn');
+    if (sessionsRefreshBtn) {
+      sessionsRefreshBtn.addEventListener('click', refreshActiveSessions);
+    }
+    const sessionsLimit = document.getElementById('sessions-limit');
+    if (sessionsLimit) {
+      sessionsLimit.addEventListener('change', refreshActiveSessions);
+    }
+
     const decisionLogDetails = document.getElementById('decision-log-details');
     if (decisionLogDetails) {
       decisionLogDetails.addEventListener('toggle', () => {
@@ -3477,12 +3705,14 @@
     refreshMuse();
     refreshRegistry();
     refreshApprovals();
+    refreshActiveSessions();
     state.snapshotTimer = setInterval(() => {
       refreshState();
       refreshSessions();
       refreshMuse();
       refreshRegistry();
       refreshApprovals();
+      if (state.pageView === 'sessions') refreshActiveSessions();
     }, STATE_POLL_MS);
   });
 

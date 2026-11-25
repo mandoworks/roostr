@@ -18,6 +18,7 @@ const state = require('../state');
 const sessions = require('../sessions');
 const backup = require('../backup');
 const sessionLog = require('../session-log');
+const activeSessions = require('../active-sessions');
 const ui = require('../ui');
 const names = require('../names');
 const recover = require('../recover');
@@ -872,6 +873,18 @@ function runLive(opts) {
         draw();
       }, 2000);
     }
+    else if (action === 'copy-command' && row) {
+      const command = row.session ? activeSessions.resumeCommand(row.kind, row.session) : null;
+      if (command) {
+        copyToClipboard(command);
+        notice = `copied ${command}`;
+        clearTimeout(noticeTimer);
+        noticeTimer = setTimeout(() => {
+          notice = null;
+          draw();
+        }, 2000);
+      }
+    }
     else if (action === 'log') openLog();
     else if (action === 'logs') toggleLogTail();
     else if (action === 'attach') attachSelected();
@@ -1144,6 +1157,7 @@ function runLive(opts) {
     else if (k === '$') act('metric');
     else if (k === 'u') act('update');
     else if (k === 'y') act('copy-id');
+    else if (k === 'c') act('copy-command');
     else if (k === 'L') act('log');
     else if (k === 'X') act('respawn');
     else if (k === 'R') act('backups');
@@ -1270,6 +1284,16 @@ function runLive(opts) {
         }, 2000);
         draw();
       }
+      return;
+    }
+    if (h.action === 'copy-command') {
+      const paneId = h.paneId || (model && model.rows[selected] && model.rows[selected].paneId);
+      const index = model ? model.rows.findIndex((r) => r.paneId === paneId) : -1;
+      if (index < 0) return;
+      selected = index;
+      selectedPane = paneId;
+      act('copy-command');
+      draw();
       return;
     }
     if (h.action === 'jump' || h.action === 'row') {
