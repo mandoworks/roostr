@@ -20,29 +20,29 @@ Source reports: `judge-data-scored.md`, `judge-security-scored.md`,
 | UX-J2 | Kind table had 10 cells under 11 headers | fixed | per-table header list; header/cell count test |
 | WF-01 | CLI approval defaulted to `passkey`, so a worker self-approved | fixed | `--auth` required, `actorAuth` recorded, refusal tests |
 | WF-02 | TUI approvals read a different file than the engine | fixed | engine `approvalsFile` and `decideApproval`, menu on stock install |
-| WF-03 | Plan approval gated nothing; the only gated executor has no caller | open | `pkg-p7-plan-gate`: bind an approval to a tasks.json hash, test zero spawns before approval |
+| WF-03 | Plan approval gated nothing; the only gated executor has no caller | fixed | `roostr tasks approve` binds a hash, dispatch blocks an unapproved or edited plan, `test/plan-gate.test.js` |
 
 ## P1
 
 | ID | Finding | Status | Owner / proof |
 |---|---|---|---|
-| SEC-1 | The signing secret is the key id, so seeing an id lets anyone write and claim | open | `pkg-p7-signed-keys`: random per-key secret, legacy id fallback, signed claim |
+| SEC-1 | The signing secret is the key id, so seeing an id lets anyone write and claim | fixed | random per-key secret, hash stored, signed claim; `ingest.test.js` wrong-secret and `user.test.js` claim tests |
 | SEC-2 | Web auth origin followed the request Host | fixed | `ROOSTR_WEB_PUBLIC_HOST` pin used for origin and RP; host-spoof test |
 | SEC-3 | No public rate limit; a write loop grows `keys` | fixed | token buckets and cache; `web/test/limits.test.js`; key prune still open as OPS-17 |
-| SEC-4 | A magic link is permanent access, not a login step | open | `pkg-p7-auth-enrolment`: pending marker may register only with no passkey |
+| SEC-4 | A magic link is permanent access, not a login step | fixed | a link on an account with a passkey now logs in; auth test |
 | SEC-8 | Every remote T3 SSH call carried a `--` terminator OpenSSH rejects | fixed | `--` dropped, `StrictHostKeyChecking=accept-new`, argv tests |
 | NEW-1 | `/skills/trust` verified without a passkey step-up | fixed | step-up required on `/trust`, unverified attach needs it; bridge tests |
 | NEW-2 | Account deletion left sessions and passkeys live | fixed | sessions deleted on request, deleted accounts excluded and revived by a fresh link; auth test |
 | OPS-02 | Health returned green with the schema missing | fixed | health probes `model_folds` and `public_contributions`, `schema: missing` is 503 |
-| OPS-03 | Schema applied by hand, unversioned and unchecked at boot | open | `pkg-p7-migrations`: one transactional runner, `schema_version`, boot refusal |
+| OPS-03 | Schema applied by hand, unversioned and unchecked at boot | fixed | `web/migrate.js`, `schema_version`, baseline probe, boot refusal; live run recorded v7 |
 | OPS-04 | CI and release never ran the web suite | fixed | both workflows `npm ci --prefix web` |
 | OPS-05 | The firewall rule died on reboot | fixed | persisted in `/etc/iptables/rules.v4`, documented and asserted |
-| OPS-06 | Export silently truncated at the retention window | open | `pkg-p7-retention-reads`: folded aggregate block and window note |
+| OPS-06 | Export silently truncated at the retention window | fixed | export carries `retention` and `folded` aggregates; user export test |
 | OPS-07 | READ COMMITTED fold insert/delete could lose a backdated row | fixed | single-statement fold; fold-race test |
 | OPS-08 | Both production secrets sat in one unmanaged file | fixed | `secra` project `platform-shared`, rendered 0600 env |
-| DATA-3 | Fold rows reach the leaderboard but no model or user page | open | `pkg-p7-retention-reads`: union folds into model, user and export reads |
+| DATA-3 | Fold rows reach the leaderboard but no model or user page | fixed | model page unions `model_folds`; export folds; model and user tests |
 | DATA-4 | Leaderboard ranked by raw rate while model pages used Wilson | fixed | one Wilson comparator; opposite-order fixture |
-| DATA-5 | Export is a silent subset after a fold | open | `pkg-p7-retention-reads` with OPS-06 |
+| DATA-5 | Export is a silent subset after a fold | fixed | same change as OPS-06 |
 | DATA-6 | Token provenance is stored then dropped; no cost source | open | `pkg-p7-provenance`: render source tags and a `cost_source` column |
 | UX-J3 | Signed-in leaderboard still said Sign in, no personal link | fixed | session read on the page, Board/Settings links; render test |
 | UX-J4 | Kind links lost the `kind` filter | open | `pkg-p7-web-filters`: accept kind in filters or link to a kind-aware page |
@@ -61,15 +61,16 @@ Source reports: `judge-data-scored.md`, `judge-security-scored.md`,
 | WF-10 | A TTL denial never reached the worker | fixed | expiry resumes with the denial or fails a T3 mirror loudly |
 | WF-11 | Auto-approve denylist missed routine spellings | open | `pkg-p7-policy-argv`: match the argv that runs, not the client string |
 | WF-12 | Web trust verified without step-up | fixed | same as NEW-1 |
-| WF-13 | Nothing marks a task done or failed, so a dependency chain stops | open | `pkg-p7-task-lifecycle`: worker exit patched into tasks.json, chain test |
-| WF-14 | Dispatch has no concurrency or breaker gate | open | `pkg-p7-task-lifecycle`: bound concurrency, stop on failure |
+| WF-13 | Nothing marks a task done or failed, so a dependency chain stops | fixed | `syncTaskOutcomes` mirrors terminal workers; plan-gate test |
+| WF-14 | Dispatch has no concurrency or breaker gate | fixed | `--max` cap and stop-on-failure; cap test |
 | WF-15 | Policy approves the client command string, not the argv | open | `pkg-p7-policy-argv` with WF-11 |
-| WF-16 | roostrd reconciles Mac rows with local status calls | open | `pkg-p7-mac-reconcile`: pass remote options through both sweeps |
+| WF-16 | roostrd reconciles Mac rows with local status calls | fixed | remote options passed to both sweeps; roostrd test |
 | WF-17 | A blocked T3 thread re-filed an approval | fixed | thread-id join and re-check under the approval lock |
 | OPS-09 | Pool had no error listener | fixed | pool error logged, service survives a client reset |
 | OPS-10 | Expired sessions, tokens and email rows were never swept | fixed | daily sweep with counts |
 | OPS-11 | The retention window and override were undocumented | fixed | README names the variable and irreversibility |
 | OPS-12 | The backup timer can fail forever in silence | open | `pkg-p7-ops-alerts`: `OnFailure=`, linger, last-success field |
+| OPS-13 | No unit file in the repo | fixed | `deploy/` carries web, dashboard, daemon and backup units |
 | OPS-14 | Ledger rotation kept one generation and readers ignored archives | fixed | numbered archives, prune by count, readers read them oldest first |
 | OPS-15 | Shutdown had no deadline | fixed | 10 s drain deadline before SIGKILL |
 | OPS-16 | Health lied about the queue; errors were opaque | partly | schema now real; `queued` still literal 0, error copy open in `pkg-p7-docs` |
@@ -90,7 +91,7 @@ Grouped by owner, because a P2 does not block the internal beta.
 | `pkg-p7-template-safety` | SEC-9 (`$&` in templates), SEC-14 (C0 in filter text), NEW-4 (import tree size cap) |
 | `pkg-p7-task-lifecycle` | WF-18/19/21-25/28/29/34-36: plan executor, task lock, partial failure, status ordering |
 | `pkg-p7-tui-edges` | WF-26/27/30-33/37-40: TUI expiry, hibernation badge, preflight, template id |
-| `pkg-p7-ops-alerts` | OPS-13 (units not in git), OPS-17 (prune abandoned keys) |
+| `pkg-p7-ops-alerts` | OPS-12, OPS-17 (prune abandoned keys); units are now in `deploy/` |
 | `pkg-p7-sql-tests` | the fold/view SQL still has no Postgres-executed test |
 
 ## Re-score rule
