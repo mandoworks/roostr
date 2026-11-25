@@ -15,15 +15,17 @@ const { spawn } = require('child_process');
 
 const stateDir = require('./state-dir');
 const ram = require('./ram');
+const t3 = require('./t3');
 
-const KINDS = ['opencode', 'kilo', 'claude', 'agy', 'custom'];
+const KINDS = ['opencode', 'kilo', 'claude', 'agy', 't3', 'custom'];
 const LOG_DIR_ENV = ['ROOSTR_STATE_DIR', 'CREW_BOARD_STATE_DIR'];
 const REGISTRY_ENV = ['ROOSTR_REGISTRY', 'CREW_BOARD_REGISTRY'];
 const ID_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
 const TERMINAL_STATES = new Set(['done', 'failed']);
 
 const USAGE = [
-  'usage: roostr run --kind <opencode|kilo|claude|agy|custom> --task <text> [--cwd <dir>] [--owner <name>] [--model <m>] [--effort <e>] [--session <id>] [--placement ovh|mac] [--mac-reason <why>] [--json]',
+  'usage: roostr run --kind <opencode|kilo|claude|agy|t3|custom> --task <text> [--cwd <dir>] [--owner <name>] [--model <m>] [--effort <e>] [--session <id>] [--placement ovh|mac] [--mac-reason <why>] [--json]',
+  '       roostr run --kind t3 --t3-provider <id> --t3-option <id=value> [--t3-option <id=value>] ...',
   '       roostr run logs <id> [--lines 40]',
   '       roostr run refresh [--json]',
 ].join('\n');
@@ -75,6 +77,21 @@ function buildRunnerCommand(kind, opts = {}) {
       if (session) args.push('--conversation', session);
       if (model) args.push('--model', model);
       if (effort) args.push('--effort', effort);
+      break;
+    case 't3':
+      // T3 owns the provider session; Roostr still owns the run, registry row
+      // and ledger. A provider instance and its options are explicit.
+      bin = t3.resolveBin(opts);
+      args.push(...t3.buildStartArgs({
+        cwd: opts.cwd,
+        task,
+        provider: opts.t3Provider,
+        model,
+        option: opts.t3Options,
+        worktree: opts.worktree,
+        branch: opts.branch,
+        json: true,
+      }));
       break;
     case 'custom':
       // A testing and custom-worker escape hatch: the caller already knows the
@@ -278,6 +295,8 @@ async function spawnHeadless(opts = {}, deps = {}) {
     placementReason: opts.placementReason || null,
     model: opts.model || null,
     effort: opts.effort || null,
+    t3Provider: opts.t3Provider || null,
+    t3Options: opts.kind === 't3' && opts.t3Options ? [...opts.t3Options] : null,
     lastHeartbeat: when,
     startedAt: when,
     updatedAt: when,
@@ -287,6 +306,12 @@ async function spawnHeadless(opts = {}, deps = {}) {
   write(entry, opts);
 
   return { id, pid: child.pid, command, logFile, state: 'working' };
+}
+
+// The path a run's log lives at, before it is known to exist.
+function logFileFor(id, options = {}) {
+  if (!id || !ID_RE.test(String(id))) return null;
+  return path.join(logsDir(options), `${id}.log`);
 }
 
 // The last `lines` lines of a run's log. Bounded to the tail so a noisy run
@@ -366,6 +391,7 @@ function parseRunArgs(argv) {
     kind: null, cwd: null, task: null, owner: null, orchestrator: null, host: null,
     model: null, effort: null, session: null, placement: null, placementReason: null,
     id: null, logFile: null, json: false, help: false,
+    t3Provider: null, t3Options: [], worktree: null, branch: null,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -399,6 +425,20 @@ function parseRunArgs(argv) {
     } else if (a === '--session' || a === '-s') {
       o.session = next();
       if (!o.session) return { error: '--session needs an id' };
+    } else if (a === '--t3-provider') {
+      o.t3Provider = next();
+      if (!o.t3Provider) return { error: '--t3-provider needs a provider id' };
+    } else if (a === '--t3-option') {
+      const value = next();
+      if (!value) return { error: '--t3-option needs id=value' };
+      if (!/^[^=\s]+=\S+$/.test(value)) return { error: '--t3-option must be id=value' };
+      o.t3Options.push(value);
+    } else if (a === '--worktree') {
+      o.worktree = next();
+      if (!o.worktree) return { error: '--worktree needs a ref' };
+    } else if (a === '--branch') {
+      o.branch = next();
+      if (!o.branch) return { error: '--branch needs a name' };
     } else if (a === '--placement') {
       o.placement = next();
       if (o.placement !== 'ovh' && o.placement !== 'mac') {
@@ -452,8 +492,12 @@ function runLogs(argv, options, out, err) {
     return 2;
   }
   const text = tailLog(id, lines, options);
-  if (json) out.write(`${JSON.stringify({ id, lines, text }, null, 2)}\n`);
-  else out.write(text ? `${text}\n` : '');
+  const logFile = logFileFor(id, options);
+  if (json) out.write(`${JSON.stringify({ id, lines, logFile, text }, null, 2)}\n`);
+  else {
+    err.write(`log: ${logFile}\n`);
+    out.write(text ? `${text}\n` : '');
+  }
   return 0;
 }
 
@@ -503,6 +547,20 @@ async function main(argv = [], options = {}) {
     err.write(`roostr run: --task is required for ${o.kind}\n`);
     return 2;
   }
+  if (o.kind === 't3') {
+    if (!o.t3Provider) {
+      err.write(`roostr run: --t3-provider is required for t3\n${USAGE}\n`);
+      return 2;
+    }
+    if (!o.t3Options.length) {
+      err.write(`roostr run: at least one --t3-option is required for t3\n${USAGE}\n`);
+      return 2;
+    }
+  }
+  if (o.kind === 't3' && !(await t3.isAvailable(options))) {
+    err.write('roostr run: t3 is not available (install T3 Code or set T3_BIN_PATH)\n');
+    return 2;
+  }
 
   const result = await spawnHeadless(o, options);
   if (result.error) {
@@ -519,6 +577,7 @@ module.exports = {
   USAGE,
   logsDir,
   registryFile,
+  logFileFor,
   buildRunnerCommand,
   parseVmRss,
   samplePidRssKb,

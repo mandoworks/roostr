@@ -1,0 +1,309 @@
+'use strict';
+// T3 Code backend adapter. Roostr owns the registry, approvals and ledger; T3
+// is only the harness that runs one thread. Everything here builds argv arrays
+// and reads the T3 model manifest. There is no shell anywhere in this file.
+//
+// A provider must be enabled once in Settings > Providers before a thread can
+// start. A disabled provider makes `t3 thread start` exit with
+// `Provider instance "<id>" is disabled for project <id>`, and that text lands
+// in the worker log; `roostr t3 capabilities` repeats the prerequisite.
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { execFile } = require('child_process');
+
+const PROBE_TIMEOUT_MS = 500;
+const CACHE_TTL_MS = 30 * 1000;
+const USAGE = 'usage: roostr t3 capabilities [--json]';
+
+let availability = null; // { at, value } or null
+
+function resolveBin(options = {}) {
+  return options.binPath || process.env.T3_BIN_PATH || 't3';
+}
+
+function manifestPath(options = {}) {
+  if (options.manifestPath) return options.manifestPath;
+  const home = process.env.T3CODE_HOME || path.join(os.homedir(), '.t3');
+  return path.join(home, 'userdata', 'model-manifest.json');
+}
+
+function resetAvailabilityCache() {
+  availability = null;
+}
+
+// Run the short probe. A timed out probe still proves the binary exists, so a
+// killed child counts as available; only a spawn failure means "not installed".
+function probe(binPath) {
+  return new Promise((resolve) => {
+    execFile(binPath, ['status'], { timeout: PROBE_TIMEOUT_MS }, (error) => {
+      resolve(!error || Boolean(error.killed));
+    });
+  });
+}
+
+async function isAvailable(options = {}) {
+  const now = Date.now();
+  const ttl = Number(options.cacheTtlMs) >= 0 ? Number(options.cacheTtlMs) : CACHE_TTL_MS;
+  if (!options.force && availability && now - availability.at < ttl) return availability.value;
+  let value = false;
+  try {
+    value = options.probe ? Boolean(await options.probe()) : await probe(resolveBin(options));
+  } catch {
+    value = false;
+  }
+  // Both answers are cached, so a missing T3 costs one short probe rather than
+  // one per call.
+  availability = { at: now, value };
+  return value;
+}
+
+function readManifest(options = {}) {
+  try {
+    const doc = JSON.parse(fs.readFileSync(manifestPath(options), 'utf8'));
+    if (!doc || typeof doc !== 'object') return null;
+    return doc.manifest && typeof doc.manifest === 'object' ? doc.manifest : doc;
+  } catch {
+    return null;
+  }
+}
+
+function optionsFor(provider, model) {
+  const profile = model && model.profile;
+  if (!profile) return [];
+  const profiles = provider.profiles;
+  if (!profiles || typeof profiles !== 'object') return [];
+  const entry = profiles[profile];
+  if (!entry || typeof entry !== 'object') return [];
+  const descriptors = (entry.capabilities && entry.capabilities.optionDescriptors)
+    || (model.capabilities && model.capabilities.optionDescriptors)
+    || [];
+  const out = [];
+  for (const descriptor of Array.isArray(descriptors) ? descriptors : []) {
+    if (!descriptor || typeof descriptor !== 'object' || !descriptor.id) continue;
+    const values = [];
+    for (const value of Array.isArray(descriptor.options) ? descriptor.options : []) {
+      if (value && value.id != null) values.push(String(value.id));
+    }
+    if (!values.length && descriptor.type === 'boolean') values.push('true', 'false');
+    out.push({ id: String(descriptor.id), values });
+  }
+  return out;
+}
+
+// The provider/model/option catalog a picker can render. Never throws: a
+// missing or partial manifest is simply an empty driver list.
+function capabilities(options = {}) {
+  const manifest = readManifest(options);
+  const providers = manifest && manifest.providers;
+  if (!providers || typeof providers !== 'object' || Array.isArray(providers)) return { drivers: [] };
+  const drivers = [];
+  for (const driver of Object.keys(providers)) {
+    const provider = providers[driver];
+    if (!provider || typeof provider !== 'object') continue;
+    const models = [];
+    for (const model of Array.isArray(provider.models) ? provider.models : []) {
+      if (!model || typeof model !== 'object' || !model.slug) continue;
+      models.push({
+        slug: String(model.slug),
+        name: String(model.name || model.slug),
+        options: optionsFor(provider, model),
+      });
+    }
+    drivers.push({ driver, models });
+  }
+  return { drivers };
+}
+
+// A linked worktree has a `.git` file, a normal checkout a `.git` directory.
+// Passing --worktree from inside one would nest a second worktree.
+function isGitWorktree(cwd, deps = {}) {
+  const existsSync = deps.existsSync || fs.existsSync;
+  const statSync = deps.statSync || fs.statSync;
+  let dir;
+  try {
+    dir = path.resolve(cwd || process.cwd());
+  } catch {
+    return false;
+  }
+  for (let i = 0; i < 64; i++) {
+    const dot = path.join(dir, '.git');
+    if (existsSync(dot)) {
+      try {
+        return statSync(dot).isFile();
+      } catch {
+        return false;
+      }
+    }
+    const up = path.dirname(dir);
+    if (up === dir) break;
+    dir = up;
+  }
+  return false;
+}
+
+function optionList(option) {
+  if (option == null) return [];
+  if (Array.isArray(option)) return option.map((v) => String(v)).filter(Boolean);
+  if (typeof option === 'object') {
+    return Object.keys(option)
+      .filter((k) => option[k] != null)
+      .map((k) => `${k}=${option[k]}`);
+  }
+  return [String(option)].filter(Boolean);
+}
+
+// argv only. `--wait --json` is always asked for by the runner so the last
+// JSON object can be parsed into the ledger fields.
+function buildStartArgs(opts = {}) {
+  const cwd = opts.cwd || '.';
+  const args = ['thread', 'start', String(cwd), String(opts.task == null ? '' : opts.task)];
+  if (!isGitWorktree(cwd)) {
+    if (opts.worktree) args.push('--worktree', String(opts.worktree));
+    if (opts.branch) args.push('--branch', String(opts.branch));
+  }
+  if (opts.provider) args.push('--provider', String(opts.provider));
+  if (opts.model) args.push('--model', String(opts.model));
+  for (const value of optionList(opts.option)) args.push('--option', value);
+  args.push('--wait');
+  if (opts.json) args.push('--json');
+  return args;
+}
+
+// The last complete JSON object in the output, supporting strings and escapes.
+function lastJsonObject(text) {
+  const s = String(text == null ? '' : text);
+  for (let end = s.length - 1; end >= 0; end--) {
+    if (s[end] !== '}') continue;
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let start = end; start >= 0; start--) {
+      const ch = s[start];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === '"') inString = false;
+        continue;
+      }
+      if (ch === '"') {
+        inString = true;
+      } else if (ch === '}') {
+        depth += 1;
+      } else if (ch === '{') {
+        depth -= 1;
+        if (depth === 0) {
+          try {
+            const value = JSON.parse(s.slice(start, end + 1));
+            if (value && typeof value === 'object' && !Array.isArray(value)) return value;
+          } catch {
+            // Not a whole object; keep scanning further left.
+          }
+          break;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function number(value) {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function firstNumber(obj, keys) {
+  if (!obj || typeof obj !== 'object') return null;
+  for (const key of keys) {
+    const n = number(obj[key]);
+    if (n != null) return n;
+  }
+  return null;
+}
+
+// Tolerant read of the final `--wait --json` object. Anything unparseable is
+// null, so a noisy log tail never fails a run.
+function parseThreadResult(text) {
+  const doc = lastJsonObject(text);
+  if (!doc) return null;
+  const thread = doc.thread && typeof doc.thread === 'object' ? doc.thread : null;
+  const threadId = doc.threadId != null ? String(doc.threadId)
+    : thread && thread.id != null ? String(thread.id)
+      : doc.id != null ? String(doc.id) : null;
+  const status = doc.status != null ? String(doc.status)
+    : doc.state != null ? String(doc.state) : null;
+  const usageDoc = doc.usage && typeof doc.usage === 'object' ? doc.usage : null;
+  const promptTokens = firstNumber(usageDoc, ['promptTokens', 'prompt_tokens', 'inputTokens', 'input_tokens']);
+  const completionTokens = firstNumber(usageDoc, ['completionTokens', 'completion_tokens', 'outputTokens', 'output_tokens']);
+  const totalTokens = firstNumber(usageDoc, ['totalTokens', 'total_tokens']);
+  const usage = promptTokens == null && completionTokens == null && totalTokens == null
+    ? null
+    : { promptTokens, completionTokens, totalTokens };
+  const costDoc = doc.cost && typeof doc.cost === 'object' ? doc.cost : null;
+  const costUsd = firstNumber(doc, ['costUsd', 'cost_usd'])
+    ?? firstNumber(costDoc, ['usd', 'totalUsd', 'total_usd', 'amount']);
+  return { threadId, status, usage, costUsd: costUsd == null ? null : costUsd };
+}
+
+async function main(argv = [], options = {}) {
+  const out = options.stdout || process.stdout;
+  const err = options.stderr || process.stderr;
+  const sub = argv[0];
+  if (sub === '-h' || sub === '--help') {
+    out.write(`${USAGE}\n`);
+    return 0;
+  }
+  if (sub !== 'capabilities') {
+    err.write(`${USAGE}\n`);
+    return 2;
+  }
+  let json = false;
+  for (const arg of argv.slice(1)) {
+    if (arg === '--json') json = true;
+    else if (arg === '-h' || arg === '--help') {
+      out.write(`${USAGE}\n`);
+      return 0;
+    } else {
+      err.write(`roostr t3 capabilities: unknown option ${arg}\n${USAGE}\n`);
+      return 2;
+    }
+  }
+  const available = await isAvailable(options);
+  const caps = capabilities(options);
+  if (json) {
+    out.write(`${JSON.stringify({ available, ...caps }, null, 2)}\n`);
+    return 0;
+  }
+  out.write(`t3: ${available ? 'available' : 'not available'}\n`);
+  if (!available) out.write('Install T3 Code or set T3_BIN_PATH.\n');
+  out.write('Prerequisite: enable at least one provider once in Settings > Providers.\n');
+  out.write('A disabled provider makes t3 thread start exit with:\n');
+  out.write('  Provider instance "<id>" is disabled for project <id>\n');
+  if (!caps.drivers.length) {
+    out.write('\nNo providers or models were found in the T3 model manifest.\n');
+    return 0;
+  }
+  for (const driver of caps.drivers) {
+    out.write(`\n${driver.driver}\n`);
+    for (const model of driver.models) {
+      out.write(`  ${model.slug}  ${model.name}\n`);
+      for (const option of model.options) {
+        out.write(`    --option ${option.id}=${option.values.join('|')}\n`);
+      }
+    }
+  }
+  return 0;
+}
+
+module.exports = {
+  USAGE,
+  resolveBin,
+  manifestPath,
+  resetAvailabilityCache,
+  isAvailable,
+  capabilities,
+  isGitWorktree,
+  buildStartArgs,
+  parseThreadResult,
+  main,
+};

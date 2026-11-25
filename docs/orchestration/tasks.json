@@ -134,6 +134,50 @@
         "pkg-p2-approvals-engine-and-web",
         "pkg-p2-board-split-and-tui-viewer"
       ]
+    },
+    {
+      "id": "pkg-p3-t3-backend-adapter",
+      "title": "Add a t3 backend adapter with provider, model and option capture",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p3-t3-backend-adapter.md",
+      "report": "docs/orchestration/reports/pkg-p3-t3-backend-adapter.md",
+      "status": "done",
+      "tool": "opencode",
+      "effort": "low",
+      "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash"
+      ],
+      "owns": [
+        "src/t3.js",
+        "src/runner.js",
+        "bin/roostr",
+        "test/t3.test.js",
+        "docs/orchestration/reports/pkg-p3-t3-backend-adapter.md"
+      ],
+      "depends_on": []
+    },
+    {
+      "id": "pkg-p3-webhook-emitter",
+      "title": "Add the signed webhook emitter and daemon lifecycle hooks",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p3-webhook-emitter.md",
+      "report": "docs/orchestration/reports/pkg-p3-webhook-emitter.md",
+      "status": "working",
+      "tool": "opencode",
+      "effort": "low",
+      "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash"
+      ],
+      "owns": [
+        "src/webhooks.js",
+        "src/daemon.js",
+        "bin/roostr",
+        "test/webhooks.test.js",
+        "docs/orchestration/reports/pkg-p3-webhook-emitter.md"
+      ],
+      "depends_on": []
     }
   ]
 }
