@@ -249,6 +249,56 @@
       "depends_on": [
         "pkg-p3-t3-backend-adapter"
       ]
+    },
+    {
+      "id": "pkg-p3-model-routing-data",
+      "title": "Add model and effort stats aggregation and routing API",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p3-model-routing-data.md",
+      "report": "docs/orchestration/reports/pkg-p3-model-routing-data.md",
+      "status": "pending",
+      "tool": "opencode",
+      "effort": "low",
+      "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash"
+      ],
+      "owns": [
+        "src/model-stats.js",
+        "dashboard/src/models-bridge.js",
+        "dashboard/src/app.js",
+        "test/model-stats.test.js",
+        "docs/orchestration/reports/pkg-p3-model-routing-data.md"
+      ],
+      "depends_on": [
+        "pkg-p3-t3-backend-adapter"
+      ]
+    },
+    {
+      "id": "pkg-p3-model-routing-ui",
+      "title": "Add the TUI Models tab and Web Models screen",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p3-model-routing-ui.md",
+      "report": "docs/orchestration/reports/pkg-p3-model-routing-ui.md",
+      "status": "pending",
+      "tool": "opencode",
+      "effort": "low",
+      "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash"
+      ],
+      "owns": [
+        "src/board/views.js",
+        "src/board/index.js",
+        "dashboard/public/control/index.html",
+        "dashboard/public/control/app.js",
+        "dashboard/public/control/style.css",
+        "test/model-routing-ui.test.js",
+        "docs/orchestration/reports/pkg-p3-model-routing-ui.md"
+      ],
+      "depends_on": [
+        "pkg-p3-t3-backend-adapter"
+      ]
     }
   ]
 }
