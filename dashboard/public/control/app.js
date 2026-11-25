@@ -50,6 +50,7 @@
     museData: null,
     registryData: null,
     approvalsData: null,
+    approvalsSuggestions: [],
     sortByRam: false,
     snapshotTimer: null,
     paneTimer: null,
@@ -2603,6 +2604,68 @@
     return card;
   }
 
+  function renderApprovalSuggestions() {
+    const content = document.getElementById('approvals-content');
+    if (!content) return;
+    const list = Array.isArray(state.approvalsSuggestions) ? state.approvalsSuggestions : [];
+    const section = document.createElement('div');
+    section.className = 'approval-suggestions';
+    const head = document.createElement('div');
+    head.className = 'approval-suggestions-head';
+    head.textContent = `Suggested allows (${list.length})`;
+    section.appendChild(head);
+    if (list.length === 0) {
+      const empty = document.createElement('span');
+      empty.className = 'muted';
+      empty.textContent = 'Nothing is suggested yet.';
+      section.appendChild(empty);
+      content.appendChild(section);
+      return;
+    }
+    for (const s of list) {
+      const row = document.createElement('div');
+      row.className = 'approval-suggestion';
+      const text = document.createElement('span');
+      text.className = 'approval-suggestion-match';
+      const pct = `${Math.round((Number(s.confidence) || 0) * 100)}%`;
+      text.textContent = `${s.match} (${s.approvals} approval${s.approvals === 1 ? '' : 's'}${s.denials ? `, ${s.denials} denial${s.denials === 1 ? '' : 's'}` : ''} · confidence ${pct})`;
+      row.appendChild(text);
+      const actions = document.createElement('span');
+      actions.className = 'approval-suggestion-actions';
+      actions.appendChild(buildWorkerAction('Accept', 'primary', () => acceptSuggestion(s.match)));
+      actions.appendChild(buildWorkerAction('Ignore', '', () => ignoreSuggestion(s.match)));
+      row.appendChild(actions);
+      section.appendChild(row);
+    }
+    content.appendChild(section);
+  }
+
+  async function acceptSuggestion(match) {
+    try {
+      await apiFetch('/agents/api/approvals/suggestions/accept', {
+        method: 'POST',
+        body: JSON.stringify({ match }),
+      });
+      await refreshApprovals();
+      refreshAuditIfOpen();
+    } catch {
+      // Error banner handled by apiFetch.
+    }
+  }
+
+  async function ignoreSuggestion(match) {
+    try {
+      await apiFetch('/agents/api/approvals/suggestions/ignore', {
+        method: 'POST',
+        body: JSON.stringify({ match }),
+      });
+      await refreshApprovals();
+      refreshAuditIfOpen();
+    } catch {
+      // Error banner handled by apiFetch.
+    }
+  }
+
   function renderApprovals() {
     const content = document.getElementById('approvals-content');
     const statusEl = document.getElementById('approvals-status');
@@ -2619,6 +2682,7 @@
       msg.textContent = 'Approvals unavailable.';
       content.appendChild(msg);
       renderDecisionLog([]);
+      renderApprovalSuggestions();
       return;
     }
 
@@ -2635,11 +2699,12 @@
       empty.className = 'muted';
       empty.textContent = 'No approvals.';
       content.appendChild(empty);
-      return;
+    } else {
+      for (const a of approvals) {
+        content.appendChild(buildApprovalCard(a));
+      }
     }
-    for (const a of approvals) {
-      content.appendChild(buildApprovalCard(a));
-    }
+    renderApprovalSuggestions();
   }
 
   async function decideApprovalRequest(id, decision, note) {
@@ -2673,6 +2738,8 @@
   async function refreshApprovals() {
     const data = await optionalGet('/agents/api/approvals?status=all');
     state.approvalsData = data || null;
+    const sug = await optionalGet('/agents/api/approvals/suggestions');
+    state.approvalsSuggestions = sug && Array.isArray(sug.suggestions) ? sug.suggestions : [];
     renderApprovals();
   }
 

@@ -485,6 +485,16 @@ function runLive(opts) {
   };
   const decideApproval = (decision) => {
     if (!approvals) return;
+    const items = approvals.items || [];
+    if (approvals.sel >= items.length) {
+      const s = (approvals.suggestions || [])[approvals.sel - items.length];
+      if (!s) { approvals.status = 'nothing selected'; draw(); return; }
+      const r = _views.approvalSuggestionAction(approvals, decision === 'approved' ? 'accept' : 'ignore', s.match);
+      if (r.ok) flash(`${decision === 'approved' ? 'accepted' : 'ignored'} ${s.match}`);
+      else approvals.status = r.reason;
+      refreshApprovals();
+      return draw();
+    }
     const item = approvals.items[approvals.sel];
     if (!item) { approvals.status = 'nothing to decide'; draw(); return; }
     const r = _views.approvalAction(approvals, item.id, decision, { actor: 'local-tui' });
@@ -1035,7 +1045,7 @@ function runLive(opts) {
       return;
     }
     if (approvals) {
-      const n = approvals.items.length;
+      const n = (approvals.items || []).length + (approvals.suggestions || []).length;
       if (k === '\x1b' || k === 'A' || k === 'q') approvals = null;
       else if (k === '\x03') return quit();
       else if (k === '\x1b[A' || k === 'k') approvals.sel = Math.max(0, approvals.sel - 1);
@@ -1187,7 +1197,7 @@ function runLive(opts) {
       return;
     }
     if (approvals && h) {
-      if (h.action === 'approval-row') approvals.sel = h.index;
+      if (h.action === 'approval-row' || h.action === 'suggestion-row') approvals.sel = h.index;
       else if (h.action === 'approvals') approvals = null;
       draw();
       return;
