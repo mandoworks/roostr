@@ -74,8 +74,10 @@ function buildRunnerCommand(kind, opts = {}) {
       break;
     case 'agy':
       // agy reads the prompt only from --print (or stdin), never positionally.
+      // Headless runs must not stall on a permission prompt, so auto mode and
+      // the explicit skip flag are both set.
       bin = 'agy';
-      args.push('--print', task);
+      args.push('--print', task, '--mode', 'auto', '--dangerously-skip-permissions');
       if (session) args.push('--conversation', session);
       if (model) args.push('--model', model);
       if (effort) args.push('--effort', effort);

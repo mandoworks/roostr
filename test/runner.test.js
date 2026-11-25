@@ -47,11 +47,11 @@ test('buildRunnerCommand: every kind, with and without resume flags', () => {
   );
   assert.deepEqual(
     runner.buildRunnerCommand('agy', { task: 't' }),
-    { bin: 'agy', args: ['--print', 't'] },
+    { bin: 'agy', args: ['--print', 't', '--mode', 'auto', '--dangerously-skip-permissions'] },
   );
   assert.deepEqual(
     runner.buildRunnerCommand('agy', { task: 't', session: 'c', model: 'm', effort: 'low' }),
-    { bin: 'agy', args: ['--print', 't', '--conversation', 'c', '--model', 'm', '--effort', 'low'] },
+    { bin: 'agy', args: ['--print', 't', '--mode', 'auto', '--dangerously-skip-permissions', '--conversation', 'c', '--model', 'm', '--effort', 'low'] },
   );
   assert.deepEqual(
     runner.buildRunnerCommand('custom', { bin: 'node', args: ['-e', 'x'], task: 'ignored' }),

@@ -49,11 +49,10 @@ function shareStatePath() {
 // ---- key material ----------------------------------------------------------
 
 function newKey(now = Date.now()) {
-  return {
-    id: crypto.randomUUID(),
-    secret: crypto.randomBytes(32).toString('hex'),
-    createdAt: new Date(now).toISOString(),
-  };
+  const id = crypto.randomUUID();
+  // v1 verifies against the key id (the dashboard never shows the raw id, only
+  // the derived handle). A separate secret needs server-side storage to HMAC.
+  return { id, secret: id, createdAt: new Date(now).toISOString() };
 }
 
 // Read the local key. `create` mints it the first time, on sync only, so a

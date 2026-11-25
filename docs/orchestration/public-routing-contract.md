@@ -39,7 +39,7 @@ Headers:
 - `X-Roostr-Timestamp: <unix seconds>`
 - `X-Roostr-Signature: v1,<base64 HMAC-SHA256 over "<key-id>.<timestamp>.<raw body>">`
 
-The first upload self-registers the key: the server stores `sha256(secret)` where the key id is the public half of a locally generated 32-byte secret. Five-minute timestamp tolerance. A bad signature is `401`.
+The first upload self-registers the key: the server stores `sha256(key-id)`; in v1 the key id is also the HMAC secret and only its derived handle is shown. Five-minute timestamp tolerance. A bad signature is `401`.
 
 ## Bounds
 

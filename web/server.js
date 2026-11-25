@@ -11,8 +11,8 @@ const { ingest, MAX_BODY_BYTES } = require('./lib/ingest');
 const { rank, parseFilters } = require('./lib/leaderboard');
 const { renderPage } = require('./lib/render');
 
-const HOST = '127.0.0.1';
-const PORT = 8970;
+const HOST = process.env.ROOSTR_WEB_HOST || '127.0.0.1';
+const PORT = Number(process.env.ROOSTR_WEB_PORT) || 8970;
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
 const CSP = [
