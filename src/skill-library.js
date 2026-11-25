@@ -25,6 +25,8 @@ const MAX_BYTES = 8192;
 const NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const HASH_RE = /^[0-9a-f]{64}$/;
 const LIBRARY_FILE = 'skills-library.json';
+const COMPLIANCE_FILE = 'skills-compliance.jsonl';
+const MAX_COMPLIANCE = 2000;
 const SKILLS_DIR = 'skills';
 const TASK_FILE = path.join('docs', 'orchestration', 'tasks.json');
 const GIT_TIMEOUT_MS = 60000;
@@ -125,6 +127,12 @@ function createLibrary(options = {}) {
 
   function resolvedSkillsRoot() {
     return skillsRoot || stateDirHelper.resolvePath(SKILLS_DIR, ['ROOSTR_SKILLS_DIR']);
+  }
+
+  function resolvedComplianceFile() {
+    return optDir
+      ? path.join(optDir, COMPLIANCE_FILE)
+      : stateDirHelper.resolvePath(COMPLIANCE_FILE, ['ROOSTR_SKILLS_COMPLIANCE']);
   }
 
   function revisionDir(name, hash) {
@@ -482,8 +490,100 @@ function createLibrary(options = {}) {
     }
   }
 
+  // --- compliance -----------------------------------------------------------
+  // Every check is appended to a small JSONL audit trail: the pointer path and
+  // the revision hash are stored with the read flag, so a false stays as
+  // provable as a true. Only the latest check per (run, skill) counts.
+  function readCompliance() {
+    let raw;
+    try {
+      raw = fs.readFileSync(resolvedComplianceFile(), 'utf8');
+    } catch {
+      return [];
+    }
+    const out = [];
+    for (const line of raw.split('\n')) {
+      if (!line.trim()) continue;
+      let entry;
+      try {
+        entry = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+      const name = text(entry.name, 80);
+      const hash = text(entry.hash, 64).toLowerCase();
+      if (!name || !HASH_RE.test(hash)) continue;
+      out.push({
+        at: text(entry.at, 40),
+        runId: text(entry.runId, 128),
+        name,
+        hash,
+        path: text(entry.path, 2000),
+        read: entry.read === true,
+        final: entry.final === true,
+      });
+    }
+    return out;
+  }
+
+  function recordCompliance(entry = {}) {
+    const name = text(entry.name, 80);
+    const hash = text(entry.hash, 64).toLowerCase();
+    if (!name || !HASH_RE.test(hash)) return null;
+    const row = {
+      at: text(entry.at, 40) || new Date().toISOString(),
+      runId: text(entry.runId, 128),
+      name,
+      hash,
+      path: text(entry.path, 2000),
+      read: entry.read === true,
+      final: entry.final === true,
+    };
+    const file = resolvedComplianceFile();
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    fs.appendFileSync(file, `${JSON.stringify(row)}\n`, { mode: 0o600 });
+    try { fs.chmodSync(file, 0o600); } catch {}
+    // Trim by whole rows; the file is small enough to read at this cap.
+    const all = readCompliance();
+    if (all.length > MAX_COMPLIANCE) {
+      const kept = all.slice(-MAX_COMPLIANCE);
+      fs.writeFileSync(file, kept.map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+    }
+    return row;
+  }
+
+  function complianceSummary() {
+    const latest = new Map();
+    for (const entry of readCompliance()) {
+      latest.set(`${entry.runId}\u0000${entry.name}`, entry);
+    }
+    const summary = {};
+    for (const entry of latest.values()) {
+      const row = summary[entry.name] || {
+        checks: 0,
+        reads: 0,
+        unread: 0,
+        readRate: 0,
+        lastUsedAt: '',
+        lastReadAt: '',
+      };
+      row.checks += 1;
+      if (entry.read) row.reads += 1;
+      else row.unread += 1;
+      if (entry.at && entry.at > row.lastUsedAt) row.lastUsedAt = entry.at;
+      if (entry.read && entry.at > row.lastReadAt) row.lastReadAt = entry.at;
+      summary[entry.name] = row;
+    }
+    for (const row of Object.values(summary)) {
+      row.readRate = row.checks ? Math.round((row.reads / row.checks) * 10000) / 10000 : 0;
+    }
+    return summary;
+  }
+
   function listSkills() {
     const doc = load();
+    const compliance = complianceSummary();
     return doc.skills.map((s) => {
       const latest = latestRevision(s);
       const active = activeRevision(s);
@@ -492,6 +592,14 @@ function createLibrary(options = {}) {
         source: s.source,
         trustedSource: Boolean(s.trustedSource),
         state: s.state,
+        compliance: compliance[s.name] || {
+          checks: 0,
+          reads: 0,
+          unread: 0,
+          readRate: 0,
+          lastUsedAt: '',
+          lastReadAt: '',
+        },
         active: active ? { hash: active.hash, bytes: active.bytes, path: pointer(active) } : null,
         latest: latest ? {
           hash: latest.hash,
@@ -693,7 +801,11 @@ function createLibrary(options = {}) {
     const skill = findSkill(doc, text(name, 80));
     if (!skill) throw fail(`unknown skill: ${name}`, 404);
     const active = activeRevision(skill);
+    const latest = latestRevision(skill);
     if (!active && !opts.allowUnverified) throw fail(`skill ${name} has no verified revision`);
+    if (latest && latest.state === 'unverified' && !opts.allowUnverified) {
+      throw fail(`skill ${name} has an unverified revision; verify it or attach with the unverified override`);
+    }
     const { file, raw } = readTasks();
     const task = raw.tasks.find((t) => t && t.id === text(taskId, 120));
     if (!task) throw fail(`unknown task: ${taskId}`, 404);
@@ -728,12 +840,15 @@ function createLibrary(options = {}) {
 
   return {
     libraryFile: resolvedLibraryFile,
+    complianceFile: resolvedComplianceFile,
     skillsRoot: resolvedSkillsRoot,
     load,
     ensureSeeded,
     importSkill,
     parseImportSpec,
     list: listSkills,
+    recordCompliance,
+    complianceSummary,
     queue,
     verify,
     verifyBulk,

@@ -126,7 +126,7 @@ test('share: envelope joins spawn and outcome, hashes the task and carries only 
 
   assert.deepEqual(Object.keys(envl), [
     'schema', 'id', 'at', 'host', 'tool', 'model', 'effort', 'kind',
-    'outcome', 'rework', 'durationMs', 'costUsd', 'taskHash', 'taskLabel', 'source',
+    'outcome', 'rework', 'durationMs', 'costUsd', 'taskHash', 'taskLabel', 'skills', 'source',
   ]);
   assert.equal(envl.schema, 1);
   assert.equal(envl.id, spawn.runId);
@@ -146,6 +146,23 @@ test('share: envelope joins spawn and outcome, hashes the task and carries only 
   const raw = JSON.stringify(envl);
   assert.equal(raw.includes('w1:p1'), false);
   assert.equal(raw.includes('"task"'), false);
+});
+
+test('share: envelope carries only skill name, hash and read, and drops malformed entries', () => {
+  const spawn = run('with skills', {
+    skills: [
+      { name: 'human-please', hash: 'b'.repeat(64), read: true, bytes: 4000 },
+      { name: 'no-hash', bytes: 2 },
+      { name: 'code-review', hash: 'c'.repeat(64), read: false },
+    ],
+  });
+  const envl = share.envelopeFor(spawn, end(spawn), { host: 'test-host' });
+  assert.deepEqual(envl.skills, [
+    { name: 'human-please', hash: 'b'.repeat(64), read: true },
+    { name: 'code-review', hash: 'c'.repeat(64), read: false },
+  ]);
+  const raw = JSON.stringify(envl.skills);
+  assert.equal(raw.includes('bytes'), false);
 });
 
 test('share: config defaults on and ROOSTR_SHARE=off wins over the stored mode', () => {

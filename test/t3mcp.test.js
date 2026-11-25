@@ -338,6 +338,7 @@ test('runner: no token means ssh and never touches fetch', () => withEnv(async (
   const { root, state } = spawnFixture();
   const previous = process.env.ROOSTR_STATE_DIR;
   process.env.ROOSTR_STATE_DIR = state;
+  process.env.ROOSTR_T3_MCP_TOKEN = path.join(state, 'missing-token');
   const captured = [];
   try {
     let fetched = 0;

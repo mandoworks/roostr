@@ -3087,6 +3087,28 @@
     }
     card.appendChild(checks);
 
+    // Compliance is local evidence: checks are the runs that attached this
+    // skill, reads are the ones whose log named the pointer in time. The
+    // pointer line is what a dry run injects into the worker prompt.
+    const compliance = skill.compliance || { checks: 0, reads: 0, unread: 0, readRate: 0, lastUsedAt: '' };
+    const comp = document.createElement('div');
+    comp.className = 'muted skill-compliance';
+    const rate = Math.round((compliance.readRate || 0) * 100);
+    comp.textContent = compliance.checks
+      ? `compliance ${rate}% (${compliance.reads}/${compliance.checks} runs) · last used ${
+        compliance.lastUsedAt ? compliance.lastUsedAt.slice(0, 16).replace('T', ' ') : 'never'
+      }${compliance.unread ? ` · ${compliance.unread} unread` : ''}`
+      : 'no attached run checked yet';
+    card.appendChild(comp);
+
+    const pointerLine = (skill.active && skill.active.path) || (skill.latest && skill.latest.path);
+    if (pointerLine) {
+      const line = document.createElement('code');
+      line.className = 'skill-pointer';
+      line.textContent = `Skills: read ${pointerLine} for ${skill.name}`;
+      card.appendChild(line);
+    }
+
     const actions = document.createElement('div');
     actions.className = 'skill-actions';
     actions.appendChild(skillButton('Diff / Detail', '', () => toggleSkillDetail(card, skill)));

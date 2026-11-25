@@ -199,14 +199,14 @@ function resolveSkills(task, cfg, index) {
     for (const name of explicit) {
       const skill = idx.skills.find((s) => s.name === name);
       if (!skill) continue;
-      picks.push({ name: skill.name, bytes: skill.bytes, path: skillsIndex.skillFile(skill) });
+      picks.push({ name: skill.name, hash: skill.hash, bytes: skill.bytes, path: skillsIndex.skillFile(skill) });
     }
     return picks;
   }
   if (!cfg.skills.auto) return [];
   return skillsRecommend
     .recommend(`${task.title || ''} ${task.brief || ''}`, task.kind, { index: idx, config: cfg, maxPerTask: cfg.skills.maxPerTask })
-    .map((p) => ({ name: p.name, bytes: p.bytes, path: p.path }));
+    .map((p) => ({ name: p.name, hash: p.hash, bytes: p.bytes, path: p.path }));
 }
 
 // The worker prompt: the brief pointer block, then one skills pointer line per
@@ -445,7 +445,7 @@ async function dispatch(argv = [], deps = {}) {
           kind: t.kind || 'feature',
           model: t.model || null,
           effort: t.effort || null,
-          skills: attached.map((s) => ({ name: s.name, bytes: s.bytes })),
+          skills: attached.map((s) => ({ name: s.name, hash: s.hash, bytes: s.bytes })),
         }, deps.ledgerFile);
         runId = spawned.entry.runId;
       } catch {

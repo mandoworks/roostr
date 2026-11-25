@@ -118,6 +118,8 @@ function rowCells(r, shortState) {
   // enriched row was joined to the registry. The heartbeat age is the age the
   // row already carries in `statusFor`.
   const sourceTag = r.mode === 'headless' ? ' [headless]' : (r.source === 'reported' ? ' [reported]' : '');
+  const readSkills = Object.values(r.skillsRead || {}).filter(Boolean).length;
+  const skillsTag = Array.isArray(r.skills) && r.skills.length ? ` [skills ${readSkills}/${r.skills.length}]` : '';
   const heartbeat = r.mode === 'headless' ? ` · hb ${_model.fmtDuration(r.statusFor)}` : '';
   const val = (f, fmt) => (f.v === null
     ? { text: '?', paint: C.dim }
@@ -126,7 +128,7 @@ function rowCells(r, shortState) {
     tag: { text: r.tag || '', paint: (s) => s },
     name: {
       // The human name, then the role in a dim suffix when it is set.
-      text: `${r.role ? `${r.name} · ${r.role}` : r.name}${sourceTag}`,
+      text: `${r.role ? `${r.name} · ${r.role}` : r.name}${sourceTag}${skillsTag}`,
       paint: (s) => {
         const i = s.indexOf(_state.SEP);
         const head = i >= 0 ? s.slice(0, i) : s;

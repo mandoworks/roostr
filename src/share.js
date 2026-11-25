@@ -152,6 +152,22 @@ function finiteOrNull(value) {
   return Number.isFinite(n) ? n : null;
 }
 
+// Only the reviewed name and hash travel, plus the local read flag as
+// compliance evidence. The body of a SKILL.md never does.
+function skillsFrom(spawn) {
+  if (!Array.isArray(spawn.skills)) return [];
+  const out = [];
+  for (const s of spawn.skills) {
+    if (!s || typeof s.name !== 'string' || !s.name) continue;
+    const name = String(s.name).slice(0, 64);
+    const hash = typeof s.hash === 'string' && /^[0-9a-f]{64}$/i.test(s.hash) ? s.hash.toLowerCase() : null;
+    if (!hash) continue;
+    out.push({ name, hash, read: s.read === true });
+    if (out.length === 3) break;
+  }
+  return out;
+}
+
 // Keep the contract field order so a body is stable and inspectable.
 function envelopeFor(spawn, outcome, deps = {}) {
   const host = deps.host || 'ovh';
@@ -171,6 +187,7 @@ function envelopeFor(spawn, outcome, deps = {}) {
     ...costFrom(outcome, spawn, deps.row || null),
     taskHash: hashTask(spawn.task),
     ...(taskLabel ? { taskLabel } : {}),
+    skills: skillsFrom(spawn),
     source: `roostr/${version.VERSION}`,
   };
 }
@@ -578,6 +595,7 @@ module.exports = {
   headersFor,
   hashTask,
   taskLabelFrom,
+  skillsFrom,
   envelopeFor,
   pendingEnvelopes,
   readState,

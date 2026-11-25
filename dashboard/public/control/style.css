@@ -1233,6 +1233,22 @@ body.page-sessions #skills-details {
   margin: 6px 0;
 }
 
+.skill-compliance {
+  font-size: 0.8rem;
+  margin: 2px 0;
+}
+
+.skill-pointer {
+  display: block;
+  margin: 4px 0;
+  padding: 3px 6px;
+  font-size: 0.78rem;
+  background: #151a21;
+  border: 1px solid #2c3440;
+  border-radius: 4px;
+  word-break: break-all;
+}
+
 .skill-note {
   min-width: 160px;
 }

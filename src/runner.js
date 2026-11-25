@@ -19,6 +19,7 @@ const ram = require('./ram');
 const t3 = require('./t3');
 const t3remote = require('./t3remote');
 const t3mcp = require('./t3mcp');
+const skillLibrary = require('./skill-library');
 
 const KINDS = ['opencode', 'kilo', 'claude', 'agy', 't3', 'custom'];
 const LOG_DIR_ENV = ['ROOSTR_STATE_DIR', 'CREW_BOARD_STATE_DIR'];
@@ -429,7 +430,12 @@ async function spawnHeadless(opts = {}, deps = {}) {
     t3Provider: opts.t3Provider || null,
     t3Options: opts.kind === 't3' && opts.t3Options ? [...opts.t3Options] : null,
     skills: Array.isArray(opts.skills)
-      ? opts.skills.filter((s) => s && s.name).slice(0, 3).map((s) => ({ name: String(s.name), bytes: Number(s.bytes) || 0, file: s.path || s.file || null }))
+      ? opts.skills.filter((s) => s && s.name).slice(0, 3).map((s) => ({
+        name: String(s.name),
+        hash: typeof s.hash === 'string' ? s.hash : null,
+        bytes: Number(s.bytes) || 0,
+        file: s.path || s.file || null,
+      }))
       : null,
     skillsRead: Array.isArray(opts.skills)
       ? Object.fromEntries(opts.skills.filter((s) => s && s.name).slice(0, 3).map((s) => [String(s.name), false]))
@@ -555,14 +561,56 @@ async function refreshHeadless(options = {}) {
     // Attachment compliance: within two minutes of spawn, look for each
     // attached `<name>/SKILL.md` in the log. A skill still unread stays false.
     // Checked even for a finished run, since a short run can end before the
-    // first heartbeat sees it.
+    // first heartbeat sees it. Each transition is appended to the library
+    // compliance trail with the pointer and hash; when the window closes the
+    // remaining reads are recorded once as final.
     if (Array.isArray(w.skills) && w.skills.length && skillsWindowOpen(w.startedAt, now)) {
       const text = readLogHead(w.id, options);
       const next = detectSkillsRead(text, w.skills, w.skillsRead || {});
+      const previous = w.skillsRead || {};
+      const lib = options.skillLibrary || skillLibrary.defaultLibrary;
+      for (const skill of w.skills) {
+        if (!skill || !skill.name) continue;
+        const value = next[skill.name] === true;
+        if (w.skillsComplianceAt && previous[skill.name] === value) continue;
+        try {
+          lib.recordCompliance({
+            at: when,
+            runId: w.id,
+            name: skill.name,
+            hash: skill.hash,
+            path: skill.file || '',
+            read: value,
+          });
+        } catch {
+          // Compliance is evidence, never a heartbeat failure.
+        }
+      }
+      w.skillsComplianceAt = when;
       if (JSON.stringify(next) !== JSON.stringify(w.skillsRead)) {
         w.skillsRead = next;
         changed = true;
       }
+    } else if (Array.isArray(w.skills) && w.skills.length && !w.skillsComplianceFinal && !skillsWindowOpen(w.startedAt, now)) {
+      const lib = options.skillLibrary || skillLibrary.defaultLibrary;
+      for (const skill of w.skills) {
+        if (!skill || !skill.name) continue;
+        try {
+          lib.recordCompliance({
+            at: when,
+            runId: w.id,
+            name: skill.name,
+            hash: skill.hash,
+            path: skill.file || '',
+            read: (w.skillsRead || {})[skill.name] === true,
+            final: true,
+          });
+        } catch {
+          // As above.
+        }
+      }
+      w.skillsComplianceFinal = true;
+      changed = true;
     }
 
     if (TERMINAL_STATES.has(w.state)) continue;

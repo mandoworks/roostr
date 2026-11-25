@@ -139,7 +139,8 @@ function legendHtml() {
     'A row under the minimum run count is <strong>provisional</strong> and always follows the table. ',
     '<strong>Signed share</strong> is the share of the row\'s runs from a key that is verified; it is per key, not per person, and a shared install counts several people on one key. ',
     'An <strong>anomaly</strong> is a run whose duration or rework is outside the normal range; it still counts in the row. ',
-    'Rows are split by <strong>effort</strong>, so one model can appear more than once.',
+    'Rows are split by <strong>effort</strong>, so one model can appear more than once. ',
+    'Runs can attach a <strong>skill</strong>; each <a href="/skills">skill page</a> compares those runs with the same kind without it, with compliance and an interval.',
     '</p>',
   ].join('');
 }

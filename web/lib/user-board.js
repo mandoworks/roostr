@@ -82,6 +82,28 @@ function labelFrom(raw) {
   return Array.from(text).slice(0, 80).join('').trim();
 }
 
+// The driver may hand skills back as JSON, JSON text or an array. Keep only the
+// safe name/hash shape and the read flag; the page links the name.
+function skillsFrom(raw) {
+  let value = raw;
+  if (typeof value === 'string') {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(value)) return [];
+  const out = [];
+  for (const skill of value) {
+    if (!skill || typeof skill.name !== 'string' || !skill.name) continue;
+    if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(skill.name)) continue;
+    out.push({ name: skill.name, hash: typeof skill.hash === 'string' ? skill.hash : null, read: skill.read === true });
+    if (out.length === 3) break;
+  }
+  return out;
+}
+
 function recentFrom(row) {
   return {
     id: row.id,
@@ -99,6 +121,7 @@ function recentFrom(row) {
     costUsd: row.cost_usd === null || row.cost_usd === undefined ? null : money(row.cost_usd),
     anomaly: Boolean(row.anomaly),
     signed: Boolean(row.verified),
+    skills: skillsFrom(row.skills),
     private: Boolean(row.private),
   };
 }
@@ -124,6 +147,7 @@ module.exports = {
   breakdownFrom,
   labelFrom,
   tokensFrom,
+  skillsFrom,
   recentFrom,
   load,
 };

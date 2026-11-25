@@ -24,6 +24,8 @@ const LIMITS = {
 const OUTCOMES = new Set(['pass', 'fail', 'blocked']);
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const HEX64 = /^[0-9a-f]{64}$/i;
+const SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const MAX_SKILLS = 3;
 
 function header(headers, name) {
   if (!headers) return '';
@@ -143,6 +145,25 @@ function cleanString(value, field, errors, { required = false } = {}) {
   return text;
 }
 
+// Skills are best effort. An unknown name is simply a name: there is no server
+// side catalog to check against, so only the shape is validated. A malformed
+// entry is dropped, never turned into an envelope error, and the list keeps the
+// first three valid entries.
+function cleanSkills(value) {
+  if (!Array.isArray(value)) return [];
+  const out = [];
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const name = typeof entry.name === 'string' ? entry.name.trim().toLowerCase() : '';
+    const hash = typeof entry.hash === 'string' ? entry.hash.trim().toLowerCase() : '';
+    if (!SKILL_NAME.test(name) || !HEX64.test(hash)) continue;
+    if (out.some((s) => s.name === name)) continue;
+    out.push({ name, hash, read: entry.read === true });
+    if (out.length === MAX_SKILLS) break;
+  }
+  return out;
+}
+
 function integerIn(value, field, errors, min, max, { required = false } = {}) {
   if (value === undefined || value === null) {
     if (required) errors.push({ field, message: 'required' });
@@ -201,6 +222,7 @@ function validateEnvelope(raw, nowMs) {
     taskLabel: cleanLabel(raw.taskLabel, errors),
     tokens: null,
     source: cleanString(raw.source, 'source', errors),
+    skills: cleanSkills(raw.skills),
     private: raw.private === true,
   };
 
@@ -334,6 +356,7 @@ async function ingest({ headers, body, store, nowMs }) {
     task_label: row.taskLabel,
     tokens: row.tokens,
     source: row.source,
+    skills: row.skills,
     private: row.private,
     anomaly,
   });
@@ -352,6 +375,7 @@ module.exports = {
   verifySignature,
   validateEnvelope,
   cleanLabel,
+  cleanSkills,
   anomalyOf,
   ingest,
 };

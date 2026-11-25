@@ -1,0 +1,67 @@
+/* Public skill page. Layered on style.css; no fonts, images or script. */
+
+.skill-head h1 {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.skill-name {
+  overflow-wrap: anywhere;
+}
+
+.comp {
+  font-variant-numeric: tabular-nums;
+  color: var(--good);
+  font-weight: 600;
+}
+
+.comp-low {
+  color: var(--warn);
+}
+
+.fact dd .muted {
+  font-weight: 400;
+}
+
+.tag.no-evidence {
+  background: var(--surface);
+  color: var(--warn);
+  border-color: var(--warn);
+}
+
+.tag.evidence {
+  background: var(--surface);
+  color: var(--good);
+  border-color: var(--good);
+}
+
+.tag.read {
+  background: var(--surface);
+  color: var(--good);
+  border-color: var(--good);
+}
+
+.tag.unread {
+  background: var(--surface);
+  color: var(--warn);
+  border-color: var(--warn);
+}
+
+.no-evidence-panel {
+  border-color: var(--warn);
+}
+
+.helps {
+  margin: 0;
+  padding-left: 1.1rem;
+}
+
+.helps li {
+  margin-bottom: 0.4rem;
+}
+
+.kinds .table-wrap table td:first-child {
+  font-weight: 600;
+}

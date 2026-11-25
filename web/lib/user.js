@@ -49,6 +49,7 @@ function exportable(row) {
     taskHash: row.task_hash === undefined ? null : row.task_hash,
     tokens: row.tokens === undefined ? null : row.tokens,
     source: row.source === undefined ? null : row.source,
+    skills: Array.isArray(row.skills) ? row.skills : [],
     private: Boolean(row.private),
     anomaly: Boolean(row.anomaly),
     createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : row.created_at,
