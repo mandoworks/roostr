@@ -212,7 +212,7 @@ test('the leaderboard shows a github link only when one is set', async () => {
   const server = createServer({ store: linked, sessionSecret: SECRET });
   const port = await once(server);
   try {
-    const page = await (await fetch(`http://127.0.0.1:${port}/user/`)).text();
+    const page = await (await fetch(`http://127.0.0.1:${port}/leaderboard`)).text();
     assert.ok(page.includes('href="https://github.com/ann-dev"'));
     assert.ok(page.includes('@ann-dev'));
   } finally {
