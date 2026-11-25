@@ -111,6 +111,7 @@ function buildRow(raw, minRuns) {
     wilsonHigh: interval.high,
     avgCostUsd: costRuns ? round(totalCost / costRuns, 6) : null,
     costPerPass: costPasses ? round(totalCost / costPasses, 6) : null,
+    costRuns,
     verifiedShare: runs ? round(verifiedRuns / runs, 3) : 0,
     anomalyRuns,
     githubLogins: githubLogins(raw.github_logins),
@@ -158,13 +159,14 @@ function parseFilters(searchParams) {
   const source = searchParams || new URLSearchParams();
   const effort = cleanParam(source.get('effort'));
   const tool = cleanParam(source.get('tool'));
+  const kind = cleanParam(source.get('kind'));
   const rawMin = source.get('minRuns');
   let minRuns = DEFAULT_MIN_RUNS;
   if (rawMin !== null && rawMin !== '') {
     const n = Number(rawMin);
     if (Number.isInteger(n) && n >= 0 && n <= MAX_MIN_RUNS) minRuns = n;
   }
-  return { effort, tool, minRuns };
+  return { kind, effort, tool, minRuns };
 }
 
 module.exports = {
