@@ -17,6 +17,13 @@ const stateDir = require('./state-dir');
 const DEFAULT_RATES = {
   'gemini-3.8-flash': { input: 0.75, output: 3.75 },
   'gemini-4-argon': { input: 2.00, output: 10.00 },
+  'deepseek-v4-flash': { input: 0.19, output: 0.51 },
+  'deepseek-v4.1-flash': { input: 0.3, output: 1.2 },
+  'deepseek-v4.1-flash-1017': { input: 0.3, output: 1.2 },
+  'deepseek-v4.1-flash-uncensored': { input: 0.225, output: 0.9 },
+  'deepseek-v4.1-flash-uncensored-fast': { input: 0.45, output: 1.8 },
+  'glm-5.3-flash': { input: 0.15, output: 0.5 },
+  'glm-5.3-flash-uncensored': { input: 0.15, output: 0.5 },
 };
 
 function normalize(name) {
@@ -64,8 +71,12 @@ function overrides() {
 }
 
 function rateFor(model) {
-  const key = normalize(model);
+  let key = normalize(model);
   if (!key) return null;
+  // A provider prefix (explabs/, openai/) is not part of the rate key.
+  if (!Object.keys(DEFAULT_RATES).some((id) => normalize(id) === key) && key.includes('/')) {
+    key = key.slice(key.lastIndexOf('/') + 1);
+  }
   const custom = overrides()[key] || {};
   let base = null;
   for (const [id, rate] of Object.entries(DEFAULT_RATES)) {

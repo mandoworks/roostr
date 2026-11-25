@@ -22,6 +22,8 @@ const ledger = require('./ledger');
 const state = require('./state');
 const stateDir = require('./state-dir');
 const version = require('./version');
+const pricing = require('./pricing');
+const registry = require('./registry');
 
 const SCHEMA = 1;
 const WINDOW_DAYS = 30;
@@ -166,12 +168,34 @@ function envelopeFor(spawn, outcome, deps = {}) {
     outcome: outcome.outcome,
     rework: Math.max(0, Math.floor(finiteOrNull(outcome.rework) ?? 0)),
     durationMs: finiteOrNull(outcome.durationMs),
-    ...(finiteOrNull(outcome.cost) !== null ? { costUsd: finiteOrNull(outcome.cost) } : {}),
+    ...costFrom(outcome, spawn, deps.row || null),
     taskHash: hashTask(spawn.task),
     ...(taskLabel ? { taskLabel } : {}),
-    tokens: { v: Math.max(0, finiteOrNull(outcome.tokens) ?? 0), provenance: 'reported' },
     source: `roostr/${version.VERSION}`,
   };
+}
+
+function tokenCount(row, keys) {
+  if (!row || !row.usage) return null;
+  for (const key of keys) {
+    const n = finiteOrNull(row.usage[key]);
+    if (n !== null) return n;
+  }
+  return null;
+}
+
+// Cost is the reported figure when the outcome has one, otherwise the offline
+// pricing catalog applied to usage the run actually recorded. No usage, no cost.
+function costFrom(outcome, spawn, row) {
+  const reported = finiteOrNull(outcome.cost);
+  if (reported !== null) return { costUsd: reported };
+  const input = tokenCount(row, ['input', 'promptTokens', 'prompt_tokens']) ?? 0;
+  const output = tokenCount(row, ['output', 'completionTokens', 'completion_tokens']) ?? 0;
+  const out = {};
+  if (input + output > 0) out.tokens = { v: input + output, provenance: 'reported' };
+  const est = input + output > 0 ? pricing.estimate(spawn.model, { input, output }) : null;
+  if (est) out.costUsd = est.cost;
+  return out;
 }
 
 function defaultHost(env) {
@@ -191,6 +215,7 @@ function pendingEnvelopes(opts = {}) {
   const privateSet = new Set(stored.private);
   const uploaded = new Set(stored.uploaded);
   const entries = Array.isArray(opts.entries) ? opts.entries : ledger.readEntries(file);
+  const rows = opts.rows || new Map((registry.listWorkers() || []).map((w) => [w.id, w]));
   const configuredTool = opts.config && opts.config.config ? opts.config.config.defaultTool : null;
   const spawns = new Map();
   const outcomes = new Map();
@@ -211,12 +236,14 @@ function pendingEnvelopes(opts = {}) {
     const outcome = outcomes.get(runId);
     if (!spawn || !outcome || !TERMINAL.includes(outcome.outcome)) return;
     const at = Date.parse(spawn.at || outcome.at || '');
+    const row = rows.get(spawn.paneId);
     if (Number.isFinite(at) && at < cutoff) return;
     seen.add(runId);
     chosen.push(envelopeFor(spawn, outcome, {
       host: opts.host || defaultHost(env),
       tool: opts.tool || configuredTool,
       labels: opts.labels,
+      row,
     }));
   };
 

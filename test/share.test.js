@@ -126,7 +126,7 @@ test('share: envelope joins spawn and outcome, hashes the task and carries only 
 
   assert.deepEqual(Object.keys(envl), [
     'schema', 'id', 'at', 'host', 'tool', 'model', 'effort', 'kind',
-    'outcome', 'rework', 'durationMs', 'costUsd', 'taskHash', 'taskLabel', 'tokens', 'source',
+    'outcome', 'rework', 'durationMs', 'costUsd', 'taskHash', 'taskLabel', 'source',
   ]);
   assert.equal(envl.schema, 1);
   assert.equal(envl.id, spawn.runId);
@@ -139,7 +139,7 @@ test('share: envelope joins spawn and outcome, hashes the task and carries only 
   assert.equal(envl.durationMs, 120000);
   assert.equal(envl.costUsd, 0.04);
   assert.equal(envl.taskHash, crypto.createHash('sha256').update('fix the login timeout in secret-repo').digest('hex'));
-  assert.deepEqual(envl.tokens, { v: 0, provenance: 'reported' });
+  assert.equal('tokens' in envl, false);
   assert.match(envl.source, /^roostr\//);
   assert.equal(envl.taskLabel, 'fix the login timeout in secret-repo');
   assert.equal(Object.prototype.hasOwnProperty.call(envl, 'task'), false);
@@ -288,6 +288,18 @@ test('share: key is created once, mode 0600, and reused; secret never printed', 
   assert.equal(code, 0);
   assert.equal(JSON.parse(out).keyId, key.id);
   assert.equal(JSON.parse(out).keyId, key.id);
+});
+
+test('share: cost is computed from recorded usage and the pricing table', () => {
+  const spawn = { runId: 'r', at: '2026-11-25T00:00:00.000Z', paneId: 'w', model: 'gemini-4-argon', task: 'x' };
+  const outcome = { runId: 'r', outcome: 'pass', rework: 0 };
+  const row = { id: 'w', usage: { input: 1000000, output: 1000000 } };
+  const envl = share.envelopeFor(spawn, outcome, { row, labels: false });
+  assert.equal(envl.tokens.v, 2000000);
+  assert.ok(envl.costUsd > 0);
+  const none = share.envelopeFor(spawn, outcome, { labels: false });
+  assert.equal('costUsd' in none, false);
+  assert.equal('tokens' in none, false);
 });
 
 test('share: timestamp and signature headers match the contract vector', () => {

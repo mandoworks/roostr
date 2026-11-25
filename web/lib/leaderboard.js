@@ -101,7 +101,7 @@ function buildRow(raw, minRuns) {
     firstTryPass,
     passRate: runs ? round(firstTryPass / runs, 4) : 0,
     avgCostUsd: costRuns ? round(totalCost / costRuns, 6) : null,
-    costPerPass: firstTryPass ? round(totalCost / firstTryPass, 6) : null,
+    costPerPass: firstTryPass && costRuns ? round(totalCost / firstTryPass, 6) : null,
     verifiedShare: runs ? round(verifiedRuns / runs, 3) : 0,
     anomalyRuns,
     githubLogins: githubLogins(raw.github_logins),
