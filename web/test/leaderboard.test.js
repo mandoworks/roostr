@@ -197,7 +197,7 @@ test('the server redirects / and serves the page, JSON and health', async () => 
     assert.equal(root.status, 302);
     assert.equal(root.headers.get('location'), '/user/');
 
-    const page = await get(port, '/user/');
+    const page = await get(port, '/leaderboard');
     assert.equal(page.status, 200);
     assert.ok(page.text.includes('Public leaderboard'));
     assert.ok(page.headers.get('content-security-policy').includes("default-src 'none'"));

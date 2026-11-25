@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Your Roostr board</title>
+<link rel="stylesheet" href="/user/board.css">
+<script src="/user/board.js" defer></script>
+</head>
+<body data-state="{{state}}">
+<div class="wrap">
+<header class="masthead">
+<p class="eyebrow">Roostr</p>
+<h1>Your board</h1>
+<p class="lede">Every run your claimed keys contributed: pass and cost, by tool, model and effort. Private runs are marked and leave the public leaderboard at once.</p>
+<p class="who">
+<a href="/leaderboard">Public leaderboard</a>
+<span class="handle" data-handle>{{handle}}</span>
+{{actions}}
+</p>
+</header>
+<main id="main">
+{{main}}
+</main>
+<footer class="foot">
+<p>Only run metrics are here, never a prompt or a diff. Deleting an account is a request an operator completes within 7 days; the email stays until then.</p>
+</footer>
+</div>
+</body>
+</html>
