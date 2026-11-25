@@ -215,11 +215,15 @@ async function sweepT3Workers({
   emit = webhooks.emit,
   now = Date.now(),
   statusFn = t3.threadStatus,
+  statusCache = null,
 } = {}) {
   const changed = [];
   for (const w of workers) {
     if (!w || w.kind !== 't3' || !w.session || w.state === 'done' || w.state === 'failed') continue;
-    const st = await statusFn(w.session);
+    const st = statusCache && statusCache.has(w.session)
+      ? statusCache.get(w.session)
+      : await statusFn(w.session);
+    if (statusCache) statusCache.set(w.session, st);
     if (!st) continue;
     const next = t3State(st.status, st.blocked);
     if (next === w.state) {
@@ -280,6 +284,7 @@ async function sweepT3Questions({
   approvalsOptions = {},
   now = Date.now(),
   statusFn = t3.threadStatus,
+  statusCache = null,
 } = {}) {
   const created = [];
   const answered = [];
@@ -289,11 +294,14 @@ async function sweepT3Questions({
     if (!w || !w.id || w.kind !== 't3' || !w.session || w.archived === true) continue;
     if (w.state === 'done' || w.state === 'failed') continue;
 
-    let st = null;
-    try {
-      st = await statusFn(w.session);
-    } catch {
-      st = null;
+    let st = statusCache && statusCache.has(w.session) ? statusCache.get(w.session) : null;
+    if (st === null) {
+      try {
+        st = await statusFn(w.session);
+      } catch {
+        st = null;
+      }
+      if (statusCache) statusCache.set(w.session, st);
     }
     if (!st) continue;
 
@@ -526,12 +534,14 @@ async function runCycle(options = {}) {
   const memory = sampleHostMemory(options);
   const workerRss = sampleWorkerRss({ workers, table: processTable });
   const reconciled = reconcileDeadWorkers({ workers, table: processTable, updateStatus, now });
-  const t3Changed = await sweepT3Workers({ workers, updateStatus, now, statusFn: options.threadStatus });
+  const t3Status = new Map();
+  const t3Changed = await sweepT3Workers({ workers, updateStatus, now, statusFn: options.threadStatus, statusCache: t3Status });
   const t3Approvals = await sweepT3Questions({
     workers,
     updateStatus,
     now,
     statusFn: options.threadStatus,
+    statusCache: t3Status,
     approvalsApi: options.approvals,
     approvalsOptions: options.approvalsOptions || (options.dir ? { dir: options.dir } : {}),
   });
