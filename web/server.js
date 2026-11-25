@@ -16,6 +16,7 @@ const { renderPage, escapeHtml, formatDay } = require('./lib/render');
 const renderUser = require('./lib/render-user');
 const modelPage = require('./lib/model-page');
 const renderModel = require('./lib/render-model');
+const renderPatterns = require('./lib/render-patterns');
 const userBoard = require('./lib/user-board');
 const auth = require('./lib/auth');
 const session = require('./lib/session');
@@ -221,6 +222,9 @@ const PATTERN_SQL = `
     nullif(kind, '') as kind,
     count(*)::int as runs,
     count(*) filter (where outcome = 'pass' and rework = 0)::int as first_try_pass,
+    count(*) filter (where outcome = 'pass')::int as passed,
+    count(*) filter (where outcome = 'fail')::int as failed,
+    count(*) filter (where outcome = 'blocked')::int as blocked,
     count(*) filter (where anomaly)::int as anomaly_runs,
     count(cost_usd)::int as cost_runs,
     coalesce(sum(cost_usd), 0) as total_cost_usd,
@@ -602,6 +606,16 @@ function createStore(pool) {
       );
       return rows;
     },
+    async getContribution(userId, id) {
+      const { rows } = await pool.query(
+        `select c.*, k.handle, k.verified from contributions c
+         join user_keys uk on uk.key_id = c.key_id
+         join keys k on k.id = c.key_id
+         where uk.user_id = $1 and c.id = $2`,
+        [userId, id]
+      );
+      return rows[0] || null;
+    },
     async recentContributions(userId, limit) {
       const { rows } = await pool.query(
         `select c.*, k.handle, k.verified from contributions c
@@ -889,6 +903,25 @@ function createServer({
         return sendHtml(res, 200, await leaderboardPage(store, filters));
       }
 
+      if (req.method === 'GET' && (url.pathname === '/patterns/' || url.pathname === '/patterns')) {
+        if (url.pathname.endsWith('/')) return redirect(res, '/patterns');
+        const filters = patterns.parseFilters(url.searchParams);
+        const raw = await store.patterns(filters);
+        const ranked = patterns.rankBuckets(raw, { minRuns: filters.minRuns });
+        const options = store.filterOptions ? await store.filterOptions() : { efforts: [], tools: [] };
+        return sendHtml(
+          res,
+          200,
+          renderPatterns.renderPatternsPage({
+            buckets: ranked.buckets,
+            sentences: patterns.buildInsights(ranked.buckets, filters.minRuns),
+            filters,
+            options,
+            generatedAt: new Date(now()).toISOString(),
+          })
+        );
+      }
+
       if (req.method === 'GET' && (url.pathname === '/user/' || url.pathname === '/user')) {
         if (url.pathname === '/user') return redirect(res, '/user/');
         const template = readBoardTemplate();
@@ -914,6 +947,19 @@ function createServer({
           return sendHtml(res, 200, renderUser.renderError({ template, userRow: signedIn }));
         }
         return sendHtml(res, 200, renderUser.renderSignedIn({ template, userRow: signedIn, data }));
+      }
+
+      // One of the caller's own rows. Scoped through user_keys in the store, so
+      // another account's id is a plain 404 rather than a peek.
+      const runMatch = url.pathname.match(/^\/user\/run\/([^/]+)$/);
+      if (runMatch) {
+        if (req.method !== 'GET') return sendText(res, 405, 'method not allowed');
+        const signedIn = await auth.sessionUser(req, store, secret, now());
+        if (!signedIn) return redirect(res, '/user/');
+        if (!isUuidV4(runMatch[1])) return sendHtml(res, 404, renderUser.renderRunNotFound());
+        const row = store.getContribution ? await store.getContribution(signedIn.id, runMatch[1]) : null;
+        if (!row) return sendHtml(res, 404, renderUser.renderRunNotFound());
+        return sendHtml(res, 200, renderUser.renderRunDetail({ row }));
       }
 
       if (req.method === 'GET' && url.pathname === '/api/leaderboard') {
@@ -1268,6 +1314,8 @@ function createServer({
         '/user',
         '/leaderboard',
         '/leaderboard/',
+        '/patterns',
+        '/patterns/',
         '/user/settings',
         '/api/leaderboard',
         '/api/patterns',

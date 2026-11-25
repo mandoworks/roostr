@@ -112,6 +112,7 @@ input:focus-visible {
 .panel h2 {
   margin: 0 0 0.35rem;
   font-size: 1.15rem;
+  overflow-wrap: anywhere;
 }
 
 .panel p {
@@ -230,6 +231,7 @@ button:disabled {
   color: var(--bad);
 }
 
+.table-wrap,
 .scroll {
   overflow-x: auto;
 }
@@ -257,10 +259,24 @@ td {
 }
 
 th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface);
   font-size: 0.74rem;
   text-transform: uppercase;
   letter-spacing: 0.07em;
   color: var(--muted);
+}
+
+td a,
+td button {
+  min-height: 2.5rem;
+}
+
+td a {
+  display: inline-flex;
+  align-items: center;
 }
 
 td.num,
@@ -356,7 +372,7 @@ code {
   display: none !important;
 }
 
-@media (max-width: 52rem) {
+@media (max-width: 45rem) {
   thead {
     display: none;
   }
@@ -374,19 +390,26 @@ code {
     border-radius: 8px;
     margin: 0 0 0.6rem;
     padding: 0.35rem 0.6rem;
+    background: var(--surface);
+  }
+
+  tr.is-private td {
+    background: transparent;
   }
 
   td {
     border: 0;
     padding: 0.25rem 0;
-    display: grid;
-    grid-template-columns: 9rem 1fr;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
     gap: 0.6rem;
+    text-align: right;
   }
 
   td.num,
   th.num {
-    text-align: left;
+    text-align: right;
   }
 
   td::before {
@@ -395,5 +418,55 @@ code {
     font-size: 0.75rem;
     text-transform: uppercase;
     letter-spacing: 0.07em;
+    text-align: left;
+  }
+
+  .task-label {
+    max-width: 100%;
+    text-align: right;
+  }
+}
+
+/* Run detail */
+
+.back {
+  margin: 0 0 0.9rem;
+}
+
+.detail {
+  display: grid;
+  gap: 0;
+  margin: 0;
+}
+
+.detail-row {
+  display: grid;
+  grid-template-columns: 11rem 1fr;
+  gap: 1rem;
+  padding: 0.45rem 0;
+  border-top: 1px solid var(--line);
+}
+
+.detail-row dt {
+  color: var(--muted);
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+}
+
+.detail-row dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.detail-row code,
+.detail-row .path {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.88em;
+}
+
+@media (max-width: 45rem) {
+  .detail-row {
+    grid-template-columns: 8.5rem 1fr;
   }
 }

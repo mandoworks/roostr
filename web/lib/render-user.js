@@ -3,7 +3,9 @@
 // Server-rendered HTML for the personal board. Every dynamic value goes through
 // escapeHtml; the only client behaviour is the wiring in board.js.
 
-const { escapeHtml, formatInt, formatPercent, formatCost, formatDay } = require('./render');
+const { escapeHtml, formatInt, formatPercent, formatCost, formatDay, filterHref } = require('./render');
+const { labelFrom, tokensFrom } = require('./user-board');
+const { resumeArgs } = require('../../src/viewers/herdr');
 
 function statusLine() {
   return '<p class="status" id="status" role="status" aria-live="polite"></p>';
@@ -112,7 +114,7 @@ function breakdownRow(row) {
 function breakdownPanel(breakdown) {
   const body = breakdown.length
     ? [
-        '<div class="scroll">',
+        '<div class="table-wrap">',
         '<table>',
         '<caption>Your runs by tool, model and effort</caption>',
         '<thead><tr>',
@@ -146,8 +148,8 @@ function muted(value) {
 function runRow(row) {
   const isPrivate = row.private;
   const label = row.taskLabel
-    ? `<span class="task-label">${escapeHtml(row.taskLabel)}</span>`
-    : muted('(no label)');
+    ? `<a class="task-label" href="/user/run/${encodeURIComponent(row.id)}">${escapeHtml(row.taskLabel)}</a>`
+    : `<a class="task-label muted" href="/user/run/${encodeURIComponent(row.id)}">(no label)</a>`;
   const anomaly = row.anomaly
     ? '<span class="tag anomaly" title="duration or rework outside the normal range">anomaly</span>'
     : muted('none');
@@ -191,7 +193,7 @@ function recentPanel(rows) {
     `Last ${rows.length} runs`,
     [
       '<p>Newest first, capped at 50. Private runs leave the public leaderboard at once and stay in your export. A task label is the first 80 characters of the title, never the prompt.</p>',
-      '<div class="scroll">',
+      '<div class="table-wrap">',
       '<table>',
       '<caption>Your recent runs</caption>',
       '<thead><tr>',
@@ -284,6 +286,144 @@ function renderError({ template, userRow }) {
   });
 }
 
+// ---- run detail ------------------------------------------------------------
+
+function detailValue(value, className) {
+  const empty = value === null || value === undefined || value === '';
+  return `<dd${className ? ` class="${className}"` : ''}>${
+    empty ? '<span class="muted">n/a</span>' : escapeHtml(value)
+  }</dd>`;
+}
+
+function detailRow(label, value) {
+  return `<div class="detail-row"><dt>${escapeHtml(label)}</dt>${value}</div>`;
+}
+
+// A resume command is the tool name plus the resume args its own CLI accepts.
+// The session id is not stored for every row yet, so a missing one is stated
+// plainly instead of guessed.
+function resumeCommandFor(row) {
+  if (!row.session) return null;
+  const args = resumeArgs(row.tool, row.session);
+  if (!args) return null;
+  return [String(row.tool || 'opencode'), ...args].join(' ');
+}
+
+function runDetailMain(row) {
+  const label = row.task_label ? labelFrom(row.task_label) : null;
+  const tokens = tokensFrom(row.tokens);
+  const threadLink = row.thread_link || row.threadLink || null;
+  const command = resumeCommandFor(row);
+  const signed = Boolean(row.verified);
+  const anomaly = Boolean(row.anomaly);
+  const model = row.model
+    ? `<a class="model-link" href="/m/${encodeURIComponent(row.tool || 'unknown')}/${encodeURIComponent(
+        row.model
+      )}">${escapeHtml(row.model)}</a>`
+    : '<span class="muted">n/a</span>';
+  return [
+    '<main>',
+    '<p class="back"><a href="/user/">&larr; Back to the board</a></p>',
+    '<section class="panel">',
+    `<h2>${label ? escapeHtml(label) : '<span class="muted">(no label)</span>'}</h2>`,
+    '<dl class="detail">',
+    detailRow('Task label', detailValue(label)),
+    detailRow('Date', detailValue(formatDay(row.at))),
+    detailRow('Tool', detailValue(row.tool)),
+    detailRow('Host', detailValue(row.host)),
+    detailRow('Model', `<dd>${model}</dd>`),
+    detailRow(
+      'Effort',
+      `<dd>${row.effort ? `<span class="tag">${escapeHtml(row.effort)}</span>` : '<span class="muted">n/a</span>'}</dd>`
+    ),
+    detailRow('Kind', detailValue(row.kind)),
+    detailRow(
+      'Outcome',
+      `<dd><span class="tag ${escapeHtml(row.outcome)}">${escapeHtml(row.outcome)}</span></dd>`
+    ),
+    detailRow('Rework', detailValue(formatInt(row.rework))),
+    detailRow('Tokens', detailValue(tokens === null ? null : formatInt(tokens))),
+    detailRow('Cost', detailValue(formatCost(row.cost_usd))),
+    detailRow('Duration', detailValue(formatDuration(row.duration_ms))),
+    detailRow(
+      'Anomaly',
+      `<dd>${
+        anomaly
+          ? '<span class="tag anomaly">anomaly</span>'
+          : '<span class="muted">none</span>'
+      }</dd>`
+    ),
+    detailRow(
+      'Signed',
+      `<dd>${
+        signed ? '<span class="tag signed">signed</span>' : '<span class="muted">unsigned</span>'
+      }</dd>`
+    ),
+    detailRow(
+      'State',
+      `<dd><span class="tag${row.private ? ' private' : ''}">${row.private ? 'private' : 'public'}</span></dd>`
+    ),
+    detailRow('Log path', detailValue(row.log_path || row.logPath, 'path')),
+    detailRow(
+      'Resume command',
+      command
+        ? `<dd><code>${escapeHtml(command)}</code></dd>`
+        : '<dd><span class="muted">not recorded</span></dd>'
+    ),
+    detailRow(
+      'T3 thread',
+      threadLink
+        ? `<dd><a href="${escapeHtml(threadLink)}" rel="noopener noreferrer">Open thread</a></dd>`
+        : '<dd><span class="muted">n/a</span></dd>'
+    ),
+    '</dl>',
+    '</section>',
+    '</main>',
+  ].join('');
+}
+
+function runShell(title, body) {
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>${escapeHtml(title)}</title>
+<link rel="stylesheet" href="/user/board.css">
+</head>
+<body data-state="signed-in">
+<div class="wrap">
+<header class="masthead">
+<p class="eyebrow">Roostr / Your board</p>
+<h1>${escapeHtml(title)}</h1>
+</header>
+${body}
+<footer class="foot"><p>Only metrics leave a machine. No prompt, diff or file content is shown.</p></footer>
+</div>
+</body>
+</html>
+`;
+}
+
+function renderRunDetail({ row }) {
+  return runShell('Run detail', runDetailMain(row));
+}
+
+function renderRunNotFound() {
+  return runShell(
+    'Run not found',
+    [
+      '<main>',
+      '<section class="panel">',
+      '<p>No run of yours has that id. It may belong to another account, or the id is wrong.</p>',
+      '<p class="back"><a href="/user/">&larr; Back to the board</a></p>',
+      '</section>',
+      '</main>',
+    ].join('')
+  );
+}
+
 module.exports = {
   formatDuration,
   signInMain,
@@ -291,4 +431,7 @@ module.exports = {
   renderSignedOut,
   renderSignedIn,
   renderError,
+  renderRunDetail,
+  renderRunNotFound,
+  resumeCommandFor,
 };

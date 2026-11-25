@@ -90,6 +90,9 @@ function trendFor(raw) {
 function buildBucket(raw, minRuns) {
   const runs = int(raw.runs);
   const firstTryPass = Math.min(runs, int(raw.first_try_pass));
+  const passed = Math.min(runs, int(raw.passed));
+  const failed = Math.min(runs - passed, int(raw.failed));
+  const blocked = Math.max(0, runs - passed - failed);
   const totalCost = number(raw.total_cost_usd);
   const costRuns = int(raw.cost_runs);
   const anomalyRuns = Math.min(runs, int(raw.anomaly_runs));
@@ -103,6 +106,9 @@ function buildBucket(raw, minRuns) {
     kind: raw.kind === undefined ? null : raw.kind,
     runs,
     firstTryPass,
+    passed,
+    failed,
+    blocked,
     passRate: runs ? round(firstTryPass / runs, 4) : 0,
     wilsonLow: interval.low,
     wilsonHigh: interval.high,
@@ -151,6 +157,9 @@ function combineRows(rawRows) {
         kind: raw.kind === undefined ? null : raw.kind,
         runs: int(raw.runs),
         first_try_pass: int(raw.first_try_pass),
+        passed: int(raw.passed),
+        failed: int(raw.failed),
+        blocked: int(raw.blocked),
         anomaly_runs: int(raw.anomaly_runs),
         cost_runs: int(raw.cost_runs),
         total_cost_usd: number(raw.total_cost_usd),
@@ -165,6 +174,9 @@ function combineRows(rawRows) {
     }
     group.runs += int(raw.runs);
     group.first_try_pass += int(raw.first_try_pass);
+    group.passed += int(raw.passed);
+    group.failed += int(raw.failed);
+    group.blocked += int(raw.blocked);
     group.anomaly_runs += int(raw.anomaly_runs);
     group.cost_runs += int(raw.cost_runs);
     group.total_cost_usd += number(raw.total_cost_usd);
