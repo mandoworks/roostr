@@ -72,6 +72,7 @@ function recommend(task, kind, options = {}) {
     if (score <= 0) continue;
     scored.push({
       name: skill.name,
+      hash: skill.hash || null,
       bytes: skill.bytes,
       path: skillsIndex.skillFile(skill),
       score,

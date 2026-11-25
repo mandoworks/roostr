@@ -4,7 +4,7 @@
 // escapeHtml; the only client behaviour is the wiring in board.js.
 
 const { escapeHtml, formatInt, formatPercent, formatCost, formatDay, filterHref } = require('./render');
-const { labelFrom, tokensFrom } = require('./user-board');
+const { labelFrom, tokensFrom, skillsFrom } = require('./user-board');
 const { resumeArgs } = require('../../src/viewers/herdr');
 
 function statusLine() {
@@ -145,6 +145,18 @@ function muted(value) {
   return `<span class="muted">${escapeHtml(value)}</span>`;
 }
 
+function skillCell(skills) {
+  if (!skills || !skills.length) return muted('n/a');
+  return skills
+    .map(
+      (skill) =>
+        `<a class="tag skill-tag${skill.read ? ' read' : ' unread'}" href="/s/${encodeURIComponent(skill.name)}" title="${
+          skill.read ? 'the worker read this pointer' : 'the worker did not read this pointer'
+        }">${escapeHtml(skill.name)}</a>`
+    )
+    .join(' ');
+}
+
 function runRow(row) {
   const isPrivate = row.private;
   const label = row.taskLabel
@@ -170,6 +182,7 @@ function runRow(row) {
     `<td data-label="Rework" class="num">${escapeHtml(formatInt(row.rework))}</td>`,
     `<td data-label="Tokens" class="num">${row.tokens === null ? muted('n/a') : escapeHtml(formatInt(row.tokens))}</td>`,
     `<td data-label="Cost" class="num">${escapeHtml(formatCost(row.costUsd))}</td>`,
+    `<td data-label="Skills">${skillCell(row.skills)}</td>`,
     `<td data-label="Anomaly">${anomaly}</td>`,
     `<td data-label="Signed">${signed}</td>`,
     `<td data-label="State"><span class="tag${isPrivate ? ' private' : ''}">${isPrivate ? 'private' : 'public'}</span></td>`,
@@ -209,6 +222,7 @@ function recentPanel(rows) {
       '<th scope="col" class="num" aria-sort="none">Rework</th>',
       '<th scope="col" class="num" aria-sort="none">Tokens</th>',
       '<th scope="col" class="num" aria-sort="none">Cost</th>',
+      '<th scope="col" aria-sort="none">Skills</th>',
       '<th scope="col" aria-sort="none">Anomaly</th>',
       '<th scope="col" aria-sort="none">Signed</th>',
       '<th scope="col" aria-sort="none">State</th>',
@@ -224,10 +238,43 @@ function recentPanel(rows) {
   );
 }
 
+function skillsPanel(rows) {
+  const counts = new Map();
+  for (const row of rows) {
+    for (const skill of row.skills || []) {
+      const entry = counts.get(skill.name) || { reads: 0, total: 0 };
+      entry.total += 1;
+      if (skill.read) entry.reads += 1;
+      counts.set(skill.name, entry);
+    }
+  }
+  const body = counts.size
+    ? `<ul class="skills-used">${[...counts.entries()]
+        .sort((a, b) => b[1].total - a[1].total || a[0].localeCompare(b[0]))
+        .map(
+          ([name, entry]) =>
+            `<li><a class="tag skill-tag${entry.reads === entry.total ? ' read' : ' unread'}" href="/s/${encodeURIComponent(
+              name
+            )}">${escapeHtml(name)}</a> <span class="num">${escapeHtml(formatInt(entry.reads))}/${escapeHtml(
+              formatInt(entry.total)
+            )} read</span></li>`
+        )
+        .join('')}</ul>`
+    : '<p class="empty">No attached skill in these runs. A skill is attached on a dispatched task and appears on the public skill page.</p>';
+  return panel(
+    'Skills',
+    [
+      '<p>Attached skills in your recent runs. Read is the worker log mentioning the pointer within two minutes; a link opens the public evidence page.</p>',
+      body,
+    ].join('')
+  );
+}
+
 function signedInMain(userRow, data) {
   return [
     statsPanel(data.totals),
     keysPanel(data.keys),
+    skillsPanel(data.recent),
     breakdownPanel(data.breakdown),
     recentPanel(data.recent),
   ].join('');
@@ -344,6 +391,7 @@ function runDetailMain(row) {
     detailRow('Rework', detailValue(formatInt(row.rework))),
     detailRow('Tokens', detailValue(tokens === null ? null : formatInt(tokens))),
     detailRow('Cost', detailValue(formatCost(row.cost_usd))),
+    detailRow('Skills', `<dd>${skillCell(skillsFrom(row.skills))}</dd>`),
     detailRow('Duration', detailValue(formatDuration(row.duration_ms))),
     detailRow(
       'Anomaly',

@@ -17,6 +17,8 @@ const renderUser = require('./lib/render-user');
 const modelPage = require('./lib/model-page');
 const renderModel = require('./lib/render-model');
 const renderPatterns = require('./lib/render-patterns');
+const skillPage = require('./lib/skill-page');
+const renderSkill = require('./lib/render-skill');
 const userBoard = require('./lib/user-board');
 const auth = require('./lib/auth');
 const session = require('./lib/session');
@@ -361,6 +363,92 @@ const MODEL_CONTRIBUTORS_SQL = `
   order by count(*) desc, k.handle
 `;
 
+// Skill evidence reads the attached-run view only, so a private row never
+// appears. The baseline is the same kind on the public view without the skill;
+// both sides share the counters the shaping module already knows.
+const SKILL_TOTALS_SQL = `
+  select
+    count(*)::int as runs,
+    count(*) filter (where outcome = 'pass' and rework = 0)::int as first_try_pass,
+    count(*) filter (where outcome = 'pass')::int as passed,
+    count(*) filter (where outcome = 'fail')::int as failed,
+    count(*) filter (where outcome = 'blocked')::int as blocked,
+    count(cost_usd)::int as cost_runs,
+    coalesce(sum(cost_usd), 0) as total_cost_usd,
+    count(*) filter (where read)::int as attached_read,
+    max(at) as last_at
+  from public_contribution_skills
+  where name = $1
+`;
+
+const SKILL_KINDS_SQL = `
+  select
+    coalesce(kind, '') as kind,
+    count(*)::int as runs,
+    count(*) filter (where outcome = 'pass' and rework = 0)::int as first_try_pass,
+    count(*) filter (where outcome = 'pass')::int as passed,
+    count(*) filter (where outcome = 'fail')::int as failed,
+    count(*) filter (where outcome = 'blocked')::int as blocked,
+    count(cost_usd)::int as cost_runs,
+    coalesce(sum(cost_usd), 0) as total_cost_usd,
+    count(*) filter (where read)::int as attached_read
+  from public_contribution_skills
+  where name = $1
+  group by coalesce(kind, '')
+`;
+
+const SKILL_BASELINE_SQL = `
+  select
+    coalesce(kind, '') as kind,
+    count(*)::int as runs,
+    count(*) filter (where outcome = 'pass' and rework = 0)::int as first_try_pass,
+    count(cost_usd)::int as cost_runs,
+    coalesce(sum(cost_usd), 0) as total_cost_usd
+  from public_contributions
+  where coalesce(kind, '') = any($1::text[])
+  group by coalesce(kind, '')
+`;
+
+const SKILL_RECENT_SQL = `
+  select
+    ps.id,
+    ps.at,
+    ps.task_label,
+    ps.tool,
+    ps.model,
+    ps.kind,
+    ps.effort,
+    ps.outcome,
+    ps.duration_ms,
+    ps.cost_usd,
+    ps.anomaly,
+    ps.read,
+    ps.verified,
+    k.handle
+  from public_contribution_skills ps
+  join keys k on k.id = ps.key_id
+  where ps.name = $1
+  order by ps.at desc, ps.id
+  limit $2
+`;
+
+const SKILL_CONTRIBUTORS_SQL = `
+  select k.handle, count(*)::int as runs
+  from public_contribution_skills ps
+  join keys k on k.id = ps.key_id
+  where ps.name = $1 and k.handle is not null
+  group by k.handle
+  order by count(*) desc, k.handle
+`;
+
+// task_label is not on the view, so the recent read joins the live row.
+const SKILL_INDEX_SQL = `
+  select ps.name, count(*)::int as uses, count(*) filter (where ps.read)::int as reads, max(ps.at) as last_at
+  from public_contribution_skills ps
+  group by ps.name
+  order by count(*) desc, ps.name
+`;
+
 function filterModel(searchParams) {
   const value = String((searchParams && searchParams.get && searchParams.get('model')) || '').trim();
   return value && value.length <= 120 ? value : null;
@@ -420,6 +508,22 @@ function createStore(pool) {
           row.anomaly,
         ]
       );
+      // Unknown skill names are stored as sent. A bad row was already dropped
+      // in ingest, so a failure here is only a lost attachment, not a lost run.
+      if (Array.isArray(row.skills) && row.skills.length) {
+        const values = [];
+        const params = [];
+        for (const skill of row.skills.slice(0, 3)) {
+          const at = params.length;
+          params.push(row.key_id, row.id, skill.name, skill.hash, skill.read === true);
+          values.push(`($${at + 1}, $${at + 2}, $${at + 3}, $${at + 4}, $${at + 5})`);
+        }
+        await pool.query(
+          `insert into contribution_skills (key_id, contribution_id, name, hash, read)
+           values ${values.join(', ')} on conflict do nothing`,
+          params
+        );
+      }
     },
     async touchKey(keyId, at) {
       await pool.query(
@@ -456,6 +560,37 @@ function createStore(pool) {
     },
     async modelContributors(tool, model) {
       const { rows } = await pool.query(MODEL_CONTRIBUTORS_SQL, [tool, model]);
+      return rows;
+    },
+    async skillKnown(name) {
+      const { rows } = await pool.query(
+        'select 1 from contribution_skills where name = $1 limit 1',
+        [name]
+      );
+      return rows.length > 0;
+    },
+    async skillTotals(name) {
+      const { rows } = await pool.query(SKILL_TOTALS_SQL, [name]);
+      return rows[0] || {};
+    },
+    async skillKinds(name) {
+      const { rows } = await pool.query(SKILL_KINDS_SQL, [name]);
+      return rows;
+    },
+    async skillBaselines(kinds) {
+      const { rows } = await pool.query(SKILL_BASELINE_SQL, [kinds]);
+      return rows;
+    },
+    async skillRecent(name, limit) {
+      const { rows } = await pool.query(SKILL_RECENT_SQL, [name, limit]);
+      return rows;
+    },
+    async skillContributors(name) {
+      const { rows } = await pool.query(SKILL_CONTRIBUTORS_SQL, [name]);
+      return rows;
+    },
+    async skillIndex() {
+      const { rows } = await pool.query(SKILL_INDEX_SQL);
       return rows;
     },
     async lastFoldAt() {
@@ -613,9 +748,14 @@ function createStore(pool) {
     },
     async getContribution(userId, id) {
       const { rows } = await pool.query(
-        `select c.*, k.handle, k.verified from contributions c
+        `select c.*, k.handle, k.verified, coalesce(sk.skills, '[]'::jsonb) as skills from contributions c
          join user_keys uk on uk.key_id = c.key_id
          join keys k on k.id = c.key_id
+         left join lateral (
+           select jsonb_agg(jsonb_build_object('name', cs.name, 'hash', cs.hash, 'read', cs.read) order by cs.name) as skills
+           from contribution_skills cs
+           where cs.key_id = c.key_id and cs.contribution_id = c.id
+         ) sk on true
          where uk.user_id = $1 and c.id = $2`,
         [userId, id]
       );
@@ -623,9 +763,14 @@ function createStore(pool) {
     },
     async recentContributions(userId, limit) {
       const { rows } = await pool.query(
-        `select c.*, k.handle, k.verified from contributions c
+        `select c.*, k.handle, k.verified, coalesce(sk.skills, '[]'::jsonb) as skills from contributions c
          join user_keys uk on uk.key_id = c.key_id
          join keys k on k.id = c.key_id
+         left join lateral (
+           select jsonb_agg(jsonb_build_object('name', cs.name, 'hash', cs.hash, 'read', cs.read) order by cs.name) as skills
+           from contribution_skills cs
+           where cs.key_id = c.key_id and cs.contribution_id = c.id
+         ) sk on true
          where uk.user_id = $1
          order by c.at desc, c.id
          limit $2`,
@@ -642,9 +787,14 @@ function createStore(pool) {
     },
     async listContributions(userId) {
       const { rows } = await pool.query(
-        `select c.*, k.handle from contributions c
+        `select c.*, k.handle, coalesce(sk.skills, '[]'::jsonb) as skills from contributions c
          join user_keys uk on uk.key_id = c.key_id
          join keys k on k.id = c.key_id
+         left join lateral (
+           select jsonb_agg(jsonb_build_object('name', cs.name, 'hash', cs.hash, 'read', cs.read) order by cs.name) as skills
+           from contribution_skills cs
+           where cs.key_id = c.key_id and cs.contribution_id = c.id
+         ) sk on true
          where uk.user_id = $1
          order by c.at desc, c.id`,
         [userId]
@@ -922,6 +1072,31 @@ function createServer({
             generatedAt: new Date(now()).toISOString(),
           })
         );
+      }
+
+      if (req.method === 'GET' && (url.pathname === '/skills/' || url.pathname === '/skills')) {
+        if (url.pathname.endsWith('/')) return redirect(res, '/skills');
+        const rows = store.skillIndex ? skillPage.indexFrom(await store.skillIndex()) : [];
+        return sendHtml(res, 200, renderSkill.renderSkillIndex(rows, new Date(now()).toISOString()));
+      }
+
+      if (req.method === 'GET' && (url.pathname === '/api/skills/' || url.pathname === '/api/skills')) {
+        if (url.pathname.endsWith('/')) return redirect(res, '/api/skills');
+        const rows = store.skillIndex ? skillPage.indexFrom(await store.skillIndex()) : [];
+        return sendJson(res, 200, { generatedAt: new Date(now()).toISOString(), skills: rows });
+      }
+
+      const skillName = skillPage.parseSkillPath(url.pathname);
+      if (skillName) {
+        if (req.method !== 'GET') return sendText(res, 405, 'method not allowed');
+        const isApi = url.pathname.startsWith('/api/skill/');
+        const data = await skillPage.load(store, skillName, { nowMs: now() });
+        if (isApi) {
+          if (!data) return sendJson(res, 404, { error: 'unknown skill' });
+          return sendJson(res, 200, data);
+        }
+        if (!data) return sendHtml(res, 404, renderSkill.renderNotFound(skillName));
+        return sendHtml(res, 200, renderSkill.renderSkillPage(data));
       }
 
       if (req.method === 'GET' && (url.pathname === '/user/' || url.pathname === '/user')) {
@@ -1295,6 +1470,17 @@ function createServer({
         return sendAsset(res, 200, 'text/css; charset=utf-8', css, req.method);
       }
 
+      if (url.pathname === '/skill.css') {
+        if (req.method !== 'GET' && req.method !== 'HEAD') return sendText(res, 405, 'method not allowed');
+        let css;
+        try {
+          css = fs.readFileSync(path.join(PUBLIC_DIR, 'skill.css'), 'utf8');
+        } catch {
+          return sendText(res, 500, 'style missing');
+        }
+        return sendAsset(res, 200, 'text/css; charset=utf-8', css, req.method);
+      }
+
       if (url.pathname === '/user/settings.css') {
         return asset('settings.css', 'text/css; charset=utf-8', req, res);
       }
@@ -1318,10 +1504,15 @@ function createServer({
         '/leaderboard/',
         '/patterns',
         '/patterns/',
+        '/skills',
+        '/skills/',
         '/user/settings',
         '/api/leaderboard',
         '/api/patterns',
         '/api/patterns/insights',
+        '/api/skills',
+        '/api/skills/',
+        '/api/skill',
         '/api/healthz',
         '/api/contribute',
         '/api/auth/email',
@@ -1433,6 +1624,8 @@ function cacheKeyFor(method, url) {
   const pathname = url.pathname;
   if (pathname === '/leaderboard' || pathname === '/api/leaderboard') return `${pathname}${url.search}`;
   if (pathname === '/api/patterns' || pathname === '/api/patterns/insights') return `${pathname}${url.search}`;
+  if (pathname === '/skills' || pathname === '/api/skills') return `${pathname}${url.search}`;
+  if (skillPage.parseSkillPath(pathname)) return `${pathname}${url.search}`;
   if (modelPage.parseModelPath(pathname)) return `${pathname}${url.search}`;
   return null;
 }

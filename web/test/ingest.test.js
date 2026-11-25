@@ -223,6 +223,40 @@ test('cost, tokens and task hash are validated', async () => {
   assert.equal(noTokens.row.tokens, null);
 });
 
+test('skills are stored by name and hash and unknown names never reject', async () => {
+  const store = createStore();
+  const result = await send(store, {
+    body: JSON.stringify(
+      envelope({
+        skills: [
+          { name: 'never-seen-before', hash: 'd'.repeat(64), read: true },
+          { name: 'Bad Name', hash: 'e'.repeat(64) },
+          { name: 'no-hash' },
+          { name: 'code-review', hash: 'f'.repeat(64), read: false },
+        ],
+      })
+    ),
+  });
+  assert.equal(result.status, 201);
+  assert.deepEqual(store.rows[0].skills, [
+    { name: 'never-seen-before', hash: 'd'.repeat(64), read: true },
+    { name: 'code-review', hash: 'f'.repeat(64), read: false },
+  ]);
+});
+
+test('a bad skills value is dropped and the envelope still ingests', async () => {
+  const result = validateEnvelope(envelope({ skills: 'nope' }), NOW);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.row.skills, []);
+  const tooMany = validateEnvelope(
+    envelope({
+      skills: ['a', 'b', 'c', 'd'].map((n) => ({ name: `skill-${n}`, hash: 'a'.repeat(64) })),
+    }),
+    NOW
+  );
+  assert.equal(tooMany.row.skills.length, 3);
+});
+
 test('duration and rework bounds set the anomaly flag', async () => {
   assert.equal(anomalyOf({ durationMs: 999, rework: 0 }), true);
   assert.equal(anomalyOf({ durationMs: 1000, rework: 0 }), false);

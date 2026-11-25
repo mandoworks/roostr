@@ -21,11 +21,16 @@ Only metrics leave a machine. No prompt, diff or file content.
   "taskHash": "sha256 hex of the task title",
   "taskLabel": "optional first 80 chars of the task title prefix, never the prompt body",
   "tokens": { "v": 1234, "provenance": "reported" },
+  "skills": [{ "name": "code-review", "hash": "sha256 hex of the reviewed SKILL.md", "read": true }],
   "source": "roostr/0.0.0"
 }
 ```
 
 - `outcome` is `pass` | `fail` | `blocked`. `rework` is an integer.
+- `skills` is optional and at most three entries. `name` is a slug and `hash` is
+  the sha256 of the reviewed file; the body never travels. `read` is the local
+  compliance check inside two minutes of spawn. An unknown name is stored as
+  sent; a malformed entry is dropped and never rejects the envelope.
 - `taskLabel` is optional, at most 80 characters, and is the title prefix, not
   the prompt body. Control characters are folded to spaces and the rest is
   stored as one line. A client may switch labels off and omit the key entirely.
@@ -65,6 +70,18 @@ Rows are `(tool, model, effort)` with `runs`, `firstTryPass`, `passRate`, `avgCo
 - `/api/export` returns every contribution of the signed-in key as JSON.
 - `POST /api/contribution/:id/private` hides a row from public aggregates.
 - Account delete is a request recorded from the settings page; an operator completes it within 7 days.
+
+## Skill pages
+
+`GET /s/<name>` and `GET /api/skill/<name>` are the same shape. A known skill
+with no public attached run is the `no evidence` state; an unknown name is a
+404. Under 20 attached samples the page is provisional. The page carries the
+compliance share, the attached pass rate with its Wilson interval, the delta
+against the same kind without the skill, the cost delta and the kinds where it
+helps. `GET /skills` and `GET /api/skills` list the names seen so far.
+
+The comparison is observational: an attached run may also be the kind of run
+that needs the skill.
 
 ## Health
 

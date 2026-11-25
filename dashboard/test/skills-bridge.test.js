@@ -58,10 +58,21 @@ describe('skills bridge', () => {
     });
     assert.equal(verified.status, 200);
 
+    // A compliance row reaches the library list the GUI reads.
+    bridge.library.recordCompliance({
+      runId: 'run-1',
+      name: 'bridge-skill',
+      hash,
+      path: '/x/SKILL.md',
+      read: false,
+    });
+
     const list = await bridge.handle({ method: 'GET', pathname: '/agents/api/skills', session });
     const row = list.body.skills.find((s) => s.name === 'bridge-skill');
     assert.equal(row.state, 'verified');
     assert.equal(row.latest.reviewNote, 'checked');
+    assert.equal(row.compliance.unread, 1);
+    assert.equal(row.compliance.readRate, 0);
     fs.rmSync(base, { recursive: true, force: true });
   });
 
