@@ -31,6 +31,7 @@
 //   roostr daemon [...]      the roostrd control plane (serve, ensure, status, stop)
 //   roostr webhook [...]     emit a signed test event or report webhook status
 //   roostr attach [...]      print a resume command or t3 link, or open an optional Herdr viewer pane
+//   roostr skills [...]      index, list or recommend skills from front matter
 
 const path = require('path');
 
@@ -83,6 +84,8 @@ if (argv[0] === 'report') {
   }
 } else if (argv[0] === 'template') {
   process.exitCode = require(path.join(src, 'templates.js')).main(argv.slice(1));
+} else if (argv[0] === 'skills') {
+  process.exitCode = require(path.join(src, 'skills-index.js')).main(argv.slice(1));
 } else if (argv[0] === 'name') {
   process.exitCode = require(path.join(src, 'names.js')).main(argv.slice(1));
 } else if (argv[0] === 'sessions') {

@@ -30,6 +30,19 @@ const HEAD_NAMES = [
 
 const TIER_BY_EFFORT = { low: 'fast', medium: 'balanced', high: 'reasoning', xhigh: 'reasoning', max: 'reasoning' };
 
+// The repo's own skills are always a root. A user root next to the state dir is
+// additive when it exists, so extra skills can be layered without config edits.
+function defaultSkillRoots() {
+  const roots = [path.join(__dirname, '..', 'skills')];
+  const extra = path.join(os.homedir(), '.roostr', 'skills-extra');
+  try {
+    if (fs.statSync(extra).isDirectory()) roots.push(extra);
+  } catch {
+    // No extra root on this machine.
+  }
+  return roots;
+}
+
 function defaultConfig() {
   return {
     version: 1,
@@ -54,6 +67,7 @@ function defaultConfig() {
       reviewer: { tool: 'claude', model: '', effort: 'medium', args: [] },
     },
     grillSkill: { mode: 'recommended', command: '' },
+    skills: { roots: defaultSkillRoots(), maxPerTask: 3, enabled: true, auto: false },
     orchestration: { enabled: false },
     t3Remote: { sshHost: '', cwdMap: {}, connectTimeoutMs: 2000 },
     share: { mode: 'on', url: 'https://roostr.mando.works' },
@@ -244,6 +258,25 @@ function normalize(raw) {
   }
   config.grillSkill.command = text(grill.command, 240);
 
+  const skills = plainObject(raw.skills) ? raw.skills : {};
+  if (raw.skills !== undefined && !plainObject(raw.skills)) warnings.push('skills must be an object');
+  if (skills.roots !== undefined) {
+    if (Array.isArray(skills.roots)) {
+      const roots = skills.roots.map((r) => text(r, 400)).filter(Boolean).slice(0, 10);
+      if (roots.length) config.skills.roots = roots;
+      else warnings.push('skills.roots is empty; using the default roots');
+    } else {
+      warnings.push('skills.roots must be an array of paths; using the default roots');
+    }
+  }
+  if (skills.maxPerTask !== undefined) {
+    const n = Number(skills.maxPerTask);
+    if (Number.isInteger(n) && n >= 1 && n <= 3) config.skills.maxPerTask = n;
+    else warnings.push('skills.maxPerTask must be 1-3; using 3');
+  }
+  config.skills.enabled = bool(skills.enabled, true);
+  config.skills.auto = bool(skills.auto, false);
+
   const orchestration = plainObject(raw.orchestration) ? raw.orchestration : {};
   if (orchestration.enabled !== undefined && typeof orchestration.enabled !== 'boolean') {
     warnings.push('orchestration.enabled must be true or false; using false');
@@ -312,8 +345,12 @@ function loadConfig() {
   // An explicit environment switch always beats the stored preference. Clone
   // the cached value so the override does not stick after the env is removed.
   const envMode = String(process.env.ROOSTR_SHARE || '').trim().toLowerCase();
-  if (!SHARE_MODES.includes(envMode)) return loaded;
-  return { ...loaded, config: { ...loaded.config, share: { ...loaded.config.share, mode: envMode } } };
+  const envSkills = String(process.env.ROOSTR_SKILLS || '').trim().toLowerCase();
+  if (!SHARE_MODES.includes(envMode) && envSkills !== 'off') return loaded;
+  const config = { ...loaded.config };
+  if (SHARE_MODES.includes(envMode)) config.share = { ...config.share, mode: envMode };
+  if (envSkills === 'off') config.skills = { ...config.skills, enabled: false };
+  return { ...loaded, config };
 }
 
 function loadRaw(p) {

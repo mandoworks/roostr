@@ -24,6 +24,7 @@ const LOG_DIR_ENV = ['ROOSTR_STATE_DIR', 'CREW_BOARD_STATE_DIR'];
 const REGISTRY_ENV = ['ROOSTR_REGISTRY', 'CREW_BOARD_REGISTRY'];
 const ID_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
 const TERMINAL_STATES = new Set(['done', 'failed']);
+const SKILLS_WINDOW_MS = 2 * 60 * 1000;
 
 const USAGE = [
   'usage: roostr run --kind <opencode|kilo|claude|agy|t3|custom> --task <text> [--cwd <dir>] [--owner <name>] [--model <m>] [--effort <e>] [--session <id>] [--placement ovh|mac] [--mac-reason <why>] [--json]',
@@ -366,6 +367,12 @@ async function spawnHeadless(opts = {}, deps = {}) {
     effort: opts.effort || null,
     t3Provider: opts.t3Provider || null,
     t3Options: opts.kind === 't3' && opts.t3Options ? [...opts.t3Options] : null,
+    skills: Array.isArray(opts.skills)
+      ? opts.skills.filter((s) => s && s.name).slice(0, 3).map((s) => ({ name: String(s.name), bytes: Number(s.bytes) || 0, file: s.path || s.file || null }))
+      : null,
+    skillsRead: Array.isArray(opts.skills)
+      ? Object.fromEntries(opts.skills.filter((s) => s && s.name).slice(0, 3).map((s) => [String(s.name), false]))
+      : null,
     lastHeartbeat: when,
     startedAt: when,
     updatedAt: when,
@@ -414,6 +421,57 @@ function tailLog(id, lines = 40, options = {}) {
   }
 }
 
+// A bounded head-or-tail read used only by compliance checks. The skills pointer
+// sits in the echoed prompt near the start, so the head matters as much as the
+// tail: 512 KB from the top is enough for any prompt and a short run log.
+function readLogHead(id, options = {}) {
+  if (!id || !ID_RE.test(String(id))) return '';
+  const file = path.join(logsDir(options), `${id}.log`);
+  let fd;
+  try {
+    fd = fs.openSync(file, 'r');
+  } catch {
+    return '';
+  }
+  try {
+    const size = fs.fstatSync(fd).size;
+    const len = Math.min(size, 512 * 1024);
+    const buf = Buffer.alloc(len);
+    if (len > 0) fs.readSync(fd, buf, 0, len, 0);
+    return buf.toString('utf8').replace(/\\/g, '/');
+  } finally {
+    try {
+      fs.closeSync(fd);
+    } catch {
+      // Already closed.
+    }
+  }
+}
+
+// `skillsRead` starts with every attached skill false. A log line mentioning
+// `<name>/SKILL.md` marks that one true. A name already true stays true because
+// a worker may open the file once and the log may rotate its head later.
+function detectSkillsRead(logText, skills, previous = {}) {
+  const out = {};
+  for (const s of skills || []) {
+    if (s && s.name) out[s.name] = previous[s.name] === true;
+  }
+  const text = String(logText || '').replace(/\\/g, '/');
+  for (const s of skills || []) {
+    if (!s || !s.name || out[s.name]) continue;
+    const needles = [`${s.name}/SKILL.md`];
+    if (s.file) needles.push(String(s.file).replace(/\\/g, '/'));
+    if (needles.some((n) => text.includes(n))) out[s.name] = true;
+  }
+  return out;
+}
+
+function skillsWindowOpen(startedAt, now = new Date()) {
+  const started = Date.parse(startedAt);
+  if (!Number.isFinite(started)) return true;
+  return now.getTime() - started <= SKILLS_WINDOW_MS;
+}
+
 // Heartbeat every running headless run against the live process table: refresh
 // RSS while the pid lives, close it out once the pid is gone.
 async function refreshHeadless(options = {}) {
@@ -432,6 +490,20 @@ async function refreshHeadless(options = {}) {
   let changed = false;
   for (const w of workers) {
     if (!w || w.mode !== 'headless') continue;
+
+    // Attachment compliance: within two minutes of spawn, look for each
+    // attached `<name>/SKILL.md` in the log. A skill still unread stays false.
+    // Checked even for a finished run, since a short run can end before the
+    // first heartbeat sees it.
+    if (Array.isArray(w.skills) && w.skills.length && skillsWindowOpen(w.startedAt, now)) {
+      const text = readLogHead(w.id, options);
+      const next = detectSkillsRead(text, w.skills, w.skillsRead || {});
+      if (JSON.stringify(next) !== JSON.stringify(w.skillsRead)) {
+        w.skillsRead = next;
+        changed = true;
+      }
+    }
+
     if (TERMINAL_STATES.has(w.state)) continue;
     result.checked += 1;
 
@@ -748,6 +820,8 @@ module.exports = {
   writeRegistry,
   spawnHeadless,
   tailLog,
+  detectSkillsRead,
+  skillsWindowOpen,
   refreshHeadless,
   main,
 };
