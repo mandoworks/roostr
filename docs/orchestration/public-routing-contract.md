@@ -1,0 +1,66 @@
+# Public leaderboard contract v1
+
+Only metrics leave a machine. No prompt, diff or file content.
+
+## Contribution envelope
+
+```json
+{
+  "schema": 1,
+  "id": "uuid-v4",
+  "at": "2026-11-25T00:00:00.000Z",
+  "host": "ovh",
+  "tool": "opencode",
+  "model": "explabs/deepseek-v4.1-flash",
+  "effort": "low",
+  "kind": "feature",
+  "outcome": "pass",
+  "rework": 0,
+  "durationMs": 120000,
+  "costUsd": 0.04,
+  "taskHash": "sha256 hex of the task title",
+  "tokens": { "v": 1234, "provenance": "reported" },
+  "source": "roostr/0.0.0"
+}
+```
+
+- `outcome` is `pass` | `fail` | `blocked`. `rework` is an integer.
+- `tokens` and `costUsd` are optional; `tokens` may be `{ v, provenance }` or null.
+- `private` runs are simply not sent.
+- `model` includes the provider prefix when the tool has one.
+
+## Transport
+
+`POST /api/contribute`, `Content-Type: application/json`.
+
+Headers:
+
+- `X-Roostr-Key: <key-id>` (uuid v4, generated locally)
+- `X-Roostr-Timestamp: <unix seconds>`
+- `X-Roostr-Signature: v1,<base64 HMAC-SHA256 over "<key-id>.<timestamp>.<raw body>">`
+
+The first upload self-registers the key: the server stores `sha256(secret)` where the key id is the public half of a locally generated 32-byte secret. Five-minute timestamp tolerance. A bad signature is `401`.
+
+## Bounds
+
+- 500 accepted rows per key per UTC day; excess is `429`.
+- Dedupe on `(key_id, id)`; a repeat is `200 { duplicate: true }` and is not counted.
+- `durationMs` under 1000 or over 24h, or `rework` over 20, is stored and flagged `anomaly`.
+- Unknown extra fields are ignored.
+
+## Leaderboard
+
+`GET /api/leaderboard?effort=<effort>&tool=<tool>&minRuns=<n>`.
+
+Rows are `(tool, model, effort)` with `runs`, `firstTryPass`, `passRate`, `avgCostUsd`, `costPerPass`, `provisional`, `confidence`, `verifiedShare`, `anomalyRuns`, `lastAt`. Sort: non-provisional first, then pass rate desc, then cost per pass asc, then runs desc. Default `minRuns=20`; provisional rows always render after.
+
+## Auth and ownership
+
+- Email magic link (15 min, single use) plus mandatory passkey registration. Session cookie `roostr_user`, 8h.
+- `/api/export` returns every contribution of the signed-in key as JSON.
+- `POST /api/contribution/:id/private` hides a row from public aggregates.
+- Account delete is a request recorded from the settings page; an operator completes it within 7 days.
+
+## Health
+
+`GET /api/healthz` returns `{ ok, db, queued }`.

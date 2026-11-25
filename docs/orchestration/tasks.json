@@ -371,6 +371,60 @@
       "depends_on": [
         "pkg-p2-approvals-engine-and-web"
       ]
+    },
+    {
+      "id": "pkg-p4-web-foundation",
+      "title": "Add the public leaderboard schema, ingest and page",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p4-web-foundation.md",
+      "report": "docs/orchestration/reports/pkg-p4-web-foundation.md",
+      "status": "pending",
+      "tool": "opencode",
+      "effort": "low",
+      "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash"
+      ],
+      "owns": [
+        "web/schema.sql",
+        "web/server.js",
+        "web/lib/caps.js",
+        "web/lib/ingest.js",
+        "web/lib/leaderboard.js",
+        "web/lib/render.js",
+        "web/public/style.css",
+        "web/package.json",
+        "web/test/ingest.test.js",
+        "web/test/leaderboard.test.js",
+        "docs/orchestration/reports/pkg-p4-web-foundation.md"
+      ],
+      "depends_on": [
+        "pkg-p3-model-routing-data"
+      ]
+    },
+    {
+      "id": "pkg-p4-share-client",
+      "title": "Add opt-out signed run sharing from the local ledger",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p4-share-client.md",
+      "report": "docs/orchestration/reports/pkg-p4-share-client.md",
+      "status": "pending",
+      "tool": "opencode",
+      "effort": "low",
+      "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash"
+      ],
+      "owns": [
+        "src/share.js",
+        "src/config.js",
+        "bin/roostr",
+        "test/share.test.js",
+        "docs/orchestration/reports/pkg-p4-share-client.md"
+      ],
+      "depends_on": [
+        "pkg-p3-model-routing-data"
+      ]
     }
   ]
 }
