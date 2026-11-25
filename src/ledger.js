@@ -94,6 +94,9 @@ function spawn(opts = {}, file = ledgerPath()) {
     model: opts.model || rec.recommendedModel,
     recommendedTier: rec.recommendedTier,
     recommendedEffort: rec.recommendedEffort,
+    skills: Array.isArray(opts.skills)
+      ? opts.skills.filter((s) => s && s.name).slice(0, 3).map((s) => ({ name: String(s.name), bytes: Number(s.bytes) || 0 }))
+      : null,
     outcome: null,
     rework: 0,
     cost: null,

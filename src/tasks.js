@@ -17,6 +17,8 @@ const state = require('./state');
 const runner = require('./runner');
 const ledger = require('./ledger');
 const webhooks = require('./webhooks');
+const skillsIndex = require('./skills-index');
+const skillsRecommend = require('./skills-recommend');
 
 const TASK_FILE = path.join('docs', 'orchestration', 'tasks.json');
 const STATUSES = ['pending', 'working', 'done', 'blocked'];
@@ -45,10 +47,12 @@ function load(file = taskFile()) {
   return raw;
 }
 
-function validate(raw) {
+function validate(raw, options = {}) {
   const errors = [];
   const warnings = [];
   const tasks = [];
+  const index = options.index === undefined ? skillsIndex.loadIndex() : options.index;
+  const knownSkills = index ? new Set(index.skills.map((s) => s.name)) : null;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { plan: null, tasks, errors: ['task list must be a JSON object'], warnings };
   }
@@ -93,8 +97,23 @@ function validate(raw) {
     const dependsRaw = t.depends_on === undefined ? t.dependsOn : t.depends_on;
     const dependsOn = stringList(dependsRaw, 20);
     if (dependsRaw !== undefined && dependsOn === null) errors.push(`${at}.depends_on must be an array`);
+    const skillNames = stringList(t.skills, 3);
+    if (t.skills !== undefined && skillNames === null) errors.push(`${at}.skills must be an array`);
+    if (Array.isArray(t.skills)) {
+      for (const [j, value] of t.skills.entries()) {
+        if (typeof value !== 'string' || !value.trim()) errors.push(`${at}.skills[${j}] must be a non-empty string`);
+      }
+    }
+    if (Array.isArray(t.skills) && t.skills.length > 3) errors.push(`${at}.skills accepts at most 3`);
+    for (const name of skillNames || []) {
+      if (!/^[a-z0-9][a-z0-9-]{0,79}$/.test(name)) {
+        errors.push(`${at}.skills entry "${name}" must be lowercase letters, numbers and hyphens`);
+      } else if (knownSkills && !knownSkills.has(name)) {
+        errors.push(`${at}.skills names unknown skill "${name}" (run roostr skills index)`);
+      }
+    }
     if (id && title && kind && brief && report) {
-      tasks.push({ id, title, kind, brief, report, status, tool, effort, model, fallbacks: fallbacks || [], owns: owns || [], depends_on: dependsOn || [], placement });
+      tasks.push({ id, title, kind, brief, report, status, tool, effort, model, fallbacks: fallbacks || [], owns: owns || [], depends_on: dependsOn || [], skills: skillNames, placement });
     }
   }
   for (const t of tasks) {
@@ -164,6 +183,40 @@ function applyOverrides(rec, task, cfg) {
     out.availableFallbacks = out.fallbacks.filter((m) => !cfg.disabledModels.includes(m));
   }
   return out;
+}
+
+// Skills attached to a task, in the order the dispatch prompt will list them.
+// Explicit names win; an empty list falls through to automatic picks only when
+// config.skills.auto is on. A missing index is an empty list, never an error.
+function resolveSkills(task, cfg, index) {
+  if (!cfg || !cfg.skills || cfg.skills.enabled === false) return [];
+  if (String(process.env.ROOSTR_SKILLS || '').trim().toLowerCase() === 'off') return [];
+  const idx = index === undefined ? skillsIndex.loadIndex() : index;
+  if (!idx || !Array.isArray(idx.skills)) return [];
+  const explicit = Array.isArray(task.skills) ? task.skills.slice(0, 3) : [];
+  if (explicit.length) {
+    const picks = [];
+    for (const name of explicit) {
+      const skill = idx.skills.find((s) => s.name === name);
+      if (!skill) continue;
+      picks.push({ name: skill.name, bytes: skill.bytes, path: skillsIndex.skillFile(skill) });
+    }
+    return picks;
+  }
+  if (!cfg.skills.auto) return [];
+  return skillsRecommend
+    .recommend(`${task.title || ''} ${task.brief || ''}`, task.kind, { index: idx, config: cfg, maxPerTask: cfg.skills.maxPerTask })
+    .map((p) => ({ name: p.name, bytes: p.bytes, path: p.path }));
+}
+
+// The worker prompt: the brief pointer block, then one skills pointer line per
+// attached skill. Bodies stay out; the worker reads them itself.
+function buildTaskPrompt(task, worktree, skills = []) {
+  const base = task.brief
+    ? `${task.title}\n\nYou are in ${worktree}. Read and follow ${task.brief}. Write the report to ${task.report}. Use absolute paths under ${worktree} and do not cd to the main repo. Run the package tests and ./verify.sh before reporting.`
+    : task.title;
+  const lines = (skills || []).filter((s) => s && s.path).map((s) => `Skills: read ${s.path} for ${s.name}`);
+  return lines.length ? `${base}\n\n${lines.join('\n')}` : base;
 }
 
 function enrich(list, { config: cfg = null, crew = null } = {}) {
@@ -303,6 +356,7 @@ async function dispatch(argv = [], deps = {}) {
   const remote = deps.t3Remote || require('./t3remote');
   const cfg = deps.config || config.loadConfig().config;
   const remoteSettings = remote.settings({ config: cfg });
+  const skillIdx = deps.skillsIndex === undefined ? skillsIndex.loadIndex() : deps.skillsIndex;
 
   let raw;
   try {
@@ -311,7 +365,7 @@ async function dispatch(argv = [], deps = {}) {
     stderr.write(`roostr tasks: ${e.message}\n`);
     return 1;
   }
-  const checked = validate(raw);
+  const checked = validate(raw, { index: skillIdx });
   if (checked.errors.length) {
     for (const e of checked.errors) stderr.write(`roostr tasks: ${e}\n`);
     return 2;
@@ -325,8 +379,9 @@ async function dispatch(argv = [], deps = {}) {
     const worktree = path.join(root, t.id);
     const branch = `crew/${t.id}`;
     const placement = t.placement || 'ovh';
+    const attached = resolveSkills(t, cfg, skillIdx);
     if (dryRun) {
-      results.push({ id: t.id, action: 'would-dispatch', worktree, branch, placement });
+      results.push({ id: t.id, action: 'would-dispatch', worktree, branch, placement, skills: attached.map((s) => s.name) });
       continue;
     }
     // A mac task never falls back to OVH. A missing host is a clear failure; a
@@ -358,9 +413,8 @@ async function dispatch(argv = [], deps = {}) {
         const out = await spawnHeadless({
           id: t.id,
           kind: t.tool || 'opencode',
-          task: t.brief
-            ? `${t.title}\n\nYou are in ${worktree}. Read and follow ${t.brief}. Write the report to ${t.report}. Use absolute paths under ${worktree} and do not cd to the main repo. Run the package tests and ./verify.sh before reporting.`
-            : t.title,
+          task: buildTaskPrompt(t, worktree, attached),
+          skills: attached,
           cwd: worktree,
           model: t.model || null,
           effort: t.effort || null,
@@ -391,6 +445,7 @@ async function dispatch(argv = [], deps = {}) {
           kind: t.kind || 'feature',
           model: t.model || null,
           effort: t.effort || null,
+          skills: attached.map((s) => ({ name: s.name, bytes: s.bytes })),
         }, deps.ledgerFile);
         runId = spawned.entry.runId;
       } catch {
@@ -412,7 +467,7 @@ async function dispatch(argv = [], deps = {}) {
       } catch {
         // Webhooks never fail a dispatch.
       }
-      results.push({ id: t.id, action: 'dispatched', worktree, branch, worker, runId });
+      results.push({ id: t.id, action: 'dispatched', worktree, branch, worker, runId, skills: attached.map((s) => s.name) });
     }
   }
 
@@ -514,7 +569,7 @@ function main(argv = []) {
     process.stderr.write(`roostr tasks: ${e.message}\n`);
     return 1;
   }
-  const checked = validate(raw);
+  const checked = validate(raw, { index: skillsIndex.loadIndex() });
   if (checked.errors.length) {
     for (const e of checked.errors) process.stderr.write(`roostr tasks: ${e}\n`);
     return 2;
@@ -532,5 +587,5 @@ function main(argv = []) {
 
 module.exports = {
   TASK_FILE, STATUSES, USAGE, taskFile, load, validate, applyOverrides, enrich, formatTable, flagValue, main,
-  execFileP, normalizeOwn, checkOwns, changedFiles, dispatch, verifyTask,
+  execFileP, normalizeOwn, checkOwns, changedFiles, dispatch, verifyTask, resolveSkills, buildTaskPrompt,
 };

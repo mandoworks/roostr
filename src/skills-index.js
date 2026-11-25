@@ -1,0 +1,238 @@
+'use strict';
+// The local skill index: every `<root>/*/SKILL.md` with front matter becomes a
+// routing candidate. No package manager, no network, no skill bodies in the
+// index: only the name, description, tags, byte size and where it lives.
+//
+// The index is regenerated on demand (`roostr skills index`) and read by the
+// recommender, task validation and dispatch. A missing or corrupt index always
+// degrades to "no skills"; it never blocks a dispatch.
+
+const fs = require('fs');
+const path = require('path');
+const config = require('./config');
+const state = require('./state');
+const stateDir = require('./state-dir');
+const log = require('./log');
+
+const REPO_ROOT = path.join(__dirname, '..');
+const INDEX_ENV = ['ROOSTR_SKILLS_INDEX'];
+const ROOTS_ENV = 'ROOSTR_SKILLS_ROOTS';
+const USAGE = [
+  'usage: roostr skills index [--json]',
+  '       roostr skills list [--json]',
+  '       roostr skills recommend --task "<text>" --kind <kind> [--json]',
+].join('\n');
+
+function text(v, max = 400) {
+  return typeof v === 'string' ? v.replace(/[\x00-\x1f\x7f-\x9f]/g, '').trim().slice(0, max) : '';
+}
+
+function indexPath() {
+  return stateDir.resolvePath('skills-index.json', INDEX_ENV);
+}
+
+// ROOSTR_SKILLS_ROOTS is a colon list and wins over config. Relative roots are
+// resolved from the repo root so a checked-in `./skills` stays portable.
+function roots(cfg = null) {
+  const env = text(process.env[ROOTS_ENV], 4000);
+  const source = cfg && cfg.skills ? cfg : config.loadConfig().config;
+  const list = env ? env.split(':') : (source && source.skills && Array.isArray(source.skills.roots) ? source.skills.roots : []);
+  return list.map((r) => text(r, 400)).filter(Boolean).map((r) => (path.isAbsolute(r) ? r : path.resolve(REPO_ROOT, r)));
+}
+
+function unquote(v) {
+  const s = text(v, 1000);
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) return s.slice(1, -1);
+  return s;
+}
+
+// Front matter only counts when the file opens with a `---` fence and closes it.
+// Returns null for a file without one, which the index then ignores.
+function parseFrontMatter(source) {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(String(source));
+  if (!match) return null;
+  const block = match[1];
+  const name = /^name:\s*(.+)$/m.exec(block);
+  const description = /^description:\s*(.+)$/m.exec(block);
+  const tags = /^tags:\s*(.+)$/m.exec(block);
+  const cleanName = unquote(name ? name[1] : '');
+  const cleanDescription = unquote(description ? description[1] : '');
+  if (!cleanName || !cleanDescription) return null;
+  const tagList = tags
+    ? unquote(tags[1]).split(',').map((t) => unquote(t).toLowerCase()).filter(Boolean).slice(0, 12)
+    : [];
+  return { name: cleanName, description: cleanDescription, tags: tagList };
+}
+
+function isDirectory(p) {
+  try {
+    return fs.statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+// Build the index from every readable root. A root that cannot be listed is a
+// warning; a single bad skill file is simply not indexed.
+function buildIndex(options = {}) {
+  const warn = options.warn || log.warn;
+  const list = options.roots || roots(options.config);
+  const byName = new Map();
+  let scannedRoots = 0;
+  for (const root of list) {
+    let entries;
+    try {
+      entries = fs.readdirSync(root, { withFileTypes: true });
+      scannedRoots += 1;
+    } catch (e) {
+      warn(`skills root skipped: ${root} (${e.message})`);
+      continue;
+    }
+    for (const entry of entries) {
+      const dir = path.join(root, entry.name);
+      if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+      if (!isDirectory(dir)) continue;
+      const file = path.join(dir, 'SKILL.md');
+      let source;
+      let bytes;
+      try {
+        const stat = fs.statSync(file);
+        bytes = stat.size;
+        source = fs.readFileSync(file, 'utf8');
+      } catch {
+        continue;
+      }
+      const front = parseFrontMatter(source);
+      if (!front) continue;
+      if (byName.has(front.name)) {
+        const prev = byName.get(front.name);
+        if (path.basename(prev.dir) === front.name) continue;
+        if (path.basename(dir) !== front.name) continue;
+        byName.delete(front.name);
+      }
+      byName.set(front.name, {
+        name: front.name,
+        description: front.description,
+        tags: front.tags,
+        bytes,
+        root,
+        dir,
+      });
+    }
+  }
+  const skills = [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
+  return { generatedAt: new Date().toISOString(), skills, roots: scannedRoots };
+}
+
+function writeIndex(index, file = indexPath()) {
+  const doc = {
+    generatedAt: index.generatedAt,
+    skills: index.skills.map((s) => ({
+      name: s.name,
+      description: s.description,
+      tags: s.tags,
+      bytes: s.bytes,
+      root: s.root,
+      dir: s.dir,
+    })),
+  };
+  state.writeJson(file, doc);
+  return doc;
+}
+
+function loadIndex(file = indexPath()) {
+  let doc;
+  try {
+    doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return null;
+  }
+  if (!doc || typeof doc !== 'object' || !Array.isArray(doc.skills)) return null;
+  const skills = [];
+  for (const s of doc.skills) {
+    if (!s || typeof s !== 'object') continue;
+    const name = text(s.name, 120);
+    if (!name || skills.some((x) => x.name === name)) continue;
+    skills.push({
+      name,
+      description: text(s.description, 2000),
+      tags: Array.isArray(s.tags) ? s.tags.map((t) => text(t, 80).toLowerCase()).filter(Boolean) : [],
+      bytes: Number.isFinite(Number(s.bytes)) ? Number(s.bytes) : 0,
+      root: text(s.root, 400),
+      dir: text(s.dir, 400),
+    });
+  }
+  return { generatedAt: text(doc.generatedAt, 60), skills };
+}
+
+function skillFile(skill) {
+  if (skill && skill.dir) return path.join(skill.dir, 'SKILL.md');
+  if (skill && skill.root) return path.join(skill.root, skill.name, 'SKILL.md');
+  return '';
+}
+
+function formatList(index) {
+  if (!index || !index.skills.length) return 'no skills indexed';
+  const lines = ['name                      bytes  tags'];
+  for (const s of index.skills) {
+    lines.push(`${s.name.padEnd(25)} ${String(s.bytes).padStart(6)}  ${(s.tags || []).join(', ')}`);
+  }
+  return lines.join('\n');
+}
+
+function main(argv = [], deps = {}) {
+  const stdout = deps.stdout || process.stdout;
+  const stderr = deps.stderr || process.stderr;
+  const json = argv.includes('--json');
+  const sub = argv[0] || 'list';
+  if (argv.includes('-h') || argv.includes('--help')) {
+    stdout.write(`${USAGE}\n`);
+    return 0;
+  }
+  if (sub === 'recommend') {
+    return require('./skills-recommend').main(argv.slice(1), deps);
+  }
+  if (sub === 'index') {
+    const built = buildIndex();
+    let doc;
+    try {
+      doc = writeIndex(built);
+    } catch (e) {
+      stderr.write(`roostr skills: could not write index: ${e.message}\n`);
+      return 1;
+    }
+    if (json) {
+      stdout.write(JSON.stringify({ generatedAt: doc.generatedAt, skills: doc.skills.length, roots: built.roots }, null, 2) + '\n');
+    } else {
+      stdout.write(`indexed ${doc.skills.length} skill(s) from ${built.roots} root(s)\n`);
+    }
+    return 0;
+  }
+  if (sub === 'list') {
+    const index = loadIndex();
+    if (!index) {
+      if (json) stdout.write(JSON.stringify({ generatedAt: null, skills: [] }, null, 2) + '\n');
+      else stdout.write('no skills indexed (run roostr skills index)\n');
+      return 0;
+    }
+    if (json) stdout.write(JSON.stringify(index, null, 2) + '\n');
+    else stdout.write(`${formatList(index)}\n`);
+    return 0;
+  }
+  stderr.write(`roostr skills: unknown subcommand ${sub}\n${USAGE}\n`);
+  return 2;
+}
+
+module.exports = {
+  USAGE,
+  REPO_ROOT,
+  indexPath,
+  roots,
+  parseFrontMatter,
+  buildIndex,
+  writeIndex,
+  loadIndex,
+  skillFile,
+  formatList,
+  main,
+};
