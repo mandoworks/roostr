@@ -1,0 +1,4 @@
+# Caddy (172.18.0.0/16) -> roostr-web on the host (172.18.0.1:8970).
+# One iptables-save line to merge into the *filter/INPUT block of
+# /etc/iptables/rules.v4. See deploy/README.md.
+-A INPUT -s 172.18.0.0/16 -d 172.18.0.1/32 -p tcp -m tcp --dport 8970 -j ACCEPT

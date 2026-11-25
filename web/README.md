@@ -20,12 +20,36 @@ ROOSTR_WEB_DB_URL_FILE=... ROOSTR_WEB_HOST=127.0.0.1 node web/server.js
   `schema-v4.sql`, `schema-v5.sql`. Every file is idempotent; v3 adds the
   retention folds and the optional GitHub link, v4 adds the optional task label,
   v5 exposes kind and duration on the public view for the pattern API.
-- Service: `roostr-web.service`, `EnvironmentFile` pointing at the box secrets dir,
-  host `0.0.0.0:8970`.
+- Service: `roostr-web.service` (user unit at
+  `~/.config/systemd/user/roostr-web.service`), `EnvironmentFile` at
+  `~/.secrets/roostr_web.env`, host `0.0.0.0:8970`.
+- Secrets: Infisical is the source of truth. They live in the `roostr` project,
+  `prod` environment (`ROOSTR_WEB_DB_URL`, `ROOSTR_WEB_SESSION_SECRET`,
+  `ROOSTR_WEB_PUBLIC_HOST`, `BREVO_API_KEY`, plus the bind/port, RP id and
+  operator mailbox). Read them with `secra`; the hand-written env file is no
+  longer edited.
+- Render the runtime env (0600, secrets never printed):
+
+  ```bash
+  ./scripts/render-web-env.sh                 # -> ~/.secrets/roostr_web.env
+  ./scripts/render-web-env.sh --force         # overwrite a newer file
+  systemctl --user restart roostr-web.service
+  ```
+
+  The script refuses to clobber a file that changed after its last render
+  unless `--force` is passed. Re-render after rotating a secret in Infisical.
 - Caddy on the box listens publicly and proxies `roostr.mando.works` to
   `172.18.0.1:8970`. The INPUT chain drops by default, so the bridge needs
-  `-s 172.18.0.0/16 -d 172.18.0.1 -p tcp --dport 8970 -j ACCEPT`.
-- Caddy has `admin off`; validate then `docker restart caddy`.
+  `-s 172.18.0.0/16 -d 172.18.0.1 -p tcp --dport 8970 -j ACCEPT`. The rule is
+  persisted through `/etc/iptables/rules.v4`; see `deploy/README.md` and check it
+  with `iptables -C INPUT -s 172.18.0.0/16 -d 172.18.0.1 -p tcp --dport 8970 -j ACCEPT`.
+- Caddy has `admin off`, so there is no live API to reload: validate, then
+  `docker restart caddy`.
+
+  ```bash
+  docker exec caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+  docker restart caddy
+  ```
 - Health: `curl -sS https://roostr.mando.works/api/healthz`.
 
 ## Share client
