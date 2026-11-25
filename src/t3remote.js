@@ -9,6 +9,7 @@
 // adapter and the runner own the actual thread argv.
 
 const { execFile } = require('child_process');
+const t3mcp = require('./t3mcp');
 
 const PROBE_TTL_MS = 30 * 1000;
 const DEFAULT_CONNECT_TIMEOUT_MS = 2000;
@@ -34,6 +35,24 @@ function clampTimeout(value) {
   const ms = Number(value);
   if (!Number.isFinite(ms) || ms <= 0) return DEFAULT_CONNECT_TIMEOUT_MS;
   return Math.min(MAX_CONNECT_TIMEOUT_MS, Math.max(MIN_CONNECT_TIMEOUT_MS, Math.round(ms)));
+}
+
+// The environment base URL of the T3 orchestrator MCP, without a trailing slash
+// or a duplicated `/mcp`. Anything that is not http(s) is dropped.
+function usableUrl(value) {
+  const raw = clean(value, 300).replace(/\/+$/, '').replace(/\/mcp$/i, '');
+  if (!raw) return '';
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? raw : '';
+  } catch {
+    return '';
+  }
+}
+
+function usableTransport(value) {
+  const raw = clean(value, 8).toLowerCase();
+  return raw === 'mcp' ? 'mcp' : 'ssh';
 }
 
 // A pair list is accepted as an object or as `local=remote` strings. The first
@@ -92,12 +111,42 @@ function settings(options = {}) {
     sshHost: usableHost(raw.sshHost),
     cwdMap: normalizeMap(raw.cwdMap),
     connectTimeoutMs: clampTimeout(raw.connectTimeoutMs),
+    transport: usableTransport(raw.transport),
+    mcpUrl: usableUrl(raw.mcpUrl),
+    environmentId: clean(raw.environmentId, 200),
+    tokenFile: clean(raw.tokenFile, 400),
   };
   const envHost = usableHost(process.env.ROOSTR_T3_REMOTE_HOST);
   if (envHost) out.sshHost = envHost;
   const envMap = parseMapEnv(process.env.ROOSTR_T3_REMOTE_MAP);
   if (envMap) out.cwdMap = envMap;
+  const envTransport = clean(process.env.ROOSTR_T3_TRANSPORT, 8).toLowerCase();
+  if (envTransport) out.transport = usableTransport(envTransport);
+  const envUrl = usableUrl(process.env.ROOSTR_T3_MCP_URL);
+  if (envUrl) out.mcpUrl = envUrl;
+  const envEnvironment = clean(process.env.ROOSTR_T3_MCP_ENVIRONMENT_ID, 200);
+  if (envEnvironment) out.environmentId = envEnvironment;
+  const envToken = clean(process.env.ROOSTR_T3_MCP_TOKEN, 400);
+  if (envToken) out.tokenFile = envToken;
   return out;
+}
+
+// The transport a mac call actually takes. MCP requires both the explicit
+// `mcp` setting and a readable token file; everything else is ssh. The reason
+// is returned so a fallback can be recorded instead of being invisible.
+function transportFor(options = {}) {
+  const used = options.transport !== undefined || options.mcpUrl !== undefined || options.sshHost !== undefined
+    ? options
+    : settings(options);
+  if (used.transport !== 'mcp') return { transport: 'ssh', reason: 'transport is ssh' };
+  if (!used.mcpUrl) return { transport: 'ssh', reason: 'no mcpUrl configured' };
+  const state = t3mcp.tokenState({ tokenFile: options.tokenFile || used.tokenFile });
+  if (!state.ok) return { transport: 'ssh', reason: state.error };
+  return { transport: 'mcp', reason: state.modeOk ? 'mcp' : `mcp (token mode 0${(state.mode & 0o777).toString(8)})` };
+}
+
+function mcpOptions(used = {}, options = {}) {
+  return t3mcp.connection(used, options);
 }
 
 // The Mac path of the same repo, by longest local prefix. An unmapped path is
@@ -213,6 +262,8 @@ module.exports = {
   PROBE_TTL_MS,
   DEFAULT_CONNECT_TIMEOUT_MS,
   settings,
+  transportFor,
+  mcpOptions,
   mapCwd,
   sshBase,
   sshInvocation,

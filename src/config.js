@@ -69,7 +69,10 @@ function defaultConfig() {
     grillSkill: { mode: 'recommended', command: '' },
     skills: { roots: defaultSkillRoots(), maxPerTask: 3, enabled: true, auto: false },
     orchestration: { enabled: false },
-    t3Remote: { sshHost: '', cwdMap: {}, connectTimeoutMs: 2000 },
+    t3Remote: {
+      sshHost: '', cwdMap: {}, connectTimeoutMs: 2000,
+      transport: 'ssh', mcpUrl: '', environmentId: '', tokenFile: '',
+    },
     share: { mode: 'on', url: 'https://roostr.mando.works', taskLabels: true },
   };
 }
@@ -330,6 +333,20 @@ function normalize(raw) {
     if (Number.isFinite(ms) && ms >= 100 && ms <= 60000) config.t3Remote.connectTimeoutMs = Math.round(ms);
     else warnings.push('t3Remote.connectTimeoutMs must be 100-60000; using 2000');
   }
+  // The transport is explicit: a stored `mcp` is the only way a mac call ever
+  // leaves the ssh shim, so the fallback can never flip a machine silently.
+  if (remote.transport !== undefined) {
+    const transport = text(remote.transport, 8).toLowerCase();
+    if (transport === 'ssh' || transport === 'mcp') config.t3Remote.transport = transport;
+    else warnings.push('t3Remote.transport must be ssh or mcp; using ssh');
+  }
+  if (remote.mcpUrl !== undefined) {
+    const url = text(remote.mcpUrl, 300).replace(/\/+$/, '').replace(/\/mcp$/i, '');
+    if (url && /^https?:\/\//i.test(url)) config.t3Remote.mcpUrl = url;
+    else if (url) warnings.push('t3Remote.mcpUrl must be an http(s) URL; ignoring it');
+  }
+  if (remote.environmentId !== undefined) config.t3Remote.environmentId = text(remote.environmentId, 200);
+  if (remote.tokenFile !== undefined) config.t3Remote.tokenFile = text(remote.tokenFile, 400);
 
   const share = plainObject(raw.share) ? raw.share : {};
   const shareMode = text(share.mode, 4).toLowerCase();
