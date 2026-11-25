@@ -303,6 +303,9 @@ function createApp({ config, store, auth, herdr, rateLimiter, audit, names, fetc
         return sendJson(res, err.statusCode || 400, { error: err.message });
       }
       const via = tokenOk ? 'token' : 'passkey';
+      if (!tokenOk && (req.headers['x-roostr-csrf'] !== '1' || req.headers['origin'] !== config.origin)) {
+        return sendJson(res, 403, { error: 'forbidden' });
+      }
       if (pathname === '/agents/api/register') {
         const result = registerWorker(config.roostrStateDir, bridgeBody);
         if (!result.ok) {
@@ -587,9 +590,13 @@ function createApp({ config, store, auth, herdr, rateLimiter, audit, names, fetc
       return sendJson(res, 200, { ok: true });
     }
 
-    // All remaining routes require a valid session cookie.
+    // All remaining routes require a valid session cookie, except the agent
+    // long-poll and the read-only recommendation that a headless worker needs.
     const session = getSession(req);
-    if (!session) {
+    const tokenRoute = authenticateToken(req, config.roostrStateDir)
+      && ((method === 'GET' && /^\/agents\/api\/approvals\/[^/]+\/wait$/.test(pathname))
+        || (method === 'GET' && pathname === '/agents/api/recommend'));
+    if (!session && !tokenRoute) {
       if (isApi) {
         return sendJson(res, 401, { error: 'unauthorized' });
       }

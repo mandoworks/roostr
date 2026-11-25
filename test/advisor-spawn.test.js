@@ -113,6 +113,32 @@ describe('spawn/recommend bridge', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  it('spawnWorker() constrains cwd to the allowed roots', async () => {
+    const inside = fs.mkdtempSync(path.join(os.tmpdir(), 'roostr-root-'));
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'roostr-out-'));
+    try {
+      let seen = null;
+      const ok = await bridge.spawnWorker(inside, {
+        task: 'x', tool: 'agy', cwd: inside,
+      }, {
+        allowedRoots: [inside],
+        governor: { canSpawn: () => ({ allowed: true }) },
+        spawnHeadless: async (opts) => { seen = opts; return { id: 'r1', pid: 1, state: 'working' }; },
+      });
+      assert.equal(ok.ok, true, ok.error);
+      assert.equal(seen.cwd, fs.realpathSync(inside));
+
+      const bad = await bridge.spawnWorker(inside, {
+        task: 'x', tool: 'agy', cwd: outside,
+      }, { allowedRoots: [inside], governor: { canSpawn: () => ({ allowed: true }) } });
+      assert.equal(bad.status, 400);
+      assert.match(bad.error, /outside the allowed roots/);
+    } finally {
+      fs.rmSync(inside, { recursive: true, force: true });
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
   it('spawnWorker() refuses a bad pick and a governor refusal', async () => {
     const dir = tmpDir('roostr-spawn-');
     const noTask = await bridge.spawnWorker(dir, { tool: 'agy' }, {});

@@ -1661,7 +1661,7 @@ describe('dashboard herdr client and HTTP app', () => {
       const regCookie = await invokeHandler(h.handler, {
         method: 'POST',
         url: '/agents/api/register',
-        headers: { cookie, ...xff },
+        headers: { cookie, 'x-roostr-csrf': '1', origin: h.config.origin, ...xff },
         body: { id: 'worker-2', owner: 'pio', mode: 'pane', state: 'working', pid: 7, command: 'pane worker' },
       });
       assert.equal(regCookie.status, 200);

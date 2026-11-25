@@ -1089,6 +1089,26 @@ async function spawnWorker(roostrStateDir, body, deps = {}) {
   if (fields.model && fields.model.length > SPAWN_MODEL_MAX) {
     return { ok: false, status: 400, error: `model exceeds ${SPAWN_MODEL_MAX} characters` };
   }
+  if (fields.cwd) {
+    let real;
+    try {
+      real = fs.realpathSync(fields.cwd);
+    } catch {
+      return { ok: false, status: 400, error: `cwd does not exist: ${fields.cwd}` };
+    }
+    const roots = (deps.allowedRoots || [process.cwd()]).map((root) => {
+      try {
+        return fs.realpathSync(root);
+      } catch {
+        return null;
+      }
+    }).filter(Boolean);
+    const inside = roots.some((root) => real === root || real.startsWith(root + path.sep));
+    if (!inside) {
+      return { ok: false, status: 400, error: `cwd is outside the allowed roots: ${real}` };
+    }
+    fields.cwd = real;
+  }
 
   let t3Provider = null;
   let t3Options = null;
