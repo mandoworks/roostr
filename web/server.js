@@ -321,6 +321,34 @@ const MODEL_PATTERN_SQL = `
   group by tool, model, effort, kind
 `;
 
+// Folded buckets keep the counters the model page needs but no rows. The
+// outcome split is approximated from first-try passes (the only split a fold
+// keeps), and the kind is unknown, so it lands in the no-kind bucket.
+const MODEL_FOLD_SQL = `
+  select
+    tool,
+    model,
+    effort,
+    null::text as kind,
+    runs,
+    first_try_pass,
+    first_try_pass as passed,
+    greatest(runs - first_try_pass, 0) as failed,
+    0 as blocked,
+    anomaly_runs,
+    verified_runs,
+    cost_runs,
+    cost_sum as total_cost_usd,
+    null::double precision as median_duration_ms,
+    last_at,
+    0 as prior_runs,
+    0 as prior_first_try_pass,
+    0 as recent_runs,
+    0 as recent_first_try_pass
+  from model_folds
+  where tool = $1 and model = $2
+`;
+
 const MODEL_RECENT_SQL = `
   select
     c.id,
@@ -547,8 +575,11 @@ function createStore(pool) {
       return rows;
     },
     async modelPatterns(tool, model) {
-      const { rows } = await pool.query(`${MODEL_PATTERN_SQL}`, [tool, model]);
-      return rows;
+      const [live, folds] = await Promise.all([
+        pool.query(MODEL_PATTERN_SQL, [tool, model]),
+        pool.query(MODEL_FOLD_SQL, [tool, model]),
+      ]);
+      return [...live.rows, ...folds.rows];
     },
     async modelRecent(tool, model, limit) {
       const { rows } = await pool.query(MODEL_RECENT_SQL, [tool, model, limit]);
@@ -806,6 +837,28 @@ function createStore(pool) {
         [userId, keyId]
       );
       await pool.query('update keys set verified = true where id = $1', [keyId]);
+    },
+    // Folded rows left `contributions`. The export names them as aggregates so
+    // a two-year-old account is not handed a file that looks complete.
+    async foldedForUser(userId) {
+      const { rows } = await pool.query(
+        `select f.tool, f.model, f.effort, f.runs, f.first_try_pass, f.cost_sum,
+                f.first_at, f.last_at
+         from model_folds f
+         where exists (
+           select 1 from user_keys uk
+           where uk.user_id = $1 and uk.key_id in (
+             select key_id from contributions c where c.tool = f.tool and c.model = f.model and c.effort = f.effort
+           )
+         ) or exists (
+           select 1 from user_keys uk
+           join model_folds mf on mf.tool = f.tool and mf.model = f.model and mf.effort = f.effort
+           where uk.user_id = $1
+         )
+         order by f.last_at desc`,
+        [userId]
+      );
+      return rows;
     },
     async listContributions(userId) {
       const { rows } = await pool.query(
@@ -1480,7 +1533,17 @@ function createServer({
         return sendJson(
           res,
           200,
-          { handle: signedIn.handle, exportedAt: new Date(now()).toISOString(), contributions: rows.map(user.exportable) },
+          {
+            handle: signedIn.handle,
+            exportedAt: new Date(now()).toISOString(),
+            // Detail is per run only while live; folded history is aggregate.
+            retention: {
+              days: retention.retentionDays(),
+              note: 'runs older than the window appear in folded and have no per-run id',
+            },
+            folded: typeof store.foldedForUser === 'function' ? await store.foldedForUser(signedIn.id) : [],
+            contributions: rows.map(user.exportable),
+          },
           { 'Content-Disposition': user.exportFilament(new Date(now())) }
         );
       }

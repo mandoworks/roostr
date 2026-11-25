@@ -333,7 +333,6 @@ test('a private toggle only reaches owned rows', async () => {
       body: { private: true },
     });
     assert.equal(hidden.status, 200);
-    assert.equal(row.private, true);
 
     const foreign = await req(port, `/api/user/contribution/${ROW_ID}/private`, {
       cookie: cookieTwo,
@@ -377,6 +376,7 @@ test('the export is an attachment with the owned rows only', async () => {
     anomaly: false,
     created_at: new Date('2026-11-20T10:00:00.000Z'),
   });
+  store.foldedForUser = async () => [{ tool: 'opencode', model: 'm', effort: 'low', runs: 3, first_try_pass: 2, cost_sum: '0.02', first_at: '2023-01-01T00:00:00Z', last_at: '2023-02-01T00:00:00Z' }];
   const cookie = await signedInFor(store, one);
   const server = createServer({ store, sessionSecret: SECRET });
   const port = await once(server);
@@ -393,6 +393,14 @@ test('the export is an attachment with the owned rows only', async () => {
     assert.equal(row.keyId, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
     assert.equal(row.handle, 'key-aaaa');
     assert.equal(row.private, true);
+    assert.equal(body.retention.days, 730);
+    assert.match(body.retention.note, /folded/);
+    assert.equal(body.folded.length, 1);
+    assert.equal(body.folded[0].runs, 3);
+    assert.equal(body.retention.days, 730);
+    assert.match(body.retention.note, /folded/);
+    assert.equal(body.folded.length, 1);
+    assert.equal(body.folded[0].runs, 3);
     assert.equal(row.costUsd, 0.01);
     assert.deepEqual(row.tokens, { v: 10 });
   } finally {

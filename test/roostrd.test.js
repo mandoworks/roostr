@@ -513,3 +513,15 @@ test('sweepT3Workers: thread status maps to state and emits only a transition', 
   });
   assert.deepEqual(quiet, []);
 });
+
+test('sweepT3Workers reads a mac thread over its own link', async () => {
+  let seen = null;
+  await roostrd.sweepT3Workers({
+    workers: [{ id: 'w', state: 'working', kind: 't3', session: 'mcp:a', remoteHost: 'mac', mcpUrl: 'http://mac:1' }],
+    updateStatus: () => {},
+    statusFn: async (thread, opts) => { seen = opts; return { status: 'working' }; },
+    emit: async () => {},
+  });
+  assert.equal(seen.remote.sshHost, 'mac');
+  assert.equal(seen.mcpUrl, 'http://mac:1');
+});

@@ -234,9 +234,11 @@ async function sweepT3Workers({
   const changed = [];
   for (const w of workers) {
     if (!w || w.kind !== 't3' || !w.session || w.state === 'done' || w.state === 'failed') continue;
+    // A mac thread must be read over its own link, never the local server.
+    const linkOpts = w.remoteHost ? { remote: { sshHost: w.remoteHost }, mcpUrl: w.mcpUrl, environmentId: w.environmentId } : {};
     const st = statusCache && statusCache.has(w.session)
       ? statusCache.get(w.session)
-      : await statusFn(w.session);
+      : await statusFn(w.session, linkOpts);
     if (statusCache) statusCache.set(w.session, st);
     if (!st) continue;
     const next = t3State(st.status, st.blocked);
@@ -262,6 +264,39 @@ async function sweepT3Workers({
       }).catch(() => {});
     } catch {
       // Never fail a tick on a webhook.
+    }
+  }
+  return changed;
+}
+
+// ---- task lifecycle --------------------------------------------------------
+
+// A finished registry worker carries the task id. Mirror a terminal state into
+// tasks.json so a dependency chain can advance; a failed worker blocks its
+// dependants instead of leaving them ready.
+function syncTaskOutcomes(workers = [], options = {}) {
+  const tasks = options.tasks || require('./tasks');
+  const file = options.tasksFile || process.env.ROOSTR_TASKS_FILE
+    || tasks.taskFile(options.cwd || process.cwd());
+  let raw;
+  try {
+    raw = tasks.load(file);
+  } catch {
+    return [];
+  }
+  const changed = [];
+  for (const w of workers) {
+    if (!w || !w.id || (w.state !== 'done' && w.state !== 'failed')) continue;
+    const row = (raw.tasks || []).find((t) => t && t.id === w.id);
+    if (!row || row.status === 'done' || row.status === 'blocked') continue;
+    row.status = w.state === 'done' ? 'done' : 'blocked';
+    changed.push({ id: w.id, status: row.status });
+  }
+  if (changed.length) {
+    try {
+      state.writeJson(file, raw);
+    } catch {
+      return [];
     }
   }
   return changed;
@@ -313,6 +348,7 @@ async function sweepT3Questions({
     if (!w || !w.id || w.kind !== 't3' || !w.session || w.archived === true) continue;
     if (w.state === 'done' || w.state === 'failed') continue;
 
+    const linkOpts = w.remoteHost ? { remote: { sshHost: w.remoteHost }, mcpUrl: w.mcpUrl, environmentId: w.environmentId } : {};
     let st = statusCache && statusCache.has(w.session) ? statusCache.get(w.session) : null;
     if (st === null) {
       try {
@@ -592,6 +628,10 @@ async function runCycle(options = {}) {
   const memory = sampleHostMemory(options);
   const workerRss = sampleWorkerRss({ workers, table: processTable });
   const reconciled = reconcileDeadWorkers({ workers, table: processTable, updateStatus, now });
+  const outcomeChanged = syncTaskOutcomes(
+    registry.listWorkers(regOpts),
+    { now, tasks: options.tasks, tasksFile: options.tasksFile }
+  );
   const t3Status = new Map();
   const t3Changed = await sweepT3Workers({ workers, updateStatus, now, statusFn: options.threadStatus, statusCache: t3Status });
   const t3Approvals = await sweepT3Questions({
@@ -638,6 +678,7 @@ async function runCycle(options = {}) {
     memory,
     workers: workerRss,
     reconciled,
+    tasks: outcomeChanged,
     t3Changed,
     t3Approvals,
     archived,
@@ -921,6 +962,7 @@ module.exports = {
   sampleWorkerRss,
   isPidAlive,
   reconcileDeadWorkers,
+  syncTaskOutcomes,
   sweepT3Workers,
   sweepT3Questions,
   findPendingApprovalFor,

@@ -25,7 +25,7 @@ const TASK_FILE = path.join('docs', 'orchestration', 'tasks.json');
 const STATUSES = ['pending', 'working', 'done', 'blocked'];
 const USAGE = [
   'usage: roostr tasks [--file <path>] [--crew <file>] [--json]',
-  '       roostr tasks dispatch [--file <path>] [--root <dir>] [--dry-run] [--json]',
+  '       roostr tasks dispatch [--file <path>] [--root <dir>] [--dry-run] [--max <n>] [--keep-going] [--json]',
   '       roostr tasks approve [--file <path>] [--by <name>] [--json]',
   '       roostr tasks verify <task-id> [--file <path>] [--json]',
 ].join('\n');
@@ -415,7 +415,15 @@ async function dispatch(argv = [], deps = {}) {
   }
 
   const done = new Set(checked.tasks.filter((t) => t.status === 'done').map((t) => t.id));
-  const ready = checked.tasks.filter((t) => t.status === 'pending' && (t.depends_on || []).every((d) => done.has(d)));
+  const allReady = checked.tasks.filter((t) => t.status === 'pending' && (t.depends_on || []).every((d) => done.has(d)));
+  // Never flood the box: count what is already working and cap the wave. The
+  // default is deliberately small; a wider wave is an explicit choice.
+  const maxRaw = Number(flagValue(argv, '--max') || process.env.ROOSTR_TASKS_MAX || 4);
+  const max = Number.isFinite(maxRaw) && maxRaw > 0 ? Math.floor(maxRaw) : 4;
+  const working = checked.tasks.filter((t) => t.status === 'working').length;
+  const slots = Math.max(0, max - working);
+  const ready = allReady.slice(0, slots);
+  const keepGoing = argv.includes('--keep-going');
 
   // A dispatch wave is gated on the plan the human actually read. `--force`
   // exists for a repair run, and says so.
@@ -429,7 +437,9 @@ async function dispatch(argv = [], deps = {}) {
   if (forced && !gate.ok) stderr.write(`roostr tasks: warning: ${gate.reason}, dispatching anyway\n`);
 
   const results = [];
+  let failedWave = false;
   for (const t of ready) {
+    if (failedWave && !keepGoing) break;
     const worktree = path.join(root, t.id);
     const branch = `crew/${t.id}`;
     const placement = t.placement || 'ovh';
@@ -443,6 +453,7 @@ async function dispatch(argv = [], deps = {}) {
     // dispatch retries it.
     if (placement === 'mac') {
       if (!remoteSettings.sshHost) {
+        failedWave = true;
         results.push({
           id: t.id,
           action: 'failed',
@@ -488,6 +499,7 @@ async function dispatch(argv = [], deps = {}) {
       if (process.env.T3REMOTE_DEBUG) console.error(e.stack);
     }
     if (error) {
+      failedWave = true;
       results.push({ id: t.id, action: 'failed', worktree, branch, error });
     } else {
       let runId = null;
@@ -523,6 +535,9 @@ async function dispatch(argv = [], deps = {}) {
       }
       results.push({ id: t.id, action: 'dispatched', worktree, branch, worker, runId, skills: attached.map((s) => s.name) });
     }
+  }
+  if (allReady.length > ready.length) {
+    stderr.write(`roostr tasks: ${allReady.length - ready.length} ready task(s) held by the concurrency cap (${max})\n`);
   }
 
   if (!dryRun && results.some((r) => r.action === 'dispatched')) {
@@ -641,6 +656,6 @@ function main(argv = []) {
 }
 
 module.exports = {
-  TASK_FILE, STATUSES, USAGE, taskFile, load, validate, planHash, approvalStatus, approve, applyOverrides, enrich, formatTable, flagValue, main,
+  TASK_FILE, STATUSES, USAGE, taskFile, load, validate, planHash, approvalStatus, approve, markTaskStatus, applyOverrides, enrich, formatTable, flagValue, main,
   execFileP, normalizeOwn, checkOwns, changedFiles, dispatch, verifyTask, resolveSkills, buildTaskPrompt,
 };

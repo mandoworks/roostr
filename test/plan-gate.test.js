@@ -77,3 +77,27 @@ test('planHash ignores only the approval block', () => {
   assert.equal(one, two);
   assert.notEqual(one, tasks.planHash({ ...raw, version: 2 }));
 });
+
+test('terminal workers advance or block their task, once', () => {
+  const { file } = fixture();
+  const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+  raw.tasks[0].status = 'working';
+  fs.writeFileSync(file, JSON.stringify(raw, null, 2));
+  const roostrd = require('../src/roostrd');
+  const changed = roostrd.syncTaskOutcomes([{ id: 'a', state: 'done' }], { tasksFile: file });
+  assert.deepEqual(changed, [{ id: 'a', status: 'done' }]);
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).tasks[0].status, 'done');
+  assert.deepEqual(roostrd.syncTaskOutcomes([{ id: 'a', state: 'done' }], { tasksFile: file }), []);
+});
+
+test('the wave is capped and says how many were held', async () => {
+  const { file } = fixture();
+  const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+  raw.tasks.push({ id: 'b', title: 'B', kind: 'feature', brief: 'b.md', report: 'r.md', status: 'pending' });
+  raw.approval = { approved: true, hash: tasks.planHash(raw) };
+  fs.writeFileSync(file, JSON.stringify(raw, null, 2));
+  const r = await run(file, ['--max', '1']);
+  assert.equal(r.code, 0);
+  assert.equal((r.out.match(/would dispatch/g) || []).length, 1);
+  assert.match(r.err, /1 ready task\(s\) held by the concurrency cap \(1\)/);
+});
