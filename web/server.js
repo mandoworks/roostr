@@ -10,6 +10,7 @@ const http = require('http');
 const path = require('path');
 const { ingest, MAX_BODY_BYTES, isUuidV4 } = require('./lib/ingest');
 const { rank, parseFilters } = require('./lib/leaderboard');
+const patterns = require('./lib/patterns');
 const retention = require('./lib/retention');
 const { renderPage, escapeHtml, formatDay } = require('./lib/render');
 const renderUser = require('./lib/render-user');
@@ -185,6 +186,72 @@ function aggregateQuery(filters, { folds = false } = {}) {
   };
 }
 
+// One raw counter row per (tool, model, effort, kind). The bucket's own row
+// count and row order are windowed inside the same query, so the trend halves
+// and the median never need a second pass.
+const PATTERN_SQL = `
+  with filtered as (
+    select
+      pc.tool,
+      pc.model,
+      pc.effort,
+      coalesce(pc.kind, '') as kind,
+      pc.outcome,
+      pc.rework,
+      pc.cost_usd,
+      pc.duration_ms,
+      pc.anomaly,
+      pc.at,
+      pc.id
+    from public_pattern_rows pc
+  ),
+  numbered as (
+    select
+      f.*,
+      count(*) over (partition by f.tool, f.model, f.effort, f.kind)::int as bucket_runs,
+      row_number() over (partition by f.tool, f.model, f.effort, f.kind order by f.at, f.id) as position
+    from filtered f
+  )
+  select
+    tool,
+    model,
+    effort,
+    nullif(kind, '') as kind,
+    count(*)::int as runs,
+    count(*) filter (where outcome = 'pass' and rework = 0)::int as first_try_pass,
+    count(*) filter (where anomaly)::int as anomaly_runs,
+    count(cost_usd)::int as cost_runs,
+    coalesce(sum(cost_usd), 0) as total_cost_usd,
+    percentile_cont(0.5) within group (order by duration_ms) as median_duration_ms,
+    count(*) filter (where position <= bucket_runs / 2)::int as prior_runs,
+    count(*) filter (where position <= bucket_runs / 2 and outcome = 'pass' and rework = 0)::int as prior_first_try_pass,
+    count(*) filter (where position > bucket_runs / 2)::int as recent_runs,
+    count(*) filter (where position > bucket_runs / 2 and outcome = 'pass' and rework = 0)::int as recent_first_try_pass
+  from numbered
+`;
+
+function patternQuery(filters) {
+  const where = [];
+  const params = [];
+  if (filters.kind) {
+    params.push(filters.kind);
+    where.push(`kind = $${params.length}`);
+  }
+  if (filters.effort) {
+    params.push(filters.effort);
+    where.push(`effort = $${params.length}`);
+  }
+  if (filters.tool) {
+    params.push(filters.tool);
+    where.push(`tool = $${params.length}`);
+  }
+  const clause = where.length ? `where ${where.join(' and ')}` : '';
+  return {
+    text: `${PATTERN_SQL} ${clause} group by tool, model, effort, kind`,
+    params,
+  };
+}
+
 // Everything a leaderboard page and an account page need. One injected object
 // keeps the tests free of Postgres.
 function createStore(pool) {
@@ -252,6 +319,11 @@ function createStore(pool) {
     },
     async folds(filters) {
       const { text, params } = aggregateQuery(filters, { folds: true });
+      const { rows } = await pool.query(text, params);
+      return rows;
+    },
+    async patterns(filters) {
+      const { text, params } = patternQuery(filters);
       const { rows } = await pool.query(text, params);
       return rows;
     },
@@ -730,6 +802,32 @@ function createServer({
         return sendJson(res, 200, { filters, ...rank(raw, { minRuns: filters.minRuns, folds }) });
       }
 
+      if (req.method === 'GET' && url.pathname === '/api/patterns') {
+        const filters = patterns.parseFilters(url.searchParams);
+        const raw = await store.patterns(filters);
+        const ranked = patterns.rankBuckets(raw, { minRuns: filters.minRuns });
+        return sendJson(res, 200, {
+          filters,
+          minRuns: filters.minRuns,
+          generatedAt: new Date().toISOString(),
+          buckets: ranked.buckets,
+          kindCoverage: patterns.kindCoverage(raw, filters.minRuns),
+        });
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/patterns/insights') {
+        const filters = patterns.parseFilters(url.searchParams);
+        const raw = await store.patterns(filters);
+        const ranked = patterns.rankBuckets(raw, { minRuns: filters.minRuns });
+        return sendJson(res, 200, {
+          filters,
+          minRuns: filters.minRuns,
+          generatedAt: new Date().toISOString(),
+          sentences: patterns.buildInsights(ranked.buckets, filters.minRuns),
+          kindCoverage: patterns.kindCoverage(raw, filters.minRuns),
+        });
+      }
+
       if (req.method === 'GET' && url.pathname === '/api/healthz') {
         let db = 'up';
         try {
@@ -1020,6 +1118,8 @@ function createServer({
         '/leaderboard/',
         '/user/settings',
         '/api/leaderboard',
+        '/api/patterns',
+        '/api/patterns/insights',
         '/api/healthz',
         '/api/contribute',
         '/api/auth/email',
@@ -1133,5 +1233,6 @@ module.exports = {
   createStore,
   dbUrlFrom,
   aggregateQuery,
+  patternQuery,
   isUuidV4,
 };
