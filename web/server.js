@@ -12,6 +12,8 @@ const { ingest, MAX_BODY_BYTES, isUuidV4 } = require('./lib/ingest');
 const { rank, parseFilters } = require('./lib/leaderboard');
 const retention = require('./lib/retention');
 const { renderPage, escapeHtml, formatDay } = require('./lib/render');
+const renderUser = require('./lib/render-user');
+const userBoard = require('./lib/user-board');
 const auth = require('./lib/auth');
 const session = require('./lib/session');
 const user = require('./lib/user');
@@ -361,6 +363,63 @@ function createStore(pool) {
       const { rows } = await pool.query('select id, handle from keys where id = $1', [keyId]);
       return rows[0] || null;
     },
+    async claimedKeys(userId) {
+      const { rows } = await pool.query(
+        `select k.id, k.handle from user_keys uk
+         join keys k on k.id = uk.key_id
+         where uk.user_id = $1
+         order by uk.claimed_at`,
+        [userId]
+      );
+      return rows;
+    },
+    async userTotals(userId) {
+      const { rows } = await pool.query(
+        `select
+           count(*)::int as runs,
+           count(*) filter (where c.outcome = 'pass' and c.rework = 0)::int as first_try_pass,
+           coalesce(sum(c.rework), 0)::int as rework,
+           coalesce(sum(c.cost_usd), 0) as spend_usd,
+           count(*) filter (where k.verified)::int as verified_runs
+         from contributions c
+         join user_keys uk on uk.key_id = c.key_id
+         join keys k on k.id = c.key_id
+         where uk.user_id = $1`,
+        [userId]
+      );
+      return rows[0] || {};
+    },
+    async userBreakdown(userId) {
+      const { rows } = await pool.query(
+        `select
+           c.tool,
+           c.model,
+           c.effort,
+           count(*)::int as runs,
+           count(*) filter (where c.outcome = 'pass' and c.rework = 0)::int as first_try_pass,
+           coalesce(sum(c.cost_usd), 0) as spend_usd,
+           coalesce(sum(c.rework), 0)::int as rework
+         from contributions c
+         join user_keys uk on uk.key_id = c.key_id
+         where uk.user_id = $1
+         group by c.tool, c.model, c.effort
+         order by count(*) desc, c.tool, c.model, c.effort`,
+        [userId]
+      );
+      return rows;
+    },
+    async recentContributions(userId, limit) {
+      const { rows } = await pool.query(
+        `select c.*, k.handle from contributions c
+         join user_keys uk on uk.key_id = c.key_id
+         join keys k on k.id = c.key_id
+         where uk.user_id = $1
+         order by c.at desc, c.id
+         limit $2`,
+        [userId, limit]
+      );
+      return rows;
+    },
     async claimKey(userId, keyId) {
       await pool.query(
         'insert into user_keys (user_id, key_id) values ($1, $2) on conflict do nothing',
@@ -421,6 +480,14 @@ function pageFromStore(store, filters) {
       return renderPage({ rows, provisional, filters, options, generatedAt: new Date().toISOString() });
     }
   );
+}
+
+// The public page keeps its own filters. renderPage still targets `/user/`, so
+// the two links that go with the filter form are moved to the new path.
+async function leaderboardPage(store, filters) {
+  return (await pageFromStore(store, filters))
+    .replaceAll('action="/user/"', 'action="/leaderboard"')
+    .replaceAll('href="/user/"', 'href="/leaderboard"');
 }
 
 function panel(title, body) {
@@ -558,6 +625,15 @@ function dashboardMain(userRow, rows) {
 }
 
 let settingsTemplate = null;
+let boardTemplate = null;
+
+function readBoardTemplate() {
+  if (!boardTemplate) {
+    boardTemplate = fs.readFileSync(path.join(PUBLIC_DIR, 'user', 'board.html'), 'utf8');
+  }
+  return boardTemplate;
+}
+
 function settingsShell({ state, handle, main, signedOut }) {
   if (!settingsTemplate) {
     settingsTemplate = fs.readFileSync(path.join(PUBLIC_DIR, 'user', 'settings.html'), 'utf8');
@@ -612,9 +688,37 @@ function createServer({
 
       if (req.method === 'GET' && url.pathname === '/') return redirect(res, '/user/');
 
-      if (req.method === 'GET' && (url.pathname === '/user/' || url.pathname === '/user')) {
+      if (req.method === 'GET' && (url.pathname === '/leaderboard/' || url.pathname === '/leaderboard')) {
+        if (url.pathname.endsWith('/')) return redirect(res, '/leaderboard');
         const filters = parseFilters(url.searchParams);
-        return sendHtml(res, 200, await pageFromStore(store, filters));
+        return sendHtml(res, 200, await leaderboardPage(store, filters));
+      }
+
+      if (req.method === 'GET' && (url.pathname === '/user/' || url.pathname === '/user')) {
+        if (url.pathname === '/user') return redirect(res, '/user/');
+        const template = readBoardTemplate();
+        let signedIn = null;
+        try {
+          signedIn = await auth.sessionUser(req, store, secret, now());
+        } catch (err) {
+          process.stderr.write(`roostr-web: board session lookup failed: ${err && err.message ? err.message : err}\n`);
+          return sendHtml(res, 200, renderUser.renderError({ template, userRow: { handle: 'unknown' } }));
+        }
+        if (!signedIn) {
+          return sendHtml(
+            res,
+            200,
+            renderUser.renderSignedOut({ template, expired: url.searchParams.get('expired') === '1' })
+          );
+        }
+        let data;
+        try {
+          data = await userBoard.load(store, signedIn.id);
+        } catch (err) {
+          process.stderr.write(`roostr-web: board data failed: ${err && err.message ? err.message : err}\n`);
+          return sendHtml(res, 200, renderUser.renderError({ template, userRow: signedIn }));
+        }
+        return sendHtml(res, 200, renderUser.renderSignedIn({ template, userRow: signedIn, data }));
       }
 
       if (req.method === 'GET' && url.pathname === '/api/leaderboard') {
@@ -901,8 +1005,19 @@ function createServer({
         return asset('settings.js', 'text/javascript; charset=utf-8', req, res);
       }
 
+      if (url.pathname === '/user/board.css') {
+        return asset('board.css', 'text/css; charset=utf-8', req, res);
+      }
+
+      if (url.pathname === '/user/board.js') {
+        return asset('board.js', 'text/javascript; charset=utf-8', req, res);
+      }
+
       const known = [
         '/user/',
+        '/user',
+        '/leaderboard',
+        '/leaderboard/',
         '/user/settings',
         '/api/leaderboard',
         '/api/healthz',
@@ -921,6 +1036,8 @@ function createServer({
         '/api/user/display-name',
         '/api/user/github',
         '/style.css',
+        '/user/board.css',
+        '/user/board.js',
         '/auth/verify',
       ];
       if (known.includes(url.pathname)) return sendText(res, 405, 'method not allowed');

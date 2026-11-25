@@ -1,6 +1,7 @@
 # roostr public leaderboard
 
-Read-only model leaderboard at `/user/`, signed contribution ingest at
+Read-only model leaderboard at `/leaderboard`, the signed-in personal board at
+`/user/`, signed contribution ingest at
 `/api/contribute`. Contract: `docs/orchestration/public-routing-contract.md`.
 
 ## Local run
