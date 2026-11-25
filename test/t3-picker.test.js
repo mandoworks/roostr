@@ -80,12 +80,12 @@ describe('recommend payload', () => {
     ]);
   });
 
-  it('defaults a selected t3 pick to the first provider, its first model and the mapped effort', () => {
+  it('defaults a selected t3 pick to the preferred provider, its first model and the mapped effort', () => {
     const rec = bridge.recommend('do it', 'feature', deps({ selectedTool: 't3' }));
     assert.equal(rec.recommended.tool, 't3');
-    assert.equal(rec.recommended.t3Provider, 'codex');
-    assert.equal(rec.recommended.model, 'gpt-a');
-    assert.deepEqual(rec.recommended.t3Options, ['reasoningEffort=medium']);
+    assert.equal(rec.recommended.t3Provider, 'antigravity');
+    assert.equal(rec.recommended.model, 'gemini-high');
+    assert.deepEqual(rec.recommended.t3Options, []);
   });
 
   it('uses the claudeAgent effort option and keeps antigravity option-free', () => {

@@ -128,11 +128,37 @@ function optionsFor(provider, model) {
 
 // The provider/model/option catalog a picker can render. Never throws: a
 // missing or partial manifest is simply an empty driver list.
+// OpenCode is a T3 driver but is absent from the manifest until its card is
+// opened, so its models come from the local opencode config instead. The model
+// ids carry their provider prefix, and Roostr's own opencode config already
+// holds the Experiential key, so no separate credential is needed for t3.
+function opencodeModels(options = {}) {
+  const bin = options.opencodeBinPath || 'opencode';
+  let out;
+  try {
+    out = require('child_process').execFileSync(bin, ['models'], { timeout: 1500, encoding: 'utf8' });
+  } catch {
+    return [];
+  }
+  const seen = new Set();
+  const models = [];
+  for (const line of String(out).split('\n')) {
+    const id = line.trim();
+    if (!id || !id.includes('/') || seen.has(id)) continue;
+    seen.add(id);
+    models.push({ slug: id, name: id, options: [] });
+    if (models.length >= 250) break;
+  }
+  return models;
+}
+
 function capabilities(options = {}) {
   const manifest = readManifest(options);
   const providers = manifest && manifest.providers;
-  if (!providers || typeof providers !== 'object' || Array.isArray(providers)) return { drivers: [] };
   const drivers = [];
+  const opencode = opencodeModels(options);
+  if (opencode.length) drivers.push({ driver: 'opencode', models: opencode });
+  if (!providers || typeof providers !== 'object' || Array.isArray(providers)) return { drivers };
   for (const driver of Object.keys(providers)) {
     const provider = providers[driver];
     if (!provider || typeof provider !== 'object') continue;
@@ -392,6 +418,7 @@ module.exports = {
   compareVersions,
   isAvailable,
   capabilities,
+  opencodeModels,
   isGitWorktree,
   buildStartArgs,
   buildSendArgs,

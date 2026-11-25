@@ -63,7 +63,7 @@ test('capabilities: reads a fixture manifest into drivers/models/options', () =>
         },
       },
     }, null, 2)}\n`);
-    assert.deepEqual(t3.capabilities({ manifestPath: file }), {
+    assert.deepEqual(t3.capabilities({ manifestPath: file, opencodeBinPath: '/nonexistent/opencode' }), {
       drivers: [
         { driver: 'codex', models: [{ slug: 'gpt-x', name: 'GPT X', options: [] }] },
         {
@@ -82,14 +82,14 @@ test('capabilities: reads a fixture manifest into drivers/models/options', () =>
 });
 
 test('capabilities: missing and partial manifests never throw', () => {
-  assert.deepEqual(t3.capabilities({ manifestPath: path.join(os.tmpdir(), 'missing-manifest.json') }), { drivers: [] });
+  assert.deepEqual(t3.capabilities({ manifestPath: path.join(os.tmpdir(), 'missing-manifest.json'), opencodeBinPath: '/nonexistent/opencode' }), { drivers: [] });
   const dir = tempDir();
   try {
     const file = path.join(dir, 'model-manifest.json');
     fs.writeFileSync(file, '{"manifest":{"providers":{"a":{"models":[{"name":"no slug"}]},"b":null}}}');
-    assert.deepEqual(t3.capabilities({ manifestPath: file }), { drivers: [{ driver: 'a', models: [] }] });
+    assert.deepEqual(t3.capabilities({ manifestPath: file, opencodeBinPath: '/nonexistent/opencode' }), { drivers: [{ driver: 'a', models: [] }] });
     fs.writeFileSync(file, 'not json at all');
-    assert.deepEqual(t3.capabilities({ manifestPath: file }), { drivers: [] });
+    assert.deepEqual(t3.capabilities({ manifestPath: file, opencodeBinPath: '/nonexistent/opencode' }), { drivers: [] });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -294,7 +294,7 @@ test('t3 capabilities CLI: text points at Settings > Providers, json is structur
       manifest: { providers: { claude: { profiles: {}, models: [{ slug: 'm', name: 'M' }] } } },
     }));
     const streams = io();
-    assert.equal(await t3.main(['capabilities'], { ...streams, probe: async () => true, manifestPath: file }), 0);
+    assert.equal(await t3.main(['capabilities'], { ...streams, probe: async () => true, manifestPath: file, opencodeBinPath: '/nonexistent/opencode' }), 0);
     assert.match(streams.out, /Settings > Providers/);
     assert.match(streams.out, /disabled for project/);
     assert.match(streams.out, /claude/);
@@ -302,7 +302,7 @@ test('t3 capabilities CLI: text points at Settings > Providers, json is structur
 
     const streams2 = io();
     t3.resetAvailabilityCache();
-    assert.equal(await t3.main(['capabilities', '--json'], { ...streams2, probe: async () => false, manifestPath: file }), 0);
+    assert.equal(await t3.main(['capabilities', '--json'], { ...streams2, probe: async () => false, manifestPath: file, opencodeBinPath: '/nonexistent/opencode' }), 0);
     const doc = JSON.parse(streams2.out);
     assert.equal(doc.available, false);
     assert.equal(doc.drivers[0].driver, 'claude');
@@ -382,4 +382,18 @@ test('runner main: an old t3 is refused with an upgrade note', async () => {
   });
   assert.equal(code, 2);
   assert.match(streams.err, /older than the supported 0\.1\.12; run t3 update/);
+});
+
+test('capabilities: the opencode driver is prepended from the local model list', () => {
+  const dir = tempDir();
+  try {
+    const bin = path.join(dir, 'opencode');
+    fs.writeFileSync(bin, '#!/bin/sh\nprintf "explabs/a:free\\nopenai/b\\n"');
+    fs.chmodSync(bin, 0o755);
+    const caps = t3.capabilities({ manifestPath: path.join(dir, 'none.json'), opencodeBinPath: bin });
+    assert.equal(caps.drivers[0].driver, 'opencode');
+    assert.deepEqual(caps.drivers[0].models.map((m) => m.slug), ['explabs/a:free', 'openai/b']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -830,10 +830,30 @@ function t3EffortOptions(provider, effort) {
   return [`${id}=${effort}`];
 }
 
+const T3_PROVIDER_ORDER = ['opencode', 'antigravity', 'claudeAgent', 'codex'];
+const T3_MODEL_PREFERENCE = {
+  opencode: [
+    'explabs/deepseek-v4.1-flash-uncensored-fast:free',
+    'explabs/deepseek-v4.1-flash',
+    'explabs/deepseek-v4.1-flash-1017',
+    'explabs/glm-5.3-flash-uncensored',
+  ],
+};
+
 function t3DefaultPick(providers, effort) {
-  const first = Array.isArray(providers) ? providers[0] : null;
+  if (!Array.isArray(providers) || !providers.length) return null;
+  const rank = (p) => {
+    const at = T3_PROVIDER_ORDER.indexOf(p && p.provider);
+    return at === -1 ? T3_PROVIDER_ORDER.length : at;
+  };
+  const ordered = providers.slice().sort((a, b) => rank(a) - rank(b));
+  const first = ordered[0];
   if (!first || !first.provider) return null;
-  const model = Array.isArray(first.models) ? first.models[0] : null;
+  const models = Array.isArray(first.models) ? first.models : [];
+  const preferred = (T3_MODEL_PREFERENCE[first.provider] || [])
+    .map((slug) => models.find((m) => m && m.slug === slug))
+    .find(Boolean);
+  const model = preferred || models[0] || null;
   return {
     provider: first.provider,
     model: model ? model.slug : null,
