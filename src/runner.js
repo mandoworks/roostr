@@ -18,6 +18,7 @@ const fileState = require('./state');
 const ram = require('./ram');
 const t3 = require('./t3');
 const t3remote = require('./t3remote');
+const t3mcp = require('./t3mcp');
 
 const KINDS = ['opencode', 'kilo', 'claude', 'agy', 't3', 'custom'];
 const LOG_DIR_ENV = ['ROOSTR_STATE_DIR', 'CREW_BOARD_STATE_DIR'];
@@ -108,7 +109,18 @@ function buildRunnerCommand(kind, opts = {}) {
           branch: opts.branch,
           json: true,
         });
-      if (remote) return t3remote.sshInvocation(threadArgs, opts.remote);
+      if (remote) {
+        // An MCP launch already returned a thread, so the worker is the local
+        // poller that prints the tail and exits on the thread's final status.
+        if (opts.mcpThread && opts.mcpThread.threadId) {
+          return t3mcp.threadInvocation({
+            threadId: opts.mcpThread.threadId,
+            options: opts.mcpOptions || {},
+            lines: 200,
+          });
+        }
+        return t3remote.sshInvocation(threadArgs, opts.remote);
+      }
       bin = t3.resolveBin(opts);
       args.push(...threadArgs);
       break;
@@ -252,6 +264,42 @@ async function spawnHeadless(opts = {}, deps = {}) {
     opts = { ...opts, remote };
   }
 
+  // MCP is tried only for a mac placement, only when the stored transport says
+  // so, and only when the token file is readable. A failed call falls back to
+  // ssh exactly once and the reason is kept for the row and the log.
+  let transport = 'ssh';
+  let transportFallback = null;
+  let mcpThread = null;
+  let mcpOptions = null;
+  if (placement === 'mac' && kind === 't3') {
+    const choice = opts.transport === 'mcp' || opts.transport === 'ssh'
+      ? { transport: opts.transport, reason: opts.transportReason || `transport is ${opts.transport}` }
+      : t3remote.transportFor(opts.remote || opts);
+    if (choice.transport === 'mcp') {
+      mcpOptions = t3remote.mcpOptions(remote, { fetch: (deps && deps.mcpFetch) || opts.mcpFetch });
+      try {
+        const launched = opts.session
+          ? await t3mcp.send(opts.session, opts.task, mcpOptions)
+          : await t3mcp.launch({
+            project: rowCwd,
+            title: id,
+            provider: opts.t3Provider,
+            model: opts.model,
+            task: opts.task,
+            option: opts.t3Options,
+          }, mcpOptions);
+        mcpThread = { threadId: opts.session || launched.threadId, link: (launched && launched.link) || null };
+        transport = 'mcp';
+      } catch (e) {
+        transport = 'ssh';
+        transportFallback = e && e.message ? e.message : String(e);
+        remote = { ...remote, transport: 'ssh' };
+        opts = { ...opts, remote };
+      }
+    }
+  }
+  if (transport === 'mcp') opts = { ...opts, mcpThread, mcpOptions };
+
   let built;
   try {
     built = buildRunnerCommand(kind, opts);
@@ -274,6 +322,13 @@ async function spawnHeadless(opts = {}, deps = {}) {
     fs.chmodSync(logFile, 0o600);
   } catch {
     // Non-POSIX filesystems have no chmod.
+  }
+  if (transportFallback) {
+    try {
+      fs.writeSync(logFd, `${when} roostr: mcp unavailable (${transportFallback}); using ssh\n`);
+    } catch {
+      // The log line is advisory.
+    }
   }
 
   const exitFile = `${logFile}.exit`;
@@ -326,15 +381,16 @@ async function spawnHeadless(opts = {}, deps = {}) {
   // T3 prints its JSON only when the run ends, so the thread id is found by the
   // unique title instead. This is bounded: a start that never registers a
   // thread still returns, and refresh retries by title later.
-  let threadId = null;
-  let threadLink = null;
-  if (kind === 't3' && !opts.session) {
+  let threadId = mcpThread ? mcpThread.threadId : null;
+  let threadLink = mcpThread ? mcpThread.link : null;
+  if (kind === 't3' && !opts.session && !mcpThread) {
     for (let attempt = 0; attempt < 8 && !threadId; attempt++) {
       if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 250));
       const found = await t3.findThreadByTitle(id, {
         cwd: opts.cwd,
         remote: remote || undefined,
         execFile: deps.execFile,
+        fetch: deps.mcpFetch,
       });
       if (found && found.id) {
         threadId = found.id;
@@ -362,6 +418,11 @@ async function spawnHeadless(opts = {}, deps = {}) {
     placement,
     placementReason: opts.placementReason || null,
     remoteHost: remote ? remote.sshHost : null,
+    transport,
+    transportFallback,
+    mcpUrl: transport === 'mcp' ? remote.mcpUrl : null,
+    environmentId: transport === 'mcp' ? (remote.environmentId || null) : null,
+    tokenFile: transport === 'mcp' ? (remote.tokenFile || null) : null,
     localCwd: remote ? spawnCwd : null,
     model: opts.model || null,
     effort: opts.effort || null,
@@ -511,9 +572,28 @@ async function refreshHeadless(options = {}) {
     // detaches and the server-side turn keeps going. Status is authoritative.
     // A mac row has no local state, so both lookups go back through ssh.
     if (w.kind === 't3') {
-      const remoteOpts = w.remoteHost
-        ? { remote: t3remote.settings({ t3Remote: { sshHost: w.remoteHost } }) }
-        : {};
+      let remoteOpts = {};
+      if (w.remoteHost) {
+        remoteOpts = {
+          remote: t3remote.settings({
+            t3Remote: {
+              sshHost: w.remoteHost,
+              transport: w.transport || 'ssh',
+              mcpUrl: w.mcpUrl || '',
+              environmentId: w.environmentId || '',
+              tokenFile: w.tokenFile || '',
+            },
+          }),
+          onFallback: (note) => {
+            remoteOpts.remote = { ...remoteOpts.remote, transport: 'ssh' };
+            if (w.transport === 'ssh') return;
+            w.transport = 'ssh';
+            w.transportFallback = note.error || note.reason;
+            changed = true;
+          },
+          fetch: options.mcpFetch,
+        };
+      }
       let threadId = w.session;
       if (!threadId) {
         const found = await t3.findThreadByTitle(w.id, { cwd: w.cwd, ...remoteOpts });
@@ -769,6 +849,26 @@ async function main(argv = [], options = {}) {
       err.write('roostr run: t3 remote needs sshHost (set ROOSTR_T3_REMOTE_HOST or config t3Remote.sshHost)\n');
       return 2;
     }
+    // An explicit mcp transport is health-checked first. A failure is reported
+    // and the run continues over ssh, so the fallback is never silent.
+    const choice = t3remote.transportFor(remoteSettings);
+    if (choice.transport === 'mcp') {
+      const h = await t3mcp.health(t3remote.mcpOptions(remoteSettings, { fetch: options.mcpFetch }));
+      if (h.ok) {
+        o.transport = 'mcp';
+        o.transportReason = 'mcp';
+      } else {
+        o.transport = 'ssh';
+        o.transportReason = h.error;
+        err.write(`roostr run: mcp unavailable (${h.error}); using ssh\n`);
+      }
+    } else {
+      o.transport = 'ssh';
+      if (remoteSettings.transport === 'mcp') {
+        o.transportReason = choice.reason;
+        err.write(`roostr run: mcp requested but ${choice.reason}; using ssh\n`);
+      }
+    }
     const detail = await t3remote.probeDetail({ ...options, t3Remote: remoteSettings });
     if (!detail.online) {
       err.write(`roostr run: mac offline${detail.stderr ? `: ${detail.stderr}` : ''}\n`);
@@ -784,7 +884,7 @@ async function main(argv = [], options = {}) {
       err.write(`roostr run: remote t3 ${sup.version} is older than the supported ${sup.min}; run t3 update on the Mac\n`);
       return 2;
     }
-    o.remote = remoteSettings;
+    o.remote = { ...remoteSettings, transport: o.transport };
   } else if (o.kind === 't3') {
     if (!(await t3.isAvailable(options))) {
       err.write('roostr run: t3 is not available (install T3 Code or set T3_BIN_PATH)\n');

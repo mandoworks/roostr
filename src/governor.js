@@ -226,6 +226,17 @@ function lookupProcess(table, pid) {
   return null;
 }
 
+// Stop the server-side thread behind a reaped MCP row. The token is read from
+// the row's file path, so no secret is stored on the row.
+function stopMcpThread(record) {
+  const t3mcp = require('./t3mcp');
+  return t3mcp.stop(record.session, {
+    mcpUrl: record.mcpUrl,
+    environmentId: record.environmentId,
+    tokenFile: record.tokenFile,
+  });
+}
+
 // Swapy safety rule: verify the pid and command match the registry record and
 // the live process table before sending SIGTERM. On a match, log the close and
 // mark the worker failed.
@@ -253,6 +264,18 @@ function reapWorker(opts = {}) {
 
   const kill = typeof opts.killImpl === 'function' ? opts.killImpl : process.kill.bind(process);
   kill(pid, 'SIGTERM');
+
+  // A mac MCP row's pid is the local poller, so killing it does not stop the
+  // server-side thread. Stop the thread too, best effort and never awaited: the
+  // reaper is synchronous and a slow MCP call must not hold the tick.
+  if (record.transport === 'mcp' && record.session) {
+    const stopThread = typeof opts.stopThread === 'function' ? opts.stopThread : stopMcpThread;
+    try {
+      Promise.resolve(stopThread(record)).catch(() => {});
+    } catch {
+      // A stop failure never undoes the kill.
+    }
+  }
 
   registry.appendClosedSession({
     id,

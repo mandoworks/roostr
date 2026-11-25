@@ -13,6 +13,7 @@ const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
 const t3remote = require('./t3remote');
+const t3mcp = require('./t3mcp');
 
 const PROBE_TIMEOUT_MS = 500;
 const MIN_VERSION = '0.1.12';
@@ -268,11 +269,45 @@ function projectPath(opts = {}) {
   return opts.remote ? t3remote.mapCwd(cwd, opts.remote) : cwd;
 }
 
+// MCP is only used when a remote settings object says so and the token file is
+// there. A lookup or status failure falls back to ssh once and tells the caller
+// through opts.onFallback, so a row can record it.
+function transportChoice(opts = {}) {
+  if (!opts.remote) return { transport: 'ssh', reason: 'local' };
+  return t3remote.transportFor(opts.remote);
+}
+
+function mcpConn(opts = {}) {
+  const conn = t3remote.mcpOptions(opts.remote || {}, opts);
+  conn.fetch = opts.fetch || opts.mcpFetch;
+  if (opts.timeoutMs) conn.timeoutMs = opts.timeoutMs;
+  return conn;
+}
+
+function noteFallback(opts, choice, error) {
+  if (typeof opts.onFallback !== 'function') return;
+  try {
+    opts.onFallback({ reason: choice.reason, error: error && error.message ? error.message : String(error), transport: 'ssh' });
+  } catch {
+    // The note is advisory.
+  }
+}
+
 // Find the thread whose title is the Roostr worker id. Titles are unique enough
 // because the id is, and this avoids parsing a JSON that a `--wait` run only
 // prints at the end.
 async function findThreadByTitle(title, opts = {}) {
   if (!title) return null;
+  const choice = transportChoice(opts);
+  if (choice.transport === 'mcp') {
+    try {
+      const rows = await t3mcp.list(mcpConn(opts));
+      const row = rows.find((r) => r && r.title === title);
+      return row ? { id: row.id, link: row.link || null } : null;
+    } catch (e) {
+      noteFallback(opts, choice, e);
+    }
+  }
   const { bin, args } = invocation(
     ['thread', 'list', '--project', projectPath(opts), '--json'],
     opts,
@@ -288,6 +323,14 @@ async function findThreadByTitle(title, opts = {}) {
 // Current state of one thread, for refresh and reconciliation.
 async function threadStatus(threadId, opts = {}) {
   if (!threadId) return null;
+  const choice = transportChoice(opts);
+  if (choice.transport === 'mcp') {
+    try {
+      return await t3mcp.status(String(threadId), mcpConn(opts));
+    } catch (e) {
+      noteFallback(opts, choice, e);
+    }
+  }
   const { bin, args } = invocation(['thread', 'show', String(threadId), '--json'], opts);
   const doc = await runJson(bin, args, opts.timeoutMs || 3000, opts.execFile);
   const thread = doc && doc.thread ? doc.thread : null;
