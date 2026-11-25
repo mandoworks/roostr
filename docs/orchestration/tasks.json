@@ -734,7 +734,7 @@
       "kind": "feature",
       "brief": "docs/orchestration/tasks/pkg-p5-public-number-integrity.md",
       "report": "docs/orchestration/reports/pkg-p5-public-number-integrity.md",
-      "status": "pending",
+      "status": "working",
       "tool": "opencode",
       "effort": "low",
       "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
@@ -759,7 +759,7 @@
       "kind": "tooling",
       "brief": "docs/orchestration/tasks/pkg-p5-approval-role-cli.md",
       "report": "docs/orchestration/reports/pkg-p5-approval-role-cli.md",
-      "status": "pending",
+      "status": "working",
       "tool": "opencode",
       "effort": "low",
       "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
@@ -782,7 +782,7 @@
       "kind": "feature",
       "brief": "docs/orchestration/tasks/pkg-p5-ops-hardening.md",
       "report": "docs/orchestration/reports/pkg-p5-ops-hardening.md",
-      "status": "pending",
+      "status": "working",
       "tool": "opencode",
       "effort": "low",
       "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
@@ -805,7 +805,7 @@
       "kind": "feature",
       "brief": "docs/orchestration/tasks/pkg-p5-accessibility.md",
       "report": "docs/orchestration/reports/pkg-p5-accessibility.md",
-      "status": "pending",
+      "status": "working",
       "tool": "opencode",
       "effort": "low",
       "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
@@ -824,6 +824,31 @@
       ],
       "depends_on": [
         "pkg-p4-model-pages"
+      ]
+    },
+    {
+      "id": "pkg-p5-worker-first-tui",
+      "title": "Rewrite the TUI in worker language and drop pane-era flow",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p5-worker-first-tui.md",
+      "report": "docs/orchestration/reports/pkg-p5-worker-first-tui.md",
+      "status": "pending",
+      "tool": "opencode",
+      "effort": "medium",
+      "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash"
+      ],
+      "owns": [
+        "src/board/render.js",
+        "src/board/views.js",
+        "src/board/model.js",
+        "src/board/index.js",
+        "test/worker-first-tui.test.js",
+        "docs/orchestration/reports/pkg-p5-worker-first-tui.md"
+      ],
+      "depends_on": [
+        "pkg-p4-active-sessions"
       ]
     }
   ]
