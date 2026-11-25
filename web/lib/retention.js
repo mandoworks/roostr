@@ -41,7 +41,7 @@ const COUNT_SQL =
 const FOLD_SQL = `
   insert into model_folds
     (tool, model, effort, runs, first_try_pass, anomaly_runs, cost_runs,
-     cost_sum, verified_runs, github_logins, first_at, last_at, folded_through)
+     cost_passes, cost_sum, verified_runs, github_logins, first_at, last_at, folded_through)
   select
     c.tool,
     c.model,
@@ -50,6 +50,7 @@ const FOLD_SQL = `
     count(*) filter (where c.outcome = 'pass' and c.rework = 0)::int,
     count(*) filter (where c.anomaly)::int,
     count(c.cost_usd)::int,
+    count(*) filter (where c.cost_usd is not null and c.outcome = 'pass' and c.rework = 0)::int,
     coalesce(sum(c.cost_usd), 0),
     count(*) filter (where k.verified)::int,
     coalesce((
@@ -73,6 +74,7 @@ const FOLD_SQL = `
     first_try_pass = model_folds.first_try_pass + excluded.first_try_pass,
     anomaly_runs = model_folds.anomaly_runs + excluded.anomaly_runs,
     cost_runs = model_folds.cost_runs + excluded.cost_runs,
+    cost_passes = model_folds.cost_passes + excluded.cost_passes,
     cost_sum = model_folds.cost_sum + excluded.cost_sum,
     verified_runs = model_folds.verified_runs + excluded.verified_runs,
     github_logins = (

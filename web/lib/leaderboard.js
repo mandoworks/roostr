@@ -47,6 +47,7 @@ function emptyGroup(raw) {
     first_try_pass: 0,
     anomaly_runs: 0,
     cost_runs: 0,
+    cost_passes: 0,
     total_cost_usd: 0,
     verified_runs: 0,
     last_at: null,
@@ -67,6 +68,7 @@ function addInto(byKey, raw) {
   group.first_try_pass += int(raw.first_try_pass);
   group.anomaly_runs += int(raw.anomaly_runs);
   group.cost_runs += int(raw.cost_runs);
+  group.cost_passes += int(raw.cost_passes);
   group.total_cost_usd += number(raw.total_cost_usd);
   group.verified_runs += int(raw.verified_runs);
   group.last_at = laterIso(group.last_at, raw.last_at || null);
@@ -90,6 +92,8 @@ function buildRow(raw, minRuns) {
   const firstTryPass = Math.min(runs, int(raw.first_try_pass));
   const totalCost = number(raw.total_cost_usd);
   const costRuns = int(raw.cost_runs);
+  let costPasses = Number.isFinite(Number(raw.cost_passes)) ? int(raw.cost_passes) : 0;
+  if (!costPasses && runs && costRuns) costPasses = Math.round((firstTryPass * costRuns) / runs);
   const verifiedRuns = Math.min(runs, int(raw.verified_runs));
   const anomalyRuns = Math.min(runs, int(raw.anomaly_runs));
 
@@ -101,7 +105,7 @@ function buildRow(raw, minRuns) {
     firstTryPass,
     passRate: runs ? round(firstTryPass / runs, 4) : 0,
     avgCostUsd: costRuns ? round(totalCost / costRuns, 6) : null,
-    costPerPass: firstTryPass && costRuns ? round(totalCost / firstTryPass, 6) : null,
+    costPerPass: costPasses ? round(totalCost / costPasses, 6) : null,
     verifiedShare: runs ? round(verifiedRuns / runs, 3) : 0,
     anomalyRuns,
     githubLogins: githubLogins(raw.github_logins),
@@ -111,8 +115,21 @@ function buildRow(raw, minRuns) {
   };
 }
 
+// Wilson lower bound (95%) so small perfect samples cannot outrank large ones.
+function wilsonLow(pass, runs) {
+  if (!runs) return 0;
+  const p = Math.min(1, Math.max(0, pass / runs));
+  const z = 1.96;
+  const denom = 1 + (z * z) / runs;
+  const centre = p + (z * z) / (2 * runs);
+  const margin = z * Math.sqrt((p * (1 - p) + (z * z) / (4 * runs)) / runs);
+  return Math.max(0, (centre - margin) / denom);
+}
+
 function compareRows(a, b) {
-  if (a.passRate !== b.passRate) return b.passRate - a.passRate;
+  const aLow = wilsonLow(a.firstTryPass, a.runs);
+  const bLow = wilsonLow(b.firstTryPass, b.runs);
+  if (aLow !== bLow) return bLow - aLow;
   const aCost = a.costPerPass === null ? Infinity : a.costPerPass;
   const bCost = b.costPerPass === null ? Infinity : b.costPerPass;
   if (aCost !== bCost) return aCost - bCost;

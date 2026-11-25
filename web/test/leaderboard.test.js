@@ -54,7 +54,7 @@ test('confidence thresholds match the local stats', () => {
   assert.equal(confidenceFor(10), 'high');
 });
 
-test('ranking is pass rate desc, then cost per pass asc, then runs desc', () => {
+test('ranking is Wilson lower bound desc, then cost per pass asc, then runs desc', () => {
   const { rows } = rank(
     [
       raw({ model: 'a', first_try_pass: 10, total_cost_usd: 5 }),
@@ -64,7 +64,7 @@ test('ranking is pass rate desc, then cost per pass asc, then runs desc', () => 
     ],
     { minRuns: 0 }
   );
-  assert.deepEqual(rows.map((r) => r.model), ['b', 'c', 'd', 'a']);
+  assert.deepEqual(rows.map((r) => r.model), ['b', 'd', 'c', 'a']);
   assert.deepEqual(rows.map((r) => r.rank), [1, 2, 3, 4]);
 });
 
@@ -237,4 +237,21 @@ test('a down database makes health a 503', async () => {
   } finally {
     server.close();
   }
+});
+
+test('cost per pass divides by costed passes, not every pass', () => {
+  const row = buildRow({
+    tool: 't', model: 'm', effort: 'low', runs: 10, first_try_pass: 10,
+    cost_runs: 5, cost_passes: 5, total_cost_usd: 5, anomaly_runs: 0,
+    verified_runs: 0, github_logins: [],
+  }, 0);
+  assert.equal(row.costPerPass, 1);
+});
+
+test('a large perfect sample outranks a small perfect one', () => {
+  const { rows } = rank([
+    raw({ model: 'small', runs: 5, first_try_pass: 5 }),
+    raw({ model: 'large', runs: 200, first_try_pass: 200 }),
+  ], { minRuns: 0 });
+  assert.deepEqual(rows.map((r) => r.model), ['large', 'small']);
 });
