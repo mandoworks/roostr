@@ -253,9 +253,21 @@ async function collect(opts, mem) {
     const c = crewFor(null);
     if (c) trust[c.file] = c.hash;
   }
+  // Registry workers carry no workspace id, so scope them by the directories
+  // of the board's own workspace. Orchestrators stay visible in every scope.
+  let registryRows = readRegistry();
+  if (ws) {
+    const dirs = [...new Set(snap.panes.filter((p) => p && p.workspace_id === ws && p.cwd).map((p) => p.cwd))];
+    registryRows = registryRows.filter((w) => {
+      if (!w) return false;
+      if (w.role === 'orchestrator') return true;
+      const cwd = String(w.cwd || '');
+      return dirs.some((d) => cwd === d || cwd.startsWith(d.endsWith('/') ? d : `${d}/`));
+    });
+  }
   const model = _model.buildModel({
     snap, agents, screens, reports, events, rss, crewFor, mem, now, budget: opts.budget, trust, tagScope: opts.tagScope,
-    registry: readRegistry(), hostMem: readHostMem(), herdrOnline, sort: opts.sort, showArchived: Boolean(opts.showArchived),
+    registry: registryRows, hostMem: readHostMem(), herdrOnline, sort: opts.sort, showArchived: Boolean(opts.showArchived),
   });
   if (opts.live) {
     for (const a of agents) {
