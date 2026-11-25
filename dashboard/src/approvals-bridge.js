@@ -7,15 +7,21 @@
 // Chicken-Grill escalation call. It is fully dependency-injected so it can be
 // tested without the network or a real grilld.
 
+const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
+const crypto = require('node:crypto');
 
 const approvals = require('../../src/approvals');
 const approvalSuggestions = require('../../src/approval-suggestions');
 const { sendPioRelayMessage } = require('./muse');
 
 const GRILLD_DEFAULT = 'http://127.0.0.1:7433';
+const TOKEN_FILE_DEFAULT = path.join(os.homedir(), '.chicken-grill', 'token');
 const PUSH_TIMEOUT_MS = 5000;
-const RELAY_TIMEOUT_MS = 5000;
+const GRILL_TIMEOUT_MS = 10000;
+const GRILL_TITLE_MAX = 140;
+const GRILL_COOKED_STATUSES = new Set(['cooked', 'fully_cooked', 'complete', 'completed', 'done']);
 
 function trimBase(url) {
   return String(url || '').replace(/\/+$/, '');
@@ -26,10 +32,141 @@ function summarizeCommand(command) {
   return String(command || '');
 }
 
+function truncate(text, max) {
+  const value = String(text || '');
+  return value.length <= max ? value : value.slice(0, max);
+}
+
+// Compact brief only: the approval's own fields, never a prompt or diff blob.
+function buildContextPack(approval) {
+  const summary = approval.context && approval.context.summary
+    ? String(approval.context.summary).trim()
+    : '';
+  return [
+    `Approval ${approval.id} filed by ${approval.agentId} (owner ${approval.owner}) on ${approval.host}.`,
+    `Risk class: ${approval.riskClass}. Requested: ${approval.requestedAt}. Expires: ${approval.expiresAt}.`,
+    summary ? `Approval context: ${truncate(summary, 1000)}` : 'Approval context: none supplied.',
+  ].join('\n');
+}
+
+// Map one approval onto a Chicken-Grill GrillRequest. Kept pure so the map is
+// testable without the network and so the schema stays in one place.
+function buildGrillRequest(approval, { callbackUrl, callbackSecret }) {
+  const command = summarizeCommand(approval.command) || '(no command)';
+  const contextSummary = approval.context && approval.context.summary
+    ? String(approval.context.summary).trim()
+    : '';
+  const whyItMatters = [
+    `Action: ${approval.action}.`,
+    `Command: ${command}.`,
+    `CWD: ${approval.cwd}.`,
+    `Risk: ${approval.riskClass} on ${approval.host}.`,
+    contextSummary ? `Context: ${truncate(contextSummary, 500)}` : '',
+  ].filter(Boolean).join(' ');
+
+  return {
+    schema_version: '1.0.0',
+    request_id: `roostr:${approval.id}`,
+    title: truncate(`Approval: ${approval.action}`, GRILL_TITLE_MAX),
+    namespace: 'roostr/approvals',
+    branch: 'main',
+    agent_harness: 'roostr',
+    agent_model: 'frontier',
+    priority: 'normal',
+    goal_summary: [
+      `Escalate approval ${approval.id} to a pre-approval grill: ${approval.action}.`,
+      `Command: ${command}.`,
+      `CWD: ${approval.cwd}.`,
+      contextSummary ? `Approval context: ${truncate(contextSummary, 500)}.` : '',
+    ].filter(Boolean).join(' '),
+    success_criteria: [
+      'The operator can approve or deny this exact action with the trade-offs made explicit.',
+      'Every unresolved question has a recommended answer, so approval takes one step.',
+    ],
+    non_goals: ['Implementing the action', 'Changing the command or its cwd'],
+    hard_constraints: [
+      {
+        constraint_id: 'command-verbatim',
+        rule: `The command must run exactly as shown: ${command}`,
+        source_ref: 'approval',
+        enforcement: 'must',
+      },
+      {
+        constraint_id: 'cwd-only',
+        rule: `Nothing outside the approval cwd (${approval.cwd}) may be touched.`,
+        source_ref: 'approval',
+        enforcement: 'must',
+      },
+    ],
+    decision_list: [
+      {
+        decision_id: 'approve',
+        topic: 'Approve or deny',
+        why_it_matters: whyItMatters,
+        candidate_options: ['approve', 'deny with changes'],
+        recommended_option: 'approve',
+      },
+    ],
+    context_pack: buildContextPack(approval),
+    callback_url: callbackUrl,
+    callback_secret: callbackSecret,
+    callback_meta: {
+      roostr_approval_id: approval.id,
+      roostr_agent_id: approval.agentId,
+      roostr_host: approval.host,
+      roostr_task_id: approval.agentId,
+    },
+  };
+}
+
+function readGrillToken(file) {
+  const target = file || process.env.GRILLD_TOKEN_FILE || TOKEN_FILE_DEFAULT;
+  try {
+    return fs.readFileSync(target, 'utf8').trim();
+  } catch {
+    return '';
+  }
+}
+
+function statusError(message, statusCode, extra = {}) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  Object.assign(err, extra);
+  return err;
+}
+
+function extractDetail(parsed) {
+  if (!parsed) return '';
+  const detail = parsed.detail !== undefined ? parsed.detail : parsed.error;
+  if (detail === undefined || detail === null) return '';
+  const text = typeof detail === 'string' ? detail : JSON.stringify(detail);
+  return truncate(text, 300);
+}
+
+function normalizeCallbackStatus(payload) {
+  const raw = String(payload.status || payload.lifecycle_status || '').trim().toLowerCase();
+  if (raw) return raw;
+  if (payload.event === 'session.fully_cooked') return 'cooked';
+  return '';
+}
+
+function callbackSpecPath(payload) {
+  const candidate = payload.spec_path
+    || payload.specPath
+    || payload.export_path
+    || payload.path
+    || (payload.spec && payload.spec.export_path);
+  return candidate ? String(candidate) : '';
+}
+
 function createApprovalsBridge(deps = {}) {
   const roostrStateDir = typeof deps.roostrStateDir === 'string' ? deps.roostrStateDir.trim() : '';
   const options = roostrStateDir ? { dir: roostrStateDir } : {};
   const grilldUrl = trimBase(deps.grilldUrl || process.env.GRILLD_URL || GRILLD_DEFAULT);
+  const grilldPublicUrl = trimBase(deps.grilldPublicUrl || process.env.GRILLD_PUBLIC_URL || grilldUrl);
+  const grillTokenFile = deps.grillTokenFile || process.env.GRILLD_TOKEN_FILE || TOKEN_FILE_DEFAULT;
+  const grillToken = typeof deps.grillToken === 'string' ? deps.grillToken.trim() : '';
+  const publicOrigin = trimBase(deps.publicOrigin || process.env.ROOSTR_ORIGIN || '');
   const pushUrl = deps.pushUrl || process.env.ROOSTR_PUSH_URL || '';
   const piorelayBase = deps.piorelayBase || process.env.PIORELAY_BASE || '';
   const fetchImpl = deps.fetchImpl || globalThis.fetch;
@@ -188,63 +325,118 @@ function createApprovalsBridge(deps = {}) {
   // grill the decision before approving. Passkey only (enforced by the caller).
   async function grill(id, { actor = null } = {}) {
     const item = get(id);
-    if (!item) {
-      const err = new Error(`Approval not found: ${id}`);
-      err.statusCode = 404;
-      throw err;
-    }
+    if (!item) throw statusError(`Approval not found: ${id}`, 404);
     if (item.status !== 'pending') {
-      const err = new Error(`Approval ${id} is already ${item.status}`);
-      err.statusCode = 409;
-      throw err;
+      throw statusError(`Approval ${id} is already ${item.status}`, 409);
     }
-    if (typeof fetchImpl !== 'function') {
-      const err = new Error('grilld unavailable: no fetch');
-      err.statusCode = 502;
-      throw err;
-    }
+    const token = grillToken || readGrillToken(grillTokenFile);
+    if (!token) throw statusError('grill token is not configured', 502);
+    if (typeof fetchImpl !== 'function') throw statusError('grilld unavailable: no fetch', 502);
+    if (!publicOrigin) throw statusError('approval callback origin is not configured', 502);
+
+    // A fresh per-call secret is persisted before the request so a callback
+    // that races the HTTP response still has something to verify against.
+    const callbackSecret = crypto.randomBytes(32).toString('hex');
+    const callbackUrl = `${publicOrigin}/agents/api/approvals/${encodeURIComponent(id)}/grill-callback`;
+    approvals.updateApproval(id, { grillCallbackSecret: callbackSecret }, options);
+    const requestBody = buildGrillRequest(item, { callbackUrl, callbackSecret });
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), RELAY_TIMEOUT_MS);
+    const timer = setTimeout(() => controller.abort(), GRILL_TIMEOUT_MS);
     let parsed = null;
+    let upstreamStatus = 0;
     try {
       const res = await fetchImpl(`${grilldUrl}/api/v1/sessions`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: item.action,
-          command: summarizeCommand(item.command),
-          context: item.context,
-          meta: { approvalId: item.id, agentId: item.agentId, host: item.host },
-        }),
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(requestBody),
         signal: controller.signal,
       });
+      upstreamStatus = res ? res.status : 0;
       const text = await res.text();
-      try { parsed = text ? JSON.parse(text) : null; } catch { parsed = { raw: text }; }
-      if (!res.ok) {
-        const err = new Error((parsed && parsed.error) || `grilld returned HTTP ${res.status}`);
-        err.statusCode = 502;
-        throw err;
+      try { parsed = text ? JSON.parse(text) : null; } catch { parsed = null; }
+      const empty = !text || !res.ok;
+      if (empty) {
+        const detail = extractDetail(parsed);
+        throw statusError(
+          `grilld returned HTTP ${upstreamStatus}${detail ? `: ${detail}` : ''}`,
+          502,
+          { grillStatus: upstreamStatus }
+        );
       }
     } catch (err) {
       if (err && err.statusCode) throw err;
-      const wrapped = new Error(err && err.name === 'AbortError' ? 'grilld request timed out' : (err && err.message) || 'grilld request failed');
-      wrapped.statusCode = 502;
-      throw wrapped;
+      const message = err && err.name === 'AbortError'
+        ? 'grilld request timed out'
+        : (err && err.message) || 'grilld request failed';
+      throw statusError(message, 502);
     } finally {
       clearTimeout(timer);
     }
 
-    const grillSessionId = (parsed && (parsed.id || parsed.sessionId || parsed.session_id)) || null;
-    const specPath = (parsed && (parsed.specPath || parsed.spec_path)) || null;
-    const coopBoardUrl = (parsed && (parsed.coopBoardUrl || parsed.coop_board_url || parsed.url))
-      || (grillSessionId ? `${grilldUrl}/coop/${grillSessionId}` : `${grilldUrl}/coop`);
+    const grillSessionId = (parsed && (parsed.session_id || parsed.sessionId || parsed.id)) || null;
+    if (!grillSessionId) {
+      throw statusError(`grilld returned HTTP ${upstreamStatus} without a session id`, 502);
+    }
+    const specPath = (parsed && (parsed.spec_path || parsed.specPath)) || null;
+    const grillUrl = `${grilldPublicUrl}/?session=${encodeURIComponent(grillSessionId)}`;
 
     const patched = approvals.updateApproval(id, {
       grillSessionId,
+      grillStatus: 'grilling',
       ...(specPath ? { grillSpecPath: specPath } : {}),
     }, options);
-    return { ok: true, grillSessionId, coopBoardUrl, specPath, approval: patched, actor };
+    return {
+      ok: true,
+      grillSessionId,
+      grillUrl,
+      // Kept for the existing control panel, which opens this field.
+      coopBoardUrl: grillUrl,
+      specPath,
+      approval: patched,
+      actor,
+    };
+  }
+
+  // Verify a grilld completion webhook and record only grill fields. The
+  // approval itself is never decided here: a human passkey still signs off.
+  function grillCallback(id, { rawBody, signature, payload = {}, sessionHeader = '' } = {}) {
+    const item = get(id);
+    if (!item) throw statusError(`Approval not found: ${id}`, 404);
+    const secret = item.grillCallbackSecret;
+    if (!secret || !signature) throw statusError('invalid grill signature', 401);
+
+    const provided = String(signature).replace(/^sha256=/i, '').trim().toLowerCase();
+    const body = Buffer.isBuffer(rawBody) ? rawBody : Buffer.from(String(rawBody || ''), 'utf8');
+    const expected = crypto.createHmac('sha256', secret).update(body).digest('hex');
+    const a = Buffer.from(expected, 'hex');
+    const b = Buffer.from(provided, 'hex');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      throw statusError('invalid grill signature', 401);
+    }
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      throw statusError('JSON body must be an object', 400);
+    }
+
+    const status = normalizeCallbackStatus(payload);
+    const cooked = GRILL_COOKED_STATUSES.has(status);
+    const sessionId = String(
+      payload.session_id || payload.sessionId || sessionHeader || ''
+    ).trim();
+    const specPath = callbackSpecPath(payload);
+
+    const patch = {};
+    // A repeated callback must never swap the session this approval owns.
+    if (sessionId && !item.grillSessionId) patch.grillSessionId = sessionId;
+    if (status) patch.grillStatus = status;
+    if (cooked && specPath) patch.grillSpecPath = specPath;
+    if (Object.keys(patch).length === 0) return { ok: true, approval: item, status, unchanged: true };
+
+    const patched = approvals.updateApproval(id, patch, options);
+    return { ok: true, approval: patched, status };
   }
 
   function paths() {
@@ -283,6 +475,7 @@ function createApprovalsBridge(deps = {}) {
     wait,
     decide,
     grill,
+    grillCallback,
     suggestions,
     acceptSuggestion,
     ignoreSuggestion,
@@ -292,5 +485,6 @@ function createApprovalsBridge(deps = {}) {
 
 module.exports = {
   GRILLD_DEFAULT,
+  buildGrillRequest,
   createApprovalsBridge,
 };

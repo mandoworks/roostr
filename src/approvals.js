@@ -247,6 +247,8 @@ function createApproval(input = {}, options = {}) {
     decisionNote: null,
     grillSessionId: null,
     grillSpecPath: input.grillSpecPath ? String(input.grillSpecPath) : null,
+    grillCallbackSecret: null,
+    grillStatus: null,
   };
   state.withFileLock(approvalsFile(options), () => {
     const list = expireStaleApprovals(now, options);
@@ -267,7 +269,7 @@ function updateApproval(id, patch = {}, options = {}) {
     err.statusCode = 404;
     throw err;
   }
-  const allowed = ['grillSessionId', 'grillSpecPath', 'context'];
+  const allowed = ['grillSessionId', 'grillSpecPath', 'grillCallbackSecret', 'grillStatus', 'context'];
   for (const key of allowed) {
     if (Object.prototype.hasOwnProperty.call(patch, key)) {
       list[index][key] = patch[key];

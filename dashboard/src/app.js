@@ -44,6 +44,8 @@ const { createApprovalsBridge } = require('./approvals-bridge');
 const { createModelsBridge } = require('./models-bridge');
 
 const MAX_JSON_BYTES = 64 * 1024;
+// A cooked callback can carry the whole spec record, not just the path.
+const MAX_CALLBACK_BYTES = 1024 * 1024;
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -195,6 +197,42 @@ function readJsonBody(req) {
   });
 }
 
+// The callback HMAC covers the exact bytes grilld signed, so this reader keeps
+// the Buffer instead of trimming it like readJsonBody does.
+function readRawBody(req, limit = MAX_JSON_BYTES) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    let settled = false;
+
+    req.on('data', (chunk) => {
+      if (settled) return;
+      size += chunk.length;
+      if (size > limit) {
+        settled = true;
+        const err = new Error('request body too large');
+        err.statusCode = 413;
+        reject(err);
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+
+    req.on('end', () => {
+      if (settled) return;
+      settled = true;
+      resolve(Buffer.concat(chunks));
+    });
+
+    req.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
+  });
+}
+
 function safeNextPath(rawNext) {
   if (typeof rawNext !== 'string') return '/agents/control/';
   if (!rawNext.startsWith('/agents/') || rawNext.startsWith('//') || /[\r\n\\]/.test(rawNext)) {
@@ -224,6 +262,7 @@ function createApp({ config, store, auth, herdr, rateLimiter, audit, names, fetc
   const approvalsBridge = createApprovalsBridge({
     roostrStateDir: config.roostrStateDir,
     grilldUrl: config.grilldUrl,
+    publicOrigin: config.origin,
     pushUrl: config.pushUrl,
     piorelayBase: config.piorelayBase,
     fetchImpl,
@@ -405,6 +444,7 @@ function createApp({ config, store, auth, herdr, rateLimiter, audit, names, fetc
           actorRole,
           actorHostScope: tokenHostScope || body.actorHostScope || body.hostScope,
           note: body.note,
+          grillSpecPath: body.grillSpecPath,
         });
         audit.log({
           ip: clientIp,
@@ -415,6 +455,58 @@ function createApp({ config, store, auth, herdr, rateLimiter, audit, names, fetc
         return sendJson(res, 200, { ok: true, approval: decided.approval });
       } catch (err) {
         audit.log({ ip: clientIp, action: 'approvals.decide', summary: `id=${rawId} via=${authType} err=${err.message}`, ok: false });
+        return sendJson(res, err.statusCode || 400, { error: err.message });
+      }
+    }
+
+    // Chicken-Grill completion callback. grilld posts from loopback with no
+    // session cookie, so the HMAC signature over the raw body is the auth.
+    const callbackMatch = method === 'POST'
+      && /^\/agents\/api\/approvals\/([^/]+)\/grill-callback$/.exec(pathname);
+    if (callbackMatch) {
+      const rawCallbackId = decodeSubpath(callbackMatch[1]);
+      if (rawCallbackId === null) {
+        return sendJson(res, 400, { error: 'invalid approval id' });
+      }
+      let rawBody;
+      try {
+        rawBody = await readRawBody(req, MAX_CALLBACK_BYTES);
+      } catch (err) {
+        return sendJson(res, err.statusCode || 400, { error: err.message });
+      }
+      const rawText = rawBody.toString('utf8').trim();
+      let callbackBody = {};
+      if (rawText) {
+        try {
+          callbackBody = JSON.parse(rawText);
+        } catch {
+          return sendJson(res, 400, { error: 'invalid JSON body' });
+        }
+        if (!callbackBody || typeof callbackBody !== 'object' || Array.isArray(callbackBody)) {
+          return sendJson(res, 400, { error: 'JSON body must be an object' });
+        }
+      }
+      try {
+        const callback = approvalsBridge.grillCallback(rawCallbackId, {
+          rawBody,
+          signature: req.headers['x-grill-signature'],
+          sessionHeader: req.headers['x-grill-session'],
+          payload: callbackBody,
+        });
+        audit.log({
+          ip: clientIp,
+          action: 'approvals.grill_callback',
+          summary: `id=${rawCallbackId} status=${callback.status || '-'}`,
+          ok: true,
+        });
+        return sendJson(res, 200, { ok: true, approval: callback.approval });
+      } catch (err) {
+        audit.log({
+          ip: clientIp,
+          action: 'approvals.grill_callback',
+          summary: `id=${rawCallbackId} err=${err.message}`,
+          ok: false,
+        });
         return sendJson(res, err.statusCode || 400, { error: err.message });
       }
     }
@@ -779,6 +871,7 @@ function createApp({ config, store, auth, herdr, rateLimiter, audit, names, fetc
           return sendJson(res, 200, {
             ok: true,
             grillSessionId: grilled.grillSessionId,
+            grillUrl: grilled.grillUrl,
             coopBoardUrl: grilled.coopBoardUrl,
             specPath: grilled.specPath,
             approval: grilled.approval,
