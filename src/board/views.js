@@ -2691,6 +2691,7 @@ const T3_CACHE_TTL_MS = 30 * 1000;
 const T3_EFFORT_OPTIONS = { claudeAgent: 'effort', codex: 'reasoningEffort' };
 
 let t3Availability = null; // { at, value } or null
+let t3Capabilities = null; // { at, providers } or null
 
 function lazyRequire(specifier) {
   try {
@@ -2700,7 +2701,8 @@ function lazyRequire(specifier) {
   }
 }
 
-function t3Module() {
+function t3Module(seed = {}) {
+  if (seed && seed.t3 !== undefined) return seed.t3;
   return lazyRequire('../t3');
 }
 
@@ -2711,7 +2713,7 @@ function t3IsAvailable(seed = {}) {
   if (typeof seed.t3Available === 'boolean') return seed.t3Available;
   const now = Date.now();
   if (t3Availability && now - t3Availability.at < T3_CACHE_TTL_MS) return t3Availability.value;
-  const mod = t3Module();
+  const mod = t3Module(seed);
   const bin = (mod && typeof mod.resolveBin === 'function' ? mod.resolveBin(seed) : null)
     || process.env.T3_BIN_PATH || 't3';
   let value = false;
@@ -2725,29 +2727,65 @@ function t3IsAvailable(seed = {}) {
   return value;
 }
 
-// Provider/model menu from the T3 manifest. Never throws.
-function t3ProviderChoices(seed = {}) {
-  const normalize = (driver) => ({
-    provider: String(driver.provider || driver.driver),
-    models: (driver.models || []).map((model) => ({
-      slug: String(model.slug),
-      name: String(model.name || model.slug),
-      options: Array.isArray(model.options) ? model.options : [],
-    })).filter((model) => model.slug),
-  });
-  if (Array.isArray(seed.t3Providers)) {
-    return seed.t3Providers
-      .filter((entry) => entry && (entry.provider || entry.driver) && Array.isArray(entry.models))
-      .map(normalize);
-  }
-  const mod = t3Module();
+function resetT3AvailabilityCache() {
+  t3Availability = null;
+}
+
+function resetT3CapabilitiesCache() {
+  t3Capabilities = null;
+}
+
+function normalizeT3Providers(drivers) {
+  return (Array.isArray(drivers) ? drivers : [])
+    .filter((driver) => driver && (driver.provider || driver.driver) && Array.isArray(driver.models))
+    .map((driver) => ({
+      provider: String(driver.provider || driver.driver),
+      models: (driver.models || []).map((model) => ({
+        slug: String(model.slug),
+        name: String(model.name || model.slug),
+        options: Array.isArray(model.options) ? model.options : [],
+      })).filter((model) => model.slug),
+    }));
+}
+
+// Read the provider/model menu from the T3 manifest. This can spawn a `opencode
+// models` child (up to 1.5 s), so it is only ever called behind the cache and
+// never from a render frame.
+function computeT3Providers(seed = {}) {
+  const mod = t3Module(seed);
   if (!mod || typeof mod.capabilities !== 'function') return [];
   try {
     const caps = mod.capabilities(seed.t3Manifest ? { manifestPath: seed.t3Manifest } : {});
-    return (caps.drivers || []).map(normalize);
+    return normalizeT3Providers(caps && caps.drivers);
   } catch {
     return [];
   }
+}
+
+// Provider/model menu for the drawer, cached for 30 s. A cold cache is filled
+// once; a stale cache is served as-is and left for refreshT3Capabilities, so a
+// redraw loop never runs a synchronous child.
+function t3ProviderChoices(seed = {}) {
+  if (Array.isArray(seed.t3Providers)) return normalizeT3Providers(seed.t3Providers);
+  const now = Date.now();
+  if (!seed.force && t3Capabilities && now - t3Capabilities.at < T3_CACHE_TTL_MS) {
+    return t3Capabilities.providers;
+  }
+  if (!t3Capabilities || seed.force) {
+    t3Capabilities = { at: now, providers: computeT3Providers(seed) };
+  }
+  return t3Capabilities.providers;
+}
+
+// Refresh a stale capabilities cache. The board calls this once after the spawn
+// drawer closes, never on a frame.
+function refreshT3Capabilities(seed = {}) {
+  const now = Date.now();
+  if (!seed.force && t3Capabilities && now - t3Capabilities.at < T3_CACHE_TTL_MS) {
+    return t3Capabilities.providers;
+  }
+  t3Capabilities = { at: now, providers: computeT3Providers(seed) };
+  return t3Capabilities.providers;
 }
 
 function t3EffortOptions(provider, effort) {
@@ -3022,9 +3060,57 @@ function spawnKey(st, key) {
   return null;
 }
 
-// Launch a detached headless worker for the current pick.
-function spawnLaunch(st, deps = {}) {
-  const run = deps.spawnHeadless || ((deps.runner || require('../runner')).spawnHeadless);
+// The environment checks `roostr run` makes before a t3 thread starts: the local
+// binary and its version, or the remote link's host, reachability, version and
+// preflight. Returns `{ ok, text }`; on failure the drawer shows the text and
+// no registry row is created.
+async function t3LaunchPreflight(opts, deps = {}) {
+  const t3 = deps.t3 || lazyRequire('../t3');
+  if (!t3) return { ok: false, text: 't3 adapter is unavailable' };
+  const host = opts.placement || opts.host || 'ovh';
+  if (host === 'mac') {
+    const t3remote = deps.t3remote || lazyRequire('../t3remote');
+    if (!t3remote) return { ok: false, text: 'remote t3 support is unavailable' };
+    const remoteOptions = deps.t3RemoteOptions || {};
+    const settings = t3remote.settings(remoteOptions);
+    if (!settings.sshHost) {
+      return { ok: false, text: 't3 remote needs sshHost (set ROOSTR_T3_REMOTE_HOST or config t3Remote.sshHost)' };
+    }
+    const detail = await t3remote.probeDetail({ ...remoteOptions, t3Remote: settings });
+    if (!detail.online) {
+      return { ok: false, text: `mac offline${detail.stderr ? `: ${detail.stderr}` : ''}` };
+    }
+    const remote = await t3remote.preflight({ ...remoteOptions, t3Remote: settings });
+    if (!remote.ok) return { ok: false, text: `remote t3: ${remote.stderr || 'preflight failed'}` };
+    const sup = await t3.supported({ t3Version: remote.stdout });
+    if (!sup.ok) {
+      return { ok: false, text: `remote t3 ${sup.version} is older than the supported ${sup.min}; run t3 update on the Mac` };
+    }
+    return { ok: true, text: '' };
+  }
+  const localOptions = deps.t3Options || {};
+  if (!(await t3.isAvailable(localOptions))) {
+    return { ok: false, text: 't3 is not available (install T3 Code or set T3_BIN_PATH)' };
+  }
+  const sup = await t3.supported(localOptions);
+  if (!sup.ok) {
+    return { ok: false, text: `t3 ${sup.version} is older than the supported ${sup.min}; run t3 update` };
+  }
+  return { ok: true, text: '' };
+}
+
+function preflightFor(st, opts, deps = {}) {
+  if (typeof deps.preflight === 'function') return deps.preflight(st, opts);
+  // A caller that injects its own runner is the seam for tests and embedders
+  // that own the environment, so do not probe the local t3 for them.
+  if (typeof deps.spawnHeadless === 'function') return { ok: true, text: '' };
+  return t3LaunchPreflight(opts, deps);
+}
+
+// Launch a detached headless worker for the current pick. A t3 pick is
+// preflighted first, exactly like `roostr run`, so a bad link or an old binary
+// fails in the drawer instead of leaving a healthy-looking row.
+async function spawnLaunch(st, deps = {}) {
   const kind = st.tool || 'opencode';
   const opts = {
     kind,
@@ -3040,16 +3126,27 @@ function spawnLaunch(st, deps = {}) {
   if (kind === 't3') {
     opts.t3Provider = st.t3Provider || null;
     opts.t3Options = st.t3Options || t3EffortOptions(st.t3Provider, st.effort);
-  }
-  return Promise.resolve(run(opts, deps.runnerDeps || {})).then((result) => {
-    if (!result || result.error) {
-      st.status = `launch failed: ${(result && result.error) || 'unknown error'}`;
-      return { ok: false, error: st.status };
+    const pre = await preflightFor(st, opts, deps);
+    if (pre && pre.ok === false) {
+      st.status = pre.text;
+      return { ok: false, error: pre.text };
     }
-    st.launched = { id: result.id, pid: result.pid };
-    st.status = `launched ${result.id}`;
-    return { ok: true, result };
-  });
+  }
+  const run = deps.spawnHeadless || ((deps.runner || require('../runner')).spawnHeadless);
+  let result;
+  try {
+    result = await run(opts, deps.runnerDeps || {});
+  } catch (e) {
+    st.status = `launch failed: ${(e && e.message ? e.message : String(e)).split('\n')[0]}`;
+    return { ok: false, error: st.status };
+  }
+  if (!result || result.error) {
+    st.status = `launch failed: ${(result && result.error) || 'unknown error'}`;
+    return { ok: false, error: st.status };
+  }
+  st.launched = { id: result.id, pid: result.pid };
+  st.status = `launched ${result.id}`;
+  return { ok: true, result };
 }
 
 
@@ -3211,4 +3308,4 @@ function skillKey(st, key, deps = {}) {
 }
 
 
-Object.assign(module.exports, { AGENT_COLOUR, CONTEXT_ITEMS, EIGHTHS, EFFORT_BY_TIER, GRILL_MODES, KIND_EFFORTS, LOG_KINDS, MODEL_COLUMNS, MODEL_GAP, MODEL_LIMIT, MODEL_NAME_MAX, MODEL_ROUTE_MIN_RUNS, MODEL_ROUTE_SORTS, ORCHESTRATE_TABS, ORCH_WINDOWS, ROLE_EFFORTS, SETUP_ROWS, SPAWN_DIRECT_TOOLS, SPAWN_EFFORTS, SPAWN_FIELDS, SPAWN_HOSTS, SPAWN_T3_FIELDS, SPAWN_TOOLS, TASK_KIND_ROWS, agentPaint, apportion, approvalAction, approvalLines, approvalState, approvalSuggestionAction, approvalsFile, backupAgo, backupLines, canKill, cloneConfig, collectModels, configRouteRows, contextMenuLines, cycleValue, daemonLines, detailBox, disabledCandidates, discoverPlanDirs, findTokscale, fmtReset, headLines, helpLines, hourChart, isKnownTaskKind, loadApprovals, loadPendingSpawnTasks, loadPlanTasks, logAgo, logViewLines, modelCells, modelLayout, modelPaint, modelRouteCost, modelRouteKey, modelRouteLastUsed, modelRouteLines, modelRoutePins, modelRouteRationale, modelRouteRows, modelRouteState, modelRouteTargets, modelRouteVisible, modelShareLines, modelStatLine, modelTableLines, optionsLines, orchestrateKey, orchestrateLines, orchestrateState, paceCell, paceLine, providerOf, providers, rebuildSummaryInPlace, refreshBackups, refreshSkillState, resolveRepoRoot, routeNormalize, saveTaskOverride, setupApplyEdit, setupCycle, setupEnter, setupKey, setupLines, setupReady, setupSpace, setupState, shortDir, skillKey, skillLines, skillState, skillTargets, sourcesOf, spawnBadge, spawnCycleField, spawnCycleValue, spawnFieldLabel, spawnFields, spawnKey, spawnLaunch, spawnLines, spawnModelChoices, spawnModelsByTool, spawnState, spawnTaskFile, spawnValues, summaryModelStats, summaryRouteRows, t3EffortOptions, t3IsAvailable, t3ProviderChoices, taskKindOf, todayLines, tokensOf, verifyProcess, workspaceRows });
+Object.assign(module.exports, { AGENT_COLOUR, CONTEXT_ITEMS, EIGHTHS, EFFORT_BY_TIER, GRILL_MODES, KIND_EFFORTS, LOG_KINDS, MODEL_COLUMNS, MODEL_GAP, MODEL_LIMIT, MODEL_NAME_MAX, MODEL_ROUTE_MIN_RUNS, MODEL_ROUTE_SORTS, ORCHESTRATE_TABS, ORCH_WINDOWS, ROLE_EFFORTS, SETUP_ROWS, SPAWN_DIRECT_TOOLS, SPAWN_EFFORTS, SPAWN_FIELDS, SPAWN_HOSTS, SPAWN_T3_FIELDS, SPAWN_TOOLS, TASK_KIND_ROWS, agentPaint, apportion, approvalAction, approvalLines, approvalState, approvalSuggestionAction, approvalsFile, backupAgo, backupLines, canKill, cloneConfig, collectModels, configRouteRows, contextMenuLines, cycleValue, daemonLines, detailBox, disabledCandidates, discoverPlanDirs, findTokscale, fmtReset, headLines, helpLines, hourChart, isKnownTaskKind, loadApprovals, loadPendingSpawnTasks, loadPlanTasks, logAgo, logViewLines, modelCells, modelLayout, modelPaint, modelRouteCost, modelRouteKey, modelRouteLastUsed, modelRouteLines, modelRoutePins, modelRouteRationale, modelRouteRows, modelRouteState, modelRouteTargets, modelRouteVisible, modelShareLines, modelStatLine, modelTableLines, optionsLines, orchestrateKey, orchestrateLines, orchestrateState, paceCell, paceLine, providerOf, providers, rebuildSummaryInPlace, refreshBackups, refreshSkillState, refreshT3Capabilities, resetT3AvailabilityCache, resetT3CapabilitiesCache, resolveRepoRoot, routeNormalize, saveTaskOverride, setupApplyEdit, setupCycle, setupEnter, setupKey, setupLines, setupReady, setupSpace, setupState, shortDir, skillKey, skillLines, skillState, skillTargets, sourcesOf, spawnBadge, spawnCycleField, spawnCycleValue, spawnFieldLabel, spawnFields, spawnKey, spawnLaunch, spawnLines, spawnModelChoices, spawnModelsByTool, spawnState, spawnTaskFile, spawnValues, summaryModelStats, summaryRouteRows, t3EffortOptions, t3IsAvailable, t3LaunchPreflight, t3ProviderChoices, taskKindOf, todayLines, tokensOf, verifyProcess, workspaceRows });
