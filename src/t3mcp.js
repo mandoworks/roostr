@@ -13,6 +13,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('node:crypto');
+const stateDir = require('./state-dir');
 
 const PROTOCOL_VERSION = '2025-06-18';
 const CLIENT_NAME = 'roostr';
@@ -63,7 +64,7 @@ function nextId() {
 function tokenFile(options = {}) {
   if (options.tokenFile) return String(options.tokenFile);
   if (process.env.ROOSTR_T3_MCP_TOKEN) return process.env.ROOSTR_T3_MCP_TOKEN;
-  return path.join(os.homedir(), '.roostr', 't3-mcp-token');
+  return stateDir.resolvePath('t3-mcp-token', ['ROOSTR_T3_MCP_TOKEN'], { dirEnvNames: ['ROOSTR_STATE_DIR', 'CREW_BOARD_STATE_DIR'] });
 }
 
 // Presence and permissions, without ever handing back the secret in a summary
