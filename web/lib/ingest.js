@@ -1,0 +1,335 @@
+'use strict';
+
+const crypto = require('crypto');
+const { atCap, DAILY_CAP, utcDayStart } = require('./caps');
+
+// Five minute tolerance either side, as the contract fixes it.
+const TIMESTAMP_TOLERANCE_SECONDS = 300;
+const MAX_BODY_BYTES = 64 * 1024;
+const FUTURE_SLACK_MS = 24 * 60 * 60 * 1000;
+const MIN_AT_MS = Date.UTC(2000, 0, 1);
+
+const LIMITS = {
+  host: 64,
+  tool: 120,
+  model: 160,
+  effort: 32,
+  kind: 40,
+  taskHash: 64,
+  source: 80,
+  provenance: 32,
+};
+
+const OUTCOMES = new Set(['pass', 'fail', 'blocked']);
+const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const HEX64 = /^[0-9a-f]{64}$/i;
+
+function header(headers, name) {
+  if (!headers) return '';
+  const direct = headers[name];
+  if (typeof direct === 'string') return direct.trim();
+  const lower = headers[name.toLowerCase()];
+  return typeof lower === 'string' ? lower.trim() : '';
+}
+
+function isUuidV4(value) {
+  return typeof value === 'string' && UUID_V4.test(value);
+}
+
+// Signing material is the key id in v1. A registered key may also be signed
+// with its stored verifier (sha256 of the id), so both spellings verify.
+function keyCandidates(keyId, key) {
+  const candidates = [Buffer.from(keyId, 'utf8')];
+  const dashed = keyId.replace(/-/g, '');
+  if (/^[0-9a-f]{32}$/i.test(dashed)) candidates.push(Buffer.from(dashed, 'hex'));
+  if (key && key.secret_hash) {
+    candidates.push(Buffer.isBuffer(key.secret_hash) ? key.secret_hash : Buffer.from(key.secret_hash));
+    candidates.push(Buffer.from(candidates[candidates.length - 1].toString('hex'), 'utf8'));
+  }
+  return candidates;
+}
+
+function sign(secret, keyId, timestamp, body) {
+  const mac = crypto.createHmac('sha256', Buffer.isBuffer(secret) ? secret : Buffer.from(String(secret), 'utf8'));
+  mac.update(`${keyId}.${timestamp}.`);
+  mac.update(Buffer.isBuffer(body) ? body : Buffer.from(String(body), 'utf8'));
+  return `v1,${mac.digest('base64')}`;
+}
+
+function parseSignature(value) {
+  if (typeof value !== 'string') return null;
+  const comma = value.indexOf(',');
+  if (comma < 0) return null;
+  const version = value.slice(0, comma).trim();
+  const encoded = value.slice(comma + 1).trim();
+  if (version !== 'v1' || !encoded) return null;
+  let digest;
+  try {
+    digest = Buffer.from(encoded, 'base64');
+  } catch {
+    return null;
+  }
+  if (digest.length !== 32) return null;
+  return digest;
+}
+
+// A bad or stale signature is a 401, never a 400, so a prober cannot tell a
+// malformed envelope from a forged one.
+function verifySignature({ keyId, timestamp, signature, body, key, nowMs }) {
+  if (!isUuidV4(keyId)) return { ok: false, reason: 'key' };
+  if (!/^\d{1,12}$/.test(timestamp)) return { ok: false, reason: 'timestamp' };
+  const sent = Number(timestamp);
+  const nowSeconds = Math.floor((nowMs === undefined ? Date.now() : nowMs) / 1000);
+  if (Math.abs(nowSeconds - sent) > TIMESTAMP_TOLERANCE_SECONDS) {
+    return { ok: false, reason: 'timestamp' };
+  }
+  const expected = parseSignature(signature);
+  if (!expected) return { ok: false, reason: 'signature' };
+
+  const text = Buffer.isBuffer(body) ? body : Buffer.from(String(body === undefined ? '' : body), 'utf8');
+  for (const candidate of keyCandidates(keyId, key)) {
+    const mac = crypto.createHmac('sha256', candidate);
+    mac.update(`${keyId}.${timestamp}.`);
+    mac.update(text);
+    const digest = mac.digest();
+    if (digest.length === expected.length && crypto.timingSafeEqual(digest, expected)) {
+      return { ok: true };
+    }
+  }
+  return { ok: false, reason: 'signature' };
+}
+
+function cleanString(value, field, errors, { required = false } = {}) {
+  if (value === undefined || value === null) {
+    if (required) errors.push({ field, message: 'required' });
+    return null;
+  }
+  if (typeof value !== 'string') {
+    errors.push({ field, message: 'must be a string' });
+    return null;
+  }
+  const text = value.trim();
+  if (!text) {
+    if (required) errors.push({ field, message: 'required' });
+    return null;
+  }
+  if (text.length > LIMITS[field]) {
+    errors.push({ field, message: `longer than ${LIMITS[field]}` });
+    return null;
+  }
+  if (/[\u0000-\u001f\u007f]/.test(text)) {
+    errors.push({ field, message: 'control characters' });
+    return null;
+  }
+  return text;
+}
+
+function integerIn(value, field, errors, min, max, { required = false } = {}) {
+  if (value === undefined || value === null) {
+    if (required) errors.push({ field, message: 'required' });
+    return null;
+  }
+  if (!Number.isInteger(value) || value < min || value > max) {
+    errors.push({ field, message: `must be an integer ${min}..${max}` });
+    return null;
+  }
+  return value;
+}
+
+function parseAt(value, errors, nowMs) {
+  if (typeof value !== 'string' || !value.trim()) {
+    errors.push({ field: 'at', message: 'required ISO timestamp' });
+    return null;
+  }
+  const ms = Date.parse(value);
+  if (!Number.isFinite(ms)) {
+    errors.push({ field: 'at', message: 'not a timestamp' });
+    return null;
+  }
+  if (ms < MIN_AT_MS) {
+    errors.push({ field: 'at', message: 'before 2000' });
+    return null;
+  }
+  if (ms > (nowMs === undefined ? Date.now() : nowMs) + FUTURE_SLACK_MS) {
+    errors.push({ field: 'at', message: 'more than a day in the future' });
+    return null;
+  }
+  return new Date(ms).toISOString();
+}
+
+// Unknown extra fields fall away here: only the contract keys are read.
+function validateEnvelope(raw, nowMs) {
+  const errors = [];
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, errors: [{ field: 'envelope', message: 'must be a JSON object' }] };
+  }
+  if (raw.schema !== 1) errors.push({ field: 'schema', message: 'must be 1' });
+  if (!isUuidV4(raw.id)) errors.push({ field: 'id', message: 'must be a uuid v4' });
+
+  const row = {
+    id: typeof raw.id === 'string' ? raw.id.trim().toLowerCase() : null,
+    at: parseAt(raw.at, errors, nowMs),
+    host: cleanString(raw.host, 'host', errors),
+    tool: cleanString(raw.tool, 'tool', errors, { required: true }),
+    model: cleanString(raw.model, 'model', errors, { required: true }),
+    effort: cleanString(raw.effort, 'effort', errors, { required: true }),
+    kind: cleanString(raw.kind, 'kind', errors),
+    outcome: null,
+    rework: integerIn(raw.rework === undefined ? 0 : raw.rework, 'rework', errors, 0, 1000000),
+    durationMs: integerIn(raw.durationMs, 'durationMs', errors, 0, 1000000000),
+    costUsd: null,
+    taskHash: null,
+    tokens: null,
+    source: cleanString(raw.source, 'source', errors),
+    private: raw.private === true,
+  };
+
+  if (raw.outcome === undefined || !OUTCOMES.has(raw.outcome)) {
+    errors.push({ field: 'outcome', message: 'must be pass, fail or blocked' });
+  } else {
+    row.outcome = raw.outcome;
+  }
+
+  if (raw.costUsd !== undefined && raw.costUsd !== null) {
+    if (typeof raw.costUsd !== 'number' || !Number.isFinite(raw.costUsd) || raw.costUsd < 0 || raw.costUsd > 1000000) {
+      errors.push({ field: 'costUsd', message: 'must be a number >= 0 and <= 1000000' });
+    } else {
+      row.costUsd = Math.round(raw.costUsd * 1e6) / 1e6;
+    }
+  }
+
+  if (raw.taskHash !== undefined && raw.taskHash !== null) {
+    if (typeof raw.taskHash !== 'string' || !HEX64.test(raw.taskHash.trim())) {
+      errors.push({ field: 'taskHash', message: 'must be a sha256 hex digest' });
+    } else {
+      row.taskHash = raw.taskHash.trim().toLowerCase();
+    }
+  }
+
+  if (raw.tokens !== undefined && raw.tokens !== null) {
+    if (typeof raw.tokens !== 'object' || Array.isArray(raw.tokens)) {
+      errors.push({ field: 'tokens', message: 'must be an object or null' });
+    } else {
+      const v = raw.tokens.v;
+      if (!Number.isInteger(v) || v < 0 || v > 1000000000) {
+        errors.push({ field: 'tokens.v', message: 'must be a non-negative integer' });
+      } else {
+        const tokens = { v };
+        const provenance = cleanString(raw.tokens.provenance, 'provenance', errors);
+        if (provenance) tokens.provenance = provenance;
+        row.tokens = tokens;
+      }
+    }
+  }
+
+  return { ok: errors.length === 0, errors, row };
+}
+
+// Stored and flagged, never rejected: the client may report in milliseconds or
+// a run may genuinely have burned rework.
+function anomalyOf(row) {
+  const duration = row.durationMs;
+  return Boolean(
+    (Number.isFinite(duration) && (duration < 1000 || duration > 24 * 60 * 60 * 1000)) ||
+      (Number.isFinite(row.rework) && row.rework > 20)
+  );
+}
+
+function jsonBody(status, payload) {
+  return { status, body: payload };
+}
+
+// Store contract (all async, all injected so tests need no Postgres):
+//   getKey(id) -> { id, secret_hash } | null
+//   registerKey({ id, secretHash }) -> key
+//   isDuplicate(keyId, id) -> boolean
+//   countSince(keyId, sinceDate) -> number
+//   insertContribution(row) -> void
+//   touchKey(keyId, at) -> void
+async function ingest({ headers, body, store, nowMs }) {
+  const at = nowMs === undefined ? Date.now() : nowMs;
+  const keyId = header(headers, 'x-roostr-key');
+  const timestamp = header(headers, 'x-roostr-timestamp');
+  const signature = header(headers, 'x-roostr-signature');
+  const rawBody = Buffer.isBuffer(body) ? body : Buffer.from(String(body === undefined ? '' : body), 'utf8');
+
+  if (rawBody.length > MAX_BODY_BYTES) {
+    return jsonBody(413, { error: 'body too large', maxBytes: MAX_BODY_BYTES });
+  }
+  if (!isUuidV4(keyId)) {
+    return jsonBody(400, { error: 'X-Roostr-Key must be a uuid v4' });
+  }
+
+  const known = await store.getKey(keyId);
+  const verified = verifySignature({ keyId, timestamp, signature, body: rawBody, key: known, nowMs: at });
+  if (!verified.ok) {
+    return jsonBody(401, { error: 'bad signature', reason: verified.reason });
+  }
+
+  // Trust on first use. A concurrent first upload can win the insert; a lost
+  // race is fine because the key already exists with the same id.
+  if (!known) {
+    const secretHash = crypto.createHash('sha256').update(keyId, 'utf8').digest();
+    const registered = await store.registerKey({ id: keyId, secretHash });
+    if (!registered) await store.getKey(keyId);
+  }
+
+  let raw;
+  try {
+    raw = JSON.parse(rawBody.toString('utf8'));
+  } catch {
+    return jsonBody(400, { error: 'body must be JSON' });
+  }
+
+  const checked = validateEnvelope(raw, at);
+  if (!checked.ok) {
+    return jsonBody(400, { error: 'invalid envelope', errors: checked.errors });
+  }
+  const row = checked.row;
+
+  if (await store.isDuplicate(keyId, row.id)) {
+    return jsonBody(200, { duplicate: true });
+  }
+
+  const used = await store.countSince(keyId, utcDayStart(at));
+  if (atCap(used)) {
+    return jsonBody(429, { error: 'daily cap reached', cap: DAILY_CAP });
+  }
+
+  const anomaly = anomalyOf(row);
+  await store.insertContribution({
+    key_id: keyId,
+    id: row.id,
+    at: row.at,
+    host: row.host,
+    tool: row.tool,
+    model: row.model,
+    effort: row.effort,
+    kind: row.kind,
+    outcome: row.outcome,
+    rework: row.rework,
+    duration_ms: row.durationMs,
+    cost_usd: row.costUsd,
+    task_hash: row.taskHash,
+    tokens: row.tokens,
+    source: row.source,
+    private: row.private,
+    anomaly,
+  });
+  await store.touchKey(keyId, row.at);
+
+  return jsonBody(201, { accepted: true, id: row.id, anomaly });
+}
+
+module.exports = {
+  MAX_BODY_BYTES,
+  TIMESTAMP_TOLERANCE_SECONDS,
+  LIMITS,
+  isUuidV4,
+  sign,
+  parseSignature,
+  verifySignature,
+  validateEnvelope,
+  anomalyOf,
+  ingest,
+};
