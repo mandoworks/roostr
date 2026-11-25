@@ -683,6 +683,305 @@ function authenticateToken(req, roostrStateDir) {
   return matched;
 }
 
+// --------------------------------------------------------- spawn & recommend
+// The empirical picker shared by the TUI [S spawn] drawer and the Web
+// `+ Spawn Worker` modal. `recommend` wraps src/advisor.js and narrows its
+// output to the fields a picker needs; `spawnWorker` validates an operator's
+// choice, checks the governor, launches a detached headless run through
+// src/runner.js, and records the spawn in the ledger. Both are dependency
+// injected so the HTTP layer and tests can stub the heavy modules.
+
+const SPAWN_TOOLS = ['opencode', 'claude', 'kilo', 'agy'];
+const SPAWN_EFFORTS = ['low', 'medium', 'high', 'xhigh'];
+const SPAWN_HOSTS = ['ovh', 'mac'];
+const LEDGER_EFFORTS = new Set(['low', 'medium', 'high']);
+const SPAWN_TASK_MAX = 512;
+const SPAWN_MODEL_MAX = 128;
+
+function lazyRequire(specifier) {
+  try {
+    return require(specifier);
+  } catch {
+    return null;
+  }
+}
+
+function spawnModelChoices(cfg) {
+  const models = new Set();
+  const add = (value) => {
+    if (typeof value === 'string' && value.trim()) models.add(value.trim());
+  };
+  const c = cfg && typeof cfg === 'object' ? cfg : {};
+  if (c.models && typeof c.models === 'object') {
+    for (const tier of ['fast', 'balanced', 'reasoning']) add(c.models[tier]);
+  }
+  if (c.taskKinds && typeof c.taskKinds === 'object') {
+    for (const kind of Object.keys(c.taskKinds)) {
+      const tk = c.taskKinds[kind] || {};
+      add(tk.model);
+      if (Array.isArray(tk.fallbacks)) for (const f of tk.fallbacks) add(f);
+    }
+  }
+  if (c.roles && typeof c.roles === 'object') {
+    for (const role of Object.keys(c.roles)) add((c.roles[role] || {}).model);
+  }
+  return [...models];
+}
+
+function spawnModelsByTool(cfg) {
+  const list = spawnModelChoices(cfg);
+  const byTool = {};
+  for (const tool of SPAWN_TOOLS) byTool[tool] = list.slice();
+  return byTool;
+}
+
+function spawnConfig(deps) {
+  if (deps && deps.config) return deps.config;
+  const config = (deps && deps.configModule) || lazyRequire('../../src/config');
+  try {
+    return config ? config.loadConfig().config : {};
+  } catch {
+    return {};
+  }
+}
+
+function recordedModelStat(rec) {
+  const stats = (rec && rec.modelStats) || {};
+  const pick = (s) => (s && Number.isFinite(s.count) && s.count >= 3 ? s : null);
+  return pick(stats.best) || pick(stats.configured)
+    || (stats.configured && Number.isFinite(stats.configured.passRate) ? stats.configured : null)
+    || (stats.best && Number.isFinite(stats.best.passRate) ? stats.best : null);
+}
+
+// `GET /agents/api/recommend` -> the advisor's empirical pick plus the menus.
+function recommend(task, kind, deps = {}) {
+  const advisor = deps.advisor || lazyRequire('../../src/advisor');
+  if (!advisor || typeof advisor.recommend !== 'function') {
+    return { ok: false, status: 500, error: 'advisor unavailable' };
+  }
+  const text = typeof task === 'string' ? task : '';
+  const requestedKind = typeof kind === 'string' && kind.trim() ? kind.trim() : null;
+  const opts = {};
+  if (requestedKind) opts.kind = requestedKind;
+  if (deps.config) opts.config = deps.config;
+  let rec;
+  try {
+    rec = advisor.recommend(text, null, null, opts);
+  } catch (err) {
+    return { ok: false, status: 400, error: err && err.message ? err.message : 'recommend failed' };
+  }
+  const stat = recordedModelStat(rec);
+  const empirical = rec.empirical || null;
+  const passRate = stat && Number.isFinite(stat.passRate) ? stat.passRate
+    : (empirical && Number.isFinite(empirical.passRate) ? empirical.passRate : null);
+  const avgCostUsd = stat && Number.isFinite(stat.avgCost) ? stat.avgCost
+    : (empirical && Number.isFinite(empirical.avgCost) ? empirical.avgCost : null);
+
+  return {
+    ok: true,
+    kind: rec.kind,
+    recommended: {
+      tool: rec.recommendedTool || null,
+      model: rec.recommendedModel || null,
+      effort: rec.recommendedEffort || null,
+      tier: rec.recommendedTier || null,
+      host: 'ovh',
+      passRate,
+      avgCostUsd,
+      rationale: rec.rationale || null,
+    },
+    choices: {
+      tools: SPAWN_TOOLS.slice(),
+      efforts: SPAWN_EFFORTS.slice(),
+      hosts: SPAWN_HOSTS.slice(),
+      modelsByTool: spawnModelsByTool(spawnConfig(deps)),
+    },
+  };
+}
+
+function liveWorkerCount(roostrStateDir, host = null) {
+  return listWorkers(roostrStateDir).filter((w) => (
+    w && w.state === 'working' && (!host || w.host === host)
+  )).length;
+}
+
+function swapUsedPct() {
+  const mem = readHostMem();
+  if (!Number.isFinite(mem.swapTotalKb) || mem.swapTotalKb <= 0 || !Number.isFinite(mem.swapUsedKb)) {
+    return null;
+  }
+  return (mem.swapUsedKb / mem.swapTotalKb) * 100;
+}
+
+// The governor gate. Prefers governor.canSpawn (the spawn-policy synonym), then
+// checkPaneSpawn, then a local swap check if src/governor.js is unavailable.
+function canSpawn(roostrStateDir, input = {}, deps = {}) {
+  const placement = input.placement === 'mac' ? 'mac' : 'ovh';
+  if (placement === 'mac' && !(typeof input.placementReason === 'string' && input.placementReason.trim())) {
+    return { allowed: false, reason: 'mac placement requires macReason', fallback: 'ovh' };
+  }
+  let governor = deps.governor;
+  if (governor === undefined) governor = lazyRequire('../../src/governor');
+  const ctx = {
+    config: input.config,
+    placement,
+    host: input.host || placement,
+    placementReason: input.placementReason,
+    livePaneCount: Number.isFinite(input.livePaneCount)
+      ? input.livePaneCount
+      : liveWorkerCount(roostrStateDir, 'mac'),
+    swapUsedPct: Number.isFinite(input.swapUsedPct) ? input.swapUsedPct : swapUsedPct(),
+  };
+  if (governor && typeof governor.canSpawn === 'function') {
+    try {
+      return governor.canSpawn(ctx);
+    } catch (err) {
+      return { allowed: false, reason: err && err.message ? err.message : 'governor error' };
+    }
+  }
+  if (governor && typeof governor.checkPaneSpawn === 'function') {
+    try {
+      return governor.checkPaneSpawn(ctx);
+    } catch (err) {
+      return { allowed: false, reason: err && err.message ? err.message : 'governor error' };
+    }
+  }
+  if (ctx.swapUsedPct !== null && ctx.swapUsedPct >= 80) {
+    return { allowed: false, reason: 'swap pressure threshold exceeded', fallback: 'headless' };
+  }
+  return { allowed: true, reason: null };
+}
+
+function optionalName(body, key) {
+  const raw = body[key];
+  if (raw === undefined || raw === null || raw === '') return { ok: true, value: null };
+  if (typeof raw !== 'string') return { ok: false, error: `${key} must be a string` };
+  const value = normalizeName(raw);
+  if (value === null) return { ok: false, error: `invalid ${key}` };
+  return { ok: true, value };
+}
+
+// `POST /agents/api/spawn` -> validate the pick, pass the governor, run the
+// detached headless worker, and return its registered row.
+async function spawnWorker(roostrStateDir, body, deps = {}) {
+  if (!isPlainObject(body)) return { ok: false, status: 400, error: 'body must be an object' };
+
+  const task = typeof body.task === 'string' ? normalizeName(body.task) : null;
+  if (!task) return { ok: false, status: 400, error: 'task is required' };
+  if (task.length > SPAWN_TASK_MAX) {
+    return { ok: false, status: 400, error: `task exceeds ${SPAWN_TASK_MAX} characters` };
+  }
+
+  const fields = {};
+  for (const key of ['owner', 'kind', 'tool', 'model', 'effort', 'host', 'macReason', 'cwd']) {
+    const picked = optionalName(body, key);
+    if (!picked.ok) return { ok: false, status: 400, error: picked.error };
+    fields[key] = picked.value;
+  }
+
+  const tool = fields.tool || fields.kind;
+  if (tool && !SPAWN_TOOLS.includes(tool)) {
+    return { ok: false, status: 400, error: `disallowed tool: ${tool}` };
+  }
+  if (fields.effort && !SPAWN_EFFORTS.includes(fields.effort)) {
+    return { ok: false, status: 400, error: `disallowed effort: ${fields.effort}` };
+  }
+  const host = fields.host || 'ovh';
+  if (!SPAWN_HOSTS.includes(host)) {
+    return { ok: false, status: 400, error: `disallowed host: ${host}` };
+  }
+  if (host === 'mac' && !fields.macReason) {
+    return { ok: false, status: 400, error: 'macReason is required for host=mac' };
+  }
+  if (fields.model && fields.model.length > SPAWN_MODEL_MAX) {
+    return { ok: false, status: 400, error: `model exceeds ${SPAWN_MODEL_MAX} characters` };
+  }
+
+  const gate = canSpawn(
+    roostrStateDir,
+    { placement: host, host, placementReason: fields.macReason, config: deps.governorConfig },
+    deps
+  );
+  if (!gate.allowed) {
+    return {
+      ok: false,
+      status: 429,
+      error: gate.reason || 'spawn refused by the governor',
+      fallback: gate.fallback || null,
+    };
+  }
+
+  const runner = (deps.runner) || lazyRequire('../../src/runner');
+  const spawnHeadless = deps.spawnHeadless
+    || (runner && runner.spawnHeadless)
+    || null;
+  if (typeof spawnHeadless !== 'function') {
+    return { ok: false, status: 500, error: 'runner unavailable' };
+  }
+
+  const paths = registryPaths(roostrStateDir);
+  const opts = {
+    kind: tool || 'opencode',
+    task,
+    model: fields.model,
+    effort: fields.effort,
+    owner: fields.owner,
+    host,
+    placement: host,
+    placementReason: fields.macReason,
+    cwd: fields.cwd || process.cwd(),
+  };
+  if (paths.dir) {
+    opts.registryFile = paths.registryPath;
+    opts.logsDir = paths.logsDir;
+  }
+
+  let result;
+  try {
+    result = await spawnHeadless(opts, deps.runnerDeps || {});
+  } catch (err) {
+    return { ok: false, status: 502, error: err && err.message ? err.message : 'spawn failed' };
+  }
+  if (!result || result.error) {
+    return { ok: false, status: 502, error: (result && result.error) || 'spawn failed' };
+  }
+
+  // Best-effort ledger record; a ledger hiccup must never undo a live spawn.
+  try {
+    const ledger = deps.ledger || lazyRequire('../../src/ledger');
+    if (ledger && typeof ledger.spawn === 'function') {
+      const spawnOpts = {
+        paneId: result.id,
+        task,
+        role: 'worker',
+        kind: tool || 'opencode',
+      };
+      if (fields.effort && LEDGER_EFFORTS.has(fields.effort)) spawnOpts.effort = fields.effort;
+      if (fields.model) spawnOpts.model = fields.model;
+      ledger.spawn(spawnOpts, paths.dir ? path.join(paths.dir, 'orchestration.jsonl') : undefined);
+    }
+  } catch {
+    // The worker is already running; the ledger is advisory only.
+  }
+
+  const worker = listWorkers(roostrStateDir).find((w) => w && w.id === result.id) || {
+    id: result.id,
+    pid: result.pid,
+    command: result.command,
+    logFile: result.logFile,
+    state: result.state || 'working',
+    owner: fields.owner,
+    host,
+    task,
+    kind: tool || 'opencode',
+    model: fields.model,
+    effort: fields.effort,
+    mode: 'headless',
+    source: 'reported',
+  };
+  return { ok: true, worker };
+}
+
 module.exports = {
   ID_RE,
   VALID_STATES,
@@ -704,4 +1003,10 @@ module.exports = {
   reapWorkerProcess,
   readProcTable,
   normalizeCommand,
+  SPAWN_TOOLS,
+  SPAWN_EFFORTS,
+  SPAWN_HOSTS,
+  recommend,
+  canSpawn,
+  spawnWorker,
 };

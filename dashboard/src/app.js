@@ -36,6 +36,8 @@ const {
   getRegistrySnapshot,
   tailWorkerLog,
   reapWorkerProcess,
+  recommend,
+  spawnWorker,
 } = require('./registry-bridge');
 const { createApprovalsBridge } = require('./approvals-bridge');
 
@@ -408,6 +410,50 @@ function createApp({ config, store, auth, herdr, rateLimiter, audit, names, fetc
       }
     }
 
+    // Spawn a detached headless worker. A passkey (browser) caller must carry
+    // the CSRF header; an orchestrator token caller is not required to. The
+    // empirical recommendation itself is a read-only GET behind the session.
+    if (method === 'POST' && pathname === '/agents/api/spawn') {
+      const tokenOk = authenticateToken(req, config.roostrStateDir);
+      const session = getSession(req);
+      if (!tokenOk && !session) {
+        audit.log({ ip: clientIp, action: 'spawn.auth_denied', summary: pathname, ok: false });
+        return sendJson(res, 401, { error: 'unauthorized' });
+      }
+      const via = tokenOk ? 'token' : 'passkey';
+      if (!tokenOk) {
+        if (req.headers['x-roostr-csrf'] !== '1' || req.headers['origin'] !== config.origin) {
+          return sendJson(res, 403, { error: 'forbidden' });
+        }
+      }
+      let body;
+      try {
+        body = await readJsonBody(req);
+      } catch (err) {
+        return sendJson(res, err.statusCode || 400, { error: err.message });
+      }
+      const spawnRes = await spawnWorker(config.roostrStateDir, body, registryDeps);
+      if (!spawnRes.ok) {
+        audit.log({
+          ip: clientIp,
+          action: 'spawn.create',
+          summary: `via=${via} err=${spawnRes.error}`,
+          ok: false,
+        });
+        return sendJson(res, spawnRes.status || 400, {
+          error: spawnRes.error,
+          ...(spawnRes.fallback ? { fallback: spawnRes.fallback } : {}),
+        });
+      }
+      audit.log({
+        ip: clientIp,
+        action: 'spawn.create',
+        summary: `id=${spawnRes.worker.id} tool=${spawnRes.worker.kind || '-'} host=${spawnRes.worker.host || '-'} via=${via}`,
+        ok: true,
+      });
+      return sendJson(res, 200, { ok: true, worker: spawnRes.worker });
+    }
+
     if (method === 'POST') {
       if (req.headers['x-roostr-csrf'] !== '1' || req.headers['origin'] !== config.origin) {
         return sendJson(res, 403, { error: 'forbidden' });
@@ -578,6 +624,17 @@ function createApp({ config, store, auth, herdr, rateLimiter, audit, names, fetc
 
     if (pathname === '/agents/api/registry' && method === 'GET') {
       return sendJson(res, 200, getRegistrySnapshot(config.roostrStateDir));
+    }
+
+    if (pathname === '/agents/api/recommend' && method === 'GET') {
+      const task = url.searchParams.get('task') || '';
+      const kind = url.searchParams.get('kind') || null;
+      const rec = recommend(task, kind, registryDeps && registryDeps.recommendDeps);
+      if (!rec.ok) {
+        audit.log({ ip: clientIp, action: 'spawn.recommend', summary: `err=${rec.error}`, ok: false });
+        return sendJson(res, rec.status || 500, { error: rec.error });
+      }
+      return sendJson(res, 200, rec);
     }
 
     if (pathname === '/agents/api/approvals' && method === 'GET') {

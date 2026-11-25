@@ -1630,6 +1630,280 @@
     renderRegistry();
   }
 
+  // ---- + Spawn Headless Worker drawer -----------------------------------
+  const SPAWN_FALLBACK = {
+    tools: ['opencode', 'claude', 'kilo', 'agy'],
+    efforts: ['low', 'medium', 'high', 'xhigh'],
+    hosts: ['ovh', 'mac'],
+    modelsByTool: {},
+  };
+  const SPAWN_KINDS = ['feature', 'docs', 'review', 'tests', 'tooling', 'complex'];
+  const spawnUi = { open: false, rec: null, overrides: {}, timer: null, reason: null };
+
+  function ensureSpawnStyles() {
+    if (document.getElementById('spawn-worker-styles')) return;
+    const style = document.createElement('style');
+    style.id = 'spawn-worker-styles';
+    style.textContent = [
+      '#spawn-dialog{min-width:min(420px,92vw)}',
+      '#spawn-dialog .spawn-badge{margin:0 0 10px;padding:6px 8px;border-radius:6px;background:rgba(80,200,120,.12);color:inherit;font-size:.85rem}',
+      '#spawn-dialog .spawn-reason{display:block;margin-top:8px}',
+      '#spawn-dialog .spawn-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:14px}',
+      '#spawn-dialog .spawn-status{margin-top:8px;font-size:.85rem}',
+      '.spawn-form-row{display:flex;gap:8px;flex-wrap:wrap}',
+      '.spawn-form-row label{display:flex;flex-direction:column;gap:3px;flex:1 1 110px;font-size:.8rem}',
+    ].join('\n');
+    document.head.appendChild(style);
+  }
+
+  function spawnControl(labelText, tag, id) {
+    const wrap = document.createElement('label');
+    wrap.textContent = labelText;
+    const control = document.createElement(tag);
+    control.id = id;
+    wrap.appendChild(control);
+    return { wrap, control };
+  }
+
+  function ensureSpawnUi() {
+    const toolbar = document.querySelector('#registry-details .orch-toolbar');
+    if (!toolbar || document.getElementById('spawn-worker-btn')) return;
+    const btn = document.createElement('button');
+    btn.id = 'spawn-worker-btn';
+    btn.type = 'button';
+    btn.className = 'small';
+    btn.textContent = '+ Spawn Headless Worker';
+    btn.addEventListener('click', openSpawnDialog);
+    toolbar.appendChild(btn);
+  }
+
+  function buildSpawnDialog() {
+    const existing = document.getElementById('spawn-dialog');
+    if (existing) return existing;
+    const dialog = document.createElement('dialog');
+    dialog.id = 'spawn-dialog';
+    const heading = document.createElement('h3');
+    heading.textContent = '+ Spawn Headless Worker';
+    dialog.appendChild(heading);
+
+    const badge = document.createElement('div');
+    badge.id = 'spawn-recommendation';
+    badge.className = 'spawn-badge';
+    badge.textContent = 'recommendation: type a task';
+    dialog.appendChild(badge);
+
+    const row1 = document.createElement('div');
+    row1.className = 'spawn-form-row';
+    const task = spawnControl('Task', 'textarea', 'spawn-task');
+    task.control.rows = 2;
+    task.control.placeholder = 'What should the worker do?';
+    row1.appendChild(task.wrap);
+    dialog.appendChild(row1);
+
+    const row2 = document.createElement('div');
+    row2.className = 'spawn-form-row';
+    const kind = spawnControl('Kind', 'select', 'spawn-kind');
+    for (const k of SPAWN_KINDS) {
+      const opt = document.createElement('option');
+      opt.value = k;
+      opt.textContent = k;
+      kind.control.appendChild(opt);
+    }
+    const tool = spawnControl('Tool', 'select', 'spawn-tool');
+    const effort = spawnControl('Effort', 'select', 'spawn-effort');
+    row2.appendChild(kind.wrap);
+    row2.appendChild(tool.wrap);
+    row2.appendChild(effort.wrap);
+    dialog.appendChild(row2);
+
+    const row3 = document.createElement('div');
+    row3.className = 'spawn-form-row';
+    const model = spawnControl('Model', 'input', 'spawn-model');
+    model.control.type = 'text';
+    model.control.setAttribute('list', 'spawn-model-list');
+    const list = document.createElement('datalist');
+    list.id = 'spawn-model-list';
+    model.wrap.appendChild(list);
+    const host = spawnControl('Host', 'select', 'spawn-host');
+    row3.appendChild(model.wrap);
+    row3.appendChild(host.wrap);
+    dialog.appendChild(row3);
+
+    const reasonLabel = document.createElement('label');
+    reasonLabel.className = 'spawn-reason';
+    reasonLabel.id = 'spawn-reason-wrap';
+    reasonLabel.hidden = true;
+    reasonLabel.textContent = 'Mac reason (required)';
+    const reason = document.createElement('input');
+    reason.id = 'spawn-reason';
+    reason.type = 'text';
+    reasonLabel.appendChild(reason);
+    dialog.appendChild(reasonLabel);
+
+    const status = document.createElement('div');
+    status.id = 'spawn-status';
+    status.className = 'spawn-status';
+    status.setAttribute('role', 'status');
+    dialog.appendChild(status);
+
+    const actions = document.createElement('div');
+    actions.className = 'spawn-actions';
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.id = 'spawn-cancel';
+    cancel.textContent = 'Cancel';
+    const launch = document.createElement('button');
+    launch.type = 'button';
+    launch.id = 'spawn-launch';
+    launch.textContent = 'Spawn Headless';
+    actions.appendChild(cancel);
+    actions.appendChild(launch);
+    dialog.appendChild(actions);
+
+    document.body.appendChild(dialog);
+    return dialog;
+  }
+
+  function spawnFillOptions(control, values, selected) {
+    control.textContent = '';
+    for (const value of values) {
+      const opt = document.createElement('option');
+      opt.value = value;
+      opt.textContent = value;
+      control.appendChild(opt);
+    }
+    if (selected && values.includes(selected)) control.value = selected;
+  }
+
+  function spawnApplyRecommendation(rec) {
+    spawnUi.rec = rec;
+    const badge = document.getElementById('spawn-recommendation');
+    const recommended = (rec && rec.recommended) || {};
+    const choices = (rec && rec.choices) || SPAWN_FALLBACK;
+    if (badge) {
+      const pass = recommended.passRate === null || recommended.passRate === undefined ? '?' : recommended.passRate;
+      const cost = recommended.avgCostUsd === null || recommended.avgCostUsd === undefined ? '?' : recommended.avgCostUsd;
+      badge.textContent = recommended.tool
+        ? `Recommended: ${recommended.tool} / ${recommended.model || '?'} / ${recommended.effort || '?'} [${pass}% 1st-try pass, $${cost}/pass]`
+        : 'recommendation: type a task';
+    }
+
+    const tool = document.getElementById('spawn-tool');
+    const effort = document.getElementById('spawn-effort');
+    const host = document.getElementById('spawn-host');
+    const model = document.getElementById('spawn-model');
+    const list = document.getElementById('spawn-model-list');
+    if (tool) spawnFillOptions(tool, choices.tools || SPAWN_FALLBACK.tools, spawnUi.overrides.tool ? tool.value : recommended.tool);
+    if (effort) spawnFillOptions(effort, choices.efforts || SPAWN_FALLBACK.efforts, spawnUi.overrides.effort ? effort.value : recommended.effort);
+    if (host && !spawnUi.overrides.host) spawnFillOptions(host, choices.hosts || SPAWN_FALLBACK.hosts, 'ovh');
+    const byTool = (choices.modelsByTool || {})[tool ? tool.value : ''] || [];
+    if (list) {
+      list.textContent = '';
+      for (const m of byTool) {
+        const opt = document.createElement('option');
+        opt.value = m;
+        list.appendChild(opt);
+      }
+    }
+    if (model && !spawnUi.overrides.model) model.value = recommended.model || '';
+  }
+
+  async function spawnFetchRecommendation() {
+    const task = document.getElementById('spawn-task');
+    const kind = document.getElementById('spawn-kind');
+    if (!task || !kind) return;
+    const params = new URLSearchParams();
+    if (task.value.trim()) params.set('task', task.value.trim());
+    if (kind.value) params.set('kind', kind.value);
+    const rec = await optionalGet(`/agents/api/recommend?${params.toString()}`);
+    if (rec && rec.recommended) spawnApplyRecommendation(rec);
+  }
+
+  function spawnScheduleRecommendation() {
+    clearTimeout(spawnUi.timer);
+    spawnUi.timer = setTimeout(() => { spawnFetchRecommendation(); }, 300);
+  }
+
+  function updateSpawnReasonVisibility() {
+    const host = document.getElementById('spawn-host');
+    const wrap = document.getElementById('spawn-reason-wrap');
+    if (!host || !wrap) return;
+    wrap.hidden = host.value !== 'mac';
+  }
+
+  function openSpawnDialog() {
+    ensureSpawnStyles();
+    const dialog = buildSpawnDialog();
+    spawnUi.overrides = {};
+
+    const task = document.getElementById('spawn-task');
+    const kind = document.getElementById('spawn-kind');
+    const tool = document.getElementById('spawn-tool');
+    const effort = document.getElementById('spawn-effort');
+    const host = document.getElementById('spawn-host');
+    const status = document.getElementById('spawn-status');
+    if (status) status.textContent = '';
+    if (!spawnUi.bound) {
+      spawnUi.bound = true;
+      if (task) task.addEventListener('input', spawnScheduleRecommendation);
+      if (kind) kind.addEventListener('change', spawnScheduleRecommendation);
+      if (tool) tool.addEventListener('change', () => { spawnUi.overrides.tool = true; spawnFetchRecommendation(); });
+      if (effort) effort.addEventListener('change', () => { spawnUi.overrides.effort = true; });
+      if (host) host.addEventListener('change', () => { spawnUi.overrides.host = true; updateSpawnReasonVisibility(); });
+      const modelInput = document.getElementById('spawn-model');
+      if (modelInput) modelInput.addEventListener('input', () => { spawnUi.overrides.model = true; });
+      const launch = document.getElementById('spawn-launch');
+      if (launch) launch.addEventListener('click', submitSpawn);
+      const cancel = document.getElementById('spawn-cancel');
+      if (cancel) cancel.addEventListener('click', () => dialog.close());
+    }
+    updateSpawnReasonVisibility();
+    if (typeof dialog.showModal === 'function') dialog.showModal();
+    else dialog.setAttribute('open', '');
+    spawnFetchRecommendation();
+  }
+
+  async function submitSpawn() {
+    const status = document.getElementById('spawn-status');
+    const task = document.getElementById('spawn-task');
+    const kind = document.getElementById('spawn-kind');
+    const tool = document.getElementById('spawn-tool');
+    const model = document.getElementById('spawn-model');
+    const effort = document.getElementById('spawn-effort');
+    const host = document.getElementById('spawn-host');
+    const reason = document.getElementById('spawn-reason');
+    if (!task || !task.value.trim()) {
+      if (status) status.textContent = 'task is required';
+      return;
+    }
+    const payload = {
+      task: task.value.trim(),
+      kind: kind ? kind.value : null,
+      tool: tool ? tool.value : null,
+      model: model && model.value.trim() ? model.value.trim() : null,
+      effort: effort ? effort.value : null,
+      host: host ? host.value : 'ovh',
+      owner: (state.user && state.user.label) || null,
+    };
+    if (payload.host === 'mac') {
+      payload.macReason = reason && reason.value.trim() ? reason.value.trim() : '';
+      if (!payload.macReason) {
+        if (status) status.textContent = 'macReason is required for host=mac';
+        return;
+      }
+    }
+    if (status) status.textContent = 'spawning…';
+    try {
+      const data = await apiFetch('/agents/api/spawn', { method: 'POST', body: JSON.stringify(payload) });
+      if (status) status.textContent = `spawned ${data && data.worker ? data.worker.id : ''}`;
+      const dialog = document.getElementById('spawn-dialog');
+      if (dialog && dialog.close) dialog.close();
+      await refreshRegistry();
+    } catch (err) {
+      if (status) status.textContent = `spawn failed: ${err.message}`;
+    }
+  }
+
   function riskBadge(riskClass) {
     const span = document.createElement('span');
     const big = riskClass === 'big-decision';
@@ -2494,6 +2768,9 @@
         if (registryDetails.open) refreshRegistry();
       });
     }
+
+    ensureSpawnStyles();
+    ensureSpawnUi();
 
     const approvalsDetails = document.getElementById('approvals-details');
     if (approvalsDetails) {

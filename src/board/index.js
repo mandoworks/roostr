@@ -293,6 +293,7 @@ function runLive(opts) {
   let logTail = null;   // { paneId, side } while the split is open
   let approvals = null; // approvalState while the [A approvals] tab is open
   let pendingApprovals = 0; // pending items, so the tab appears when the queue is not empty
+  let spawn = null;     // spawnState while the [S spawn] drawer is open
 
   const shownProvider = () => {
     const all = _views.providers(model && model.limits);
@@ -319,6 +320,7 @@ function runLive(opts) {
       hasSubviews: sources.length > 1,
       trust: Boolean(model && model.untrusted && model.untrusted.length),
       approvals: Boolean(approvals) || pendingApprovals > 0,
+      spawn: true,
       notice: notice || null,
       update: updating
         ? (updating.state === 'done' ? `✓ v${updating.version} installed · reopen` : `⬆ installing v${updating.version}…`)
@@ -338,7 +340,7 @@ function runLive(opts) {
     const prov = shownProvider();
     let frame = _render.render(model, {
       width: out.columns || 100, height: out.rows || 0, error, view: opts.view, menu: menu(), selected, edit, hits, folded,
-      provider: prov, subview: prov ? shownSubview(prov) : null, help, detail, today, metric, backups, logView, setup, headPicker, options, orchestrate, approvals,
+      provider: prov, subview: prov ? shownSubview(prov) : null, help, detail, today, metric, backups, logView, setup, headPicker, options, orchestrate, approvals, spawn,
     });
     // The collapsible log-tail split is composited over the bottom of the frame.
     if (logTail) {
@@ -491,6 +493,25 @@ function runLive(opts) {
   };
 
   const currentConfig = () => (model && model.config) || config.loadConfig().config;
+
+  // S: the spawn drawer, seeded from the advisor's pick for the first pending
+  // work package (or an inline prompt).
+  const toggleSpawn = () => {
+    spawn = spawn ? null : _views.spawnState({ config: currentConfig() });
+    draw();
+  };
+  const launchSpawn = () => {
+    if (!spawn) return;
+    spawn.status = 'launching…';
+    draw();
+    _views.spawnLaunch(spawn).then((r) => {
+      if (r.ok) flash(`spawned ${spawn.launched.id}`);
+      draw();
+    }, (e) => {
+      spawn.status = `launch failed: ${(e && e.message ? e.message : String(e)).split('\n')[0]}`;
+      draw();
+    });
+  };
 
   const openHeadPicker = () => {
     if (!model || !model.home) {
@@ -842,6 +863,7 @@ function runLive(opts) {
     else if (action === 'logs') toggleLogTail();
     else if (action === 'attach') attachSelected();
     else if (action === 'approvals') toggleApprovals();
+    else if (action === 'spawn') toggleSpawn();
     else if (action === 'respawn') askRespawn();
     else if (action === 'backups') openBackups();
     else if (action === 'refresh') tick();
@@ -1021,6 +1043,14 @@ function runLive(opts) {
       draw();
       return;
     }
+    if (spawn) {
+      if (k === '\x03') return quit();
+      const r = _views.spawnKey(spawn, k);
+      if (r && r.cancel) spawn = null;
+      else if (r && r.launch) { launchSpawn(); return; }
+      draw();
+      return;
+    }
     if (respawn) {
       if (k === 'y') { startRespawn(); return; }
       respawn = null;
@@ -1104,7 +1134,8 @@ function runLive(opts) {
     else if (k === 'X') act('respawn');
     else if (k === 'R') act('backups');
     else if (k === 'o') act('options');
-    else if (k === 'S') act('setup');
+    else if (k === 'S') toggleSpawn();
+    else if (k === 'G') act('setup');
     else if (k === 'O' || k === 'T') act('orchestrate');
     else if (k === 'C') act('recover');
   };
@@ -1116,7 +1147,7 @@ function runLive(opts) {
       draw();
       return;
     }
-    if (h && ['orchestrate', 'today', 'log', 'backups', 'respawn', 'options', 'help', 'approvals'].includes(h.action)) {
+    if (h && ['orchestrate', 'today', 'log', 'backups', 'respawn', 'options', 'help', 'approvals', 'spawn'].includes(h.action)) {
       if (h.action === 'orchestrate') {
         if (orchestrate) orchestrate = null;
         else act('orchestrate');
@@ -1138,7 +1169,16 @@ function runLive(opts) {
       } else if (h.action === 'approvals') {
         if (approvals) approvals = null;
         else act('approvals');
+      } else if (h.action === 'spawn') {
+        if (spawn) spawn = null;
+        else act('spawn');
       }
+      draw();
+      return;
+    }
+    if (spawn && h) {
+      if (h.action === 'spawn-field') spawn.field = h.index;
+      else if (h.action === 'spawn') spawn = null;
       draw();
       return;
     }

@@ -85,6 +85,14 @@ function checkPaneSpawn(input = {}) {
   return { allowed: true, reason: null };
 }
 
+// The spawn drawer's capacity gate. It is the pane policy with a headless-first
+// reading: the caller passes the observed live pane count and swap percentage,
+// and a `mac` placement still needs a reason. A distinct name so the web/TUI
+// spawn API can assert against it directly.
+function canSpawn(input = {}) {
+  return checkPaneSpawn(input);
+}
+
 function paneIdOf(pane) {
   if (!pane || typeof pane !== 'object') return null;
   return pane.pane_id || pane.paneId || pane.id || null;
@@ -383,6 +391,7 @@ module.exports = {
   DEFAULT_CONFIG,
   resolveConfig,
   checkPaneSpawn,
+  canSpawn,
   findIdlePanes,
   reapIdlePanes,
   reapWorker,
