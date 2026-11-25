@@ -80,7 +80,11 @@ function rowHtml(row) {
   return [
     '<tr>',
     `<td data-label="Rank" class="num rank">${row.rank === undefined ? '' : escapeHtml(row.rank)}</td>`,
-    `<td data-label="Model" class="model"><span class="handle">${escapeHtml(row.model)}</span>${githubHtml(row.githubLogins)}</td>`,
+    `<td data-label="Model" class="model">${
+      row.href
+        ? `<a class="model-link" href="${escapeHtml(row.href)}"><span class="handle">${escapeHtml(row.model)}</span></a>`
+        : `<span class="handle">${escapeHtml(row.model)}</span>`
+    }${githubHtml(row.githubLogins)}</td>`,
     `<td data-label="Tool">${escapeHtml(row.tool)}</td>`,
     `<td data-label="Effort"><span class="tag">${escapeHtml(row.effort)}</span></td>`,
     `<td data-label="Run count" class="num">${escapeHtml(formatInt(row.runs))}</td>`,
