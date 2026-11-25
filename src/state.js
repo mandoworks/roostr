@@ -108,7 +108,12 @@ function sleepMs(ms) {
 // pid is dead, or older than staleMs, is reclaimed; otherwise the caller waits
 // up to timeoutMs before giving up. `fn` runs with the lock held and its return
 // value is passed through.
+const heldLocks = new Set();
+
 function withFileLock(file, fn, opts = {}) {
+  // Reentrant inside one process: an outer mutation may call a helper that
+  // also locks the same file, and POSIX advisory locks here are not recursive.
+  if (heldLocks.has(file)) return fn();
   const timeoutMs = opts.timeoutMs === undefined ? 2500 : opts.timeoutMs;
   const staleMs = opts.staleMs === undefined ? 15000 : opts.staleMs;
   const lockPath = `${file}.lock`;
@@ -146,8 +151,10 @@ function withFileLock(file, fn, opts = {}) {
   }
   try {
     fs.writeSync(fd, JSON.stringify({ pid: process.pid, at: Date.now() }));
+    heldLocks.add(file);
     return fn();
   } finally {
+    heldLocks.delete(file);
     try {
       fs.closeSync(fd);
     } catch (e4) {}

@@ -14,6 +14,7 @@ const crypto = require('node:crypto');
 const { spawn } = require('child_process');
 
 const stateDir = require('./state-dir');
+const fileState = require('./state');
 const ram = require('./ram');
 const t3 = require('./t3');
 
@@ -186,12 +187,14 @@ function writeRegistry(file, workers, container = 'object', extra = {}) {
 
 function upsertWorker(entry, options = {}) {
   const file = registryFile(options);
-  const { workers, container, extra } = readRegistry(file);
-  const idx = workers.findIndex((w) => w && w.id === entry.id);
-  if (idx >= 0) workers[idx] = { ...workers[idx], ...entry };
-  else workers.push(entry);
-  writeRegistry(file, workers, container, extra);
-  return entry;
+  return fileState.withFileLock(file, () => {
+    const { workers, container, extra } = readRegistry(file);
+    const idx = workers.findIndex((w) => w && w.id === entry.id);
+    if (idx >= 0) workers[idx] = { ...workers[idx], ...entry };
+    else workers.push(entry);
+    writeRegistry(file, workers, container, extra);
+    return entry;
+  });
 }
 
 function newRunId(kind) {
@@ -447,7 +450,18 @@ async function refreshHeadless(options = {}) {
     changed = true;
     result.workers.push({ id: w.id, pid: w.pid || null, state: w.state, rssKb: w.rssKb });
   }
-  if (changed) writeRegistry(file, workers, container, extra);
+  if (changed) {
+    // The loop awaited thread status, so merge under the lock against a fresh
+    // read instead of holding it across every network call.
+    fileState.withFileLock(file, () => {
+      const fresh = readRegistry(file);
+      for (const w of workers) {
+        const at = fresh.workers.findIndex((x) => x && x.id === w.id);
+        if (at >= 0) fresh.workers[at] = { ...fresh.workers[at], ...w };
+      }
+      writeRegistry(file, fresh.workers, fresh.container, fresh.extra);
+    });
+  }
   return result;
 }
 

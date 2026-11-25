@@ -183,6 +183,7 @@ function getApproval(id, options = {}) {
 // Transition any pending approval whose TTL has elapsed to denied-timeout.
 // Never a silent approval: an unanswered request expires as a denial.
 function expireStaleApprovals(now = Date.now(), options = {}) {
+  return state.withFileLock(approvalsFile(options), () => {
   const list = loadApprovals(options);
   let changed = false;
   for (const item of list) {
@@ -199,6 +200,7 @@ function expireStaleApprovals(now = Date.now(), options = {}) {
   }
   if (changed) saveApprovals(list, options);
   return list;
+  });
 }
 
 function normalizeCommand(command) {
@@ -262,6 +264,7 @@ function createApproval(input = {}, options = {}) {
 // Patch mutable display fields (used by the Chicken-Grill bridge to attach a
 // grill session and, once cooked, a spec path).
 function updateApproval(id, patch = {}, options = {}) {
+  return state.withFileLock(approvalsFile(options), () => {
   const list = loadApprovals(options);
   const index = list.findIndex((a) => a.id === id);
   if (index < 0) {
@@ -277,6 +280,7 @@ function updateApproval(id, patch = {}, options = {}) {
   }
   saveApprovals(list, options);
   return list[index];
+  });
 }
 
 // Resolve whether a token caller may decide this approval.
@@ -378,6 +382,7 @@ function decideApproval({
 // itself. No worker resume: the thread is already unblocked. This is the
 // daemon's reconciliation path, so it records an audit entry like a decision.
 function markApprovalAnswered(id, { decidedBy = 't3', note, now } = {}, options = {}) {
+  return state.withFileLock(approvalsFile(options), () => {
   const at = Number.isFinite(now) ? now : Date.now();
   const list = loadApprovals(options);
   const item = list.find((a) => a.id === id);
@@ -395,6 +400,7 @@ function markApprovalAnswered(id, { decidedBy = 't3', note, now } = {}, options 
   appendDecisionLog({ event: 'decision', ...item }, options);
   approvalBus.emit(`decided:${item.id}`, item);
   return item;
+  });
 }
 
 // If the worker behind this approval is hibernated, wake it up. Best-effort:
@@ -444,12 +450,14 @@ function writeRegistryDoc({ file, workers, container, extra }) {
 
 function patchWorker(workerId, patch, options = {}) {
   const doc = readRegistryDoc(options);
-  const index = doc.workers.findIndex((w) => w && w.id === workerId);
-  if (index < 0) return null;
-  const next = { ...doc.workers[index], ...patch };
-  doc.workers[index] = next;
-  writeRegistryDoc(doc);
-  return next;
+  return state.withFileLock(doc.file, () => {
+    const index = doc.workers.findIndex((w) => w && w.id === workerId);
+    if (index < 0) return null;
+    const next = { ...doc.workers[index], ...patch };
+    doc.workers[index] = next;
+    writeRegistryDoc(doc);
+    return next;
+  });
 }
 
 function findWorkerForApproval(approval, options = {}) {
@@ -463,6 +471,7 @@ function findWorkerForApproval(approval, options = {}) {
 // Mark a worker as parked on an approval. Called by `request` (waiting-approval)
 // and again by `wait` with hibernated true once the 60s poll is exhausted.
 function markWorkerWaitingApproval(workerId, approval, options = {}) {
+  return state.withFileLock(registryFile(options), () => {
   const id = String(workerId || (approval && approval.agentId) || '');
   if (!id) return { ok: false, error: 'worker id is required' };
   const now = Number.isFinite(options.now) ? options.now : Date.now();
@@ -506,6 +515,7 @@ function markWorkerWaitingApproval(workerId, approval, options = {}) {
   }
   writeRegistryDoc(doc);
   return { ok: true, worker };
+  });
 }
 
 function buildResumeTask(approval) {

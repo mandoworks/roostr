@@ -12,6 +12,7 @@
 
 const { execFileSync } = require('child_process');
 const crypto = require('crypto');
+const fileState = require('../../src/state');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -347,6 +348,7 @@ function upsertWorker(roostrStateDir, body, { requireExisting = false } = {}) {
     id = generateId();
   }
 
+  return fileState.withFileLock(paths.registryPath, () => {
   const workers = readWorkers(paths.registryPath);
   const index = workers.findIndex((w) => w.id === id);
   const existing = index >= 0 ? workers[index] : null;
@@ -373,6 +375,7 @@ function upsertWorker(roostrStateDir, body, { requireExisting = false } = {}) {
   }
   writeRegistry(paths.registryPath, workers);
   return { ok: true, worker: record };
+  });
 }
 
 function registerWorker(roostrStateDir, body) {
@@ -593,6 +596,7 @@ function reapWorkerProcess(roostrStateDir, id, payload = {}, deps = {}) {
     return { ok: false, status: 500, error: 'roostrStateDir not configured' };
   }
 
+  return fileState.withFileLock(paths.registryPath, () => {
   const workers = readWorkers(paths.registryPath);
   const index = workers.findIndex((w) => w && w.id === idCheck.value);
   if (index === -1) {
@@ -665,6 +669,7 @@ function reapWorkerProcess(roostrStateDir, id, payload = {}, deps = {}) {
     command: entry.command || payload.command,
     closed: { at: iso },
   };
+  });
 }
 
 function tokenEntries(doc) {
