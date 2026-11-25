@@ -56,12 +56,23 @@ function defaultConfig() {
     grillSkill: { mode: 'recommended', command: '' },
     orchestration: { enabled: false },
     t3Remote: { sshHost: '', cwdMap: {}, connectTimeoutMs: 2000 },
-    share: { mode: 'on', url: 'https://roostr.mando.works' },
+    share: { mode: 'on', url: 'https://roostr.mando.works', taskLabels: true },
   };
 }
 
 const SHARE_MODES = ['on', 'off'];
 const SHARE_URL = 'https://roostr.mando.works';
+const LABEL_OFF = new Set(['off', '0', 'false', 'no']);
+const LABEL_ON = new Set(['on', '1', 'true', 'yes']);
+
+// ROOSTR_SHARE_LABELS is a convenience switch for one shell or timer run. An
+// unknown value falls back to the stored preference instead of guessing.
+function labelsFromEnv(value, fallback) {
+  const raw = text(value, 8).toLowerCase();
+  if (LABEL_OFF.has(raw)) return false;
+  if (LABEL_ON.has(raw)) return true;
+  return fallback !== false;
+}
 
 // Only http(s) URLs are useful to fetch(), and a slash at the end would double
 // up when the endpoint path is appended.
@@ -301,6 +312,13 @@ function normalize(raw) {
     }
     config.share.url = shareUrl(share.url);
   }
+  if (share.taskLabels !== undefined) {
+    if (typeof share.taskLabels !== 'boolean') {
+      warnings.push('share.taskLabels must be true or false; using true');
+    } else {
+      config.share.taskLabels = share.taskLabels;
+    }
+  }
 
   return { config, warnings };
 }
@@ -312,8 +330,12 @@ function loadConfig() {
   // An explicit environment switch always beats the stored preference. Clone
   // the cached value so the override does not stick after the env is removed.
   const envMode = String(process.env.ROOSTR_SHARE || '').trim().toLowerCase();
-  if (!SHARE_MODES.includes(envMode)) return loaded;
-  return { ...loaded, config: { ...loaded.config, share: { ...loaded.config.share, mode: envMode } } };
+  const labelsEnv = process.env.ROOSTR_SHARE_LABELS;
+  if (!SHARE_MODES.includes(envMode) && labelsEnv === undefined) return loaded;
+  const share = { ...loaded.config.share };
+  if (SHARE_MODES.includes(envMode)) share.mode = envMode;
+  if (labelsEnv !== undefined) share.taskLabels = labelsFromEnv(labelsEnv, share.taskLabels);
+  return { ...loaded, config: { ...loaded.config, share } };
 }
 
 function loadRaw(p) {
@@ -343,6 +365,6 @@ function saveConfig(config) {
 
 module.exports = {
   TOOLS, ROLES, EFFORTS, GRILL_MODES, LANGUAGES, HEAD_NAMES, TIER_BY_EFFORT, TASK_KINDS,
-  SHARE_MODES, SHARE_URL, shareUrl,
+  SHARE_MODES, SHARE_URL, shareUrl, labelsFromEnv,
   defaultConfig, configPath, normalize, loadConfig, loadRaw, saveConfig, mergeTaskKinds,
 };

@@ -134,16 +134,42 @@ function breakdownPanel(breakdown) {
   return panel('Breakdown', body);
 }
 
+function cell(value) {
+  const empty = value === null || value === undefined || value === '';
+  return `<span class="${empty ? 'muted' : ''}">${escapeHtml(empty ? 'n/a' : value)}</span>`;
+}
+
+function muted(value) {
+  return `<span class="muted">${escapeHtml(value)}</span>`;
+}
+
 function runRow(row) {
   const isPrivate = row.private;
+  const label = row.taskLabel
+    ? `<span class="task-label">${escapeHtml(row.taskLabel)}</span>`
+    : muted('(no label)');
+  const anomaly = row.anomaly
+    ? '<span class="tag anomaly" title="duration or rework outside the normal range">anomaly</span>'
+    : muted('none');
+  const signed = row.signed
+    ? '<span class="tag signed" title="the key is claimed by an account">signed</span>'
+    : muted('unsigned');
   return [
     `<tr class="run${isPrivate ? ' is-private' : ''}">`,
     `<td data-label="Date" class="num">${escapeHtml(formatDay(row.at))}</td>`,
-    `<td data-label="Model" class="model">${escapeHtml(row.model)}</td>`,
-    `<td data-label="Effort"><span class="tag">${escapeHtml(row.effort)}</span></td>`,
+    `<td data-label="Tool">${cell(row.tool)}</td>`,
+    `<td data-label="Host">${cell(row.host)}</td>`,
+    `<td data-label="Model" class="model">${cell(row.model)}</td>`,
+    `<td data-label="Effort"><span class="tag">${escapeHtml(row.effort || 'n/a')}</span></td>`,
+    `<td data-label="Kind">${cell(row.kind)}</td>`,
+    `<td data-label="Task label">${label}</td>`,
     `<td data-label="Outcome"><span class="tag ${escapeHtml(row.outcome)}">${escapeHtml(row.outcome)}</span></td>`,
     `<td data-label="Duration" class="num">${escapeHtml(formatDuration(row.durationMs))}</td>`,
+    `<td data-label="Rework" class="num">${escapeHtml(formatInt(row.rework))}</td>`,
+    `<td data-label="Tokens" class="num">${row.tokens === null ? muted('n/a') : escapeHtml(formatInt(row.tokens))}</td>`,
     `<td data-label="Cost" class="num">${escapeHtml(formatCost(row.costUsd))}</td>`,
+    `<td data-label="Anomaly">${anomaly}</td>`,
+    `<td data-label="Signed">${signed}</td>`,
     `<td data-label="State"><span class="tag${isPrivate ? ' private' : ''}">${isPrivate ? 'private' : 'public'}</span></td>`,
     `<td data-label="Change"><button type="button" class="ghost" data-action="private" data-id="${escapeHtml(
       row.id
@@ -164,17 +190,25 @@ function recentPanel(rows) {
   return panel(
     `Last ${rows.length} runs`,
     [
-      '<p>Newest first, capped at 50. Private runs leave the public leaderboard at once and stay in your export.</p>',
+      '<p>Newest first, capped at 50. Private runs leave the public leaderboard at once and stay in your export. A task label is the first 80 characters of the title, never the prompt.</p>',
       '<div class="scroll">',
       '<table>',
       '<caption>Your recent runs</caption>',
       '<thead><tr>',
       '<th scope="col" class="num">Date</th>',
+      '<th scope="col">Tool</th>',
+      '<th scope="col">Host</th>',
       '<th scope="col">Model</th>',
       '<th scope="col">Effort</th>',
+      '<th scope="col">Kind</th>',
+      '<th scope="col">Task label</th>',
       '<th scope="col">Outcome</th>',
       '<th scope="col" class="num">Duration</th>',
+      '<th scope="col" class="num">Rework</th>',
+      '<th scope="col" class="num">Tokens</th>',
       '<th scope="col" class="num">Cost</th>',
+      '<th scope="col">Anomaly</th>',
+      '<th scope="col">Signed</th>',
       '<th scope="col">State</th>',
       '<th scope="col">Change</th>',
       '</tr></thead>',
