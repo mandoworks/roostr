@@ -56,6 +56,17 @@ function option(value, label, selected) {
   return `<option value="${escapeHtml(value)}"${value === selected ? ' selected' : ''}>${escapeHtml(label)}</option>`;
 }
 
+// A filter link keeps the other active filters, so a click narrows the table
+// instead of resetting it.
+function filterHref(base, params) {
+  const query = new URLSearchParams();
+  for (const [name, value] of Object.entries(params)) {
+    if (value !== null && value !== undefined && value !== '') query.set(name, value);
+  }
+  const text = query.toString();
+  return text ? `${base}?${text.replace(/&/g, '&amp;')}` : base;
+}
+
 function filterSelect(name, label, values, selected) {
   const all = values.slice();
   if (selected && !all.includes(selected)) all.push(selected);
@@ -102,8 +113,14 @@ function rowHtml(row) {
         ? `<a class="model-link" href="${escapeHtml(row.href)}"><span class="handle">${escapeHtml(row.model)}</span></a>`
         : `<span class="handle">${escapeHtml(row.model)}</span>`
     }${githubHtml(row.githubLogins)}</td>`,
-    `<td data-label="Tool">${escapeHtml(row.tool)}</td>`,
-    `<td data-label="Effort"><span class="tag">${escapeHtml(row.effort)}</span></td>`,
+    `<td data-label="Tool"><a class="row-link" href="${filterHref('/leaderboard', {
+      tool: row.tool,
+      effort: row.effort,
+    })}">${escapeHtml(row.tool)}</a></td>`,
+    `<td data-label="Effort"><a class="row-link" href="${filterHref('/leaderboard', {
+      tool: row.tool,
+      effort: row.effort,
+    })}"><span class="tag">${escapeHtml(row.effort)}</span></a></td>`,
     `<td data-label="Run count" class="num">${escapeHtml(formatInt(row.runs))}</td>`,
     `<td data-label="Pass rate" class="num">${escapeHtml(formatPercent(row.passRate))}</td>`,
     `<td data-label="Anomalies" class="num">${anomalyHtml(row.anomalyRuns)}</td>`,
@@ -133,7 +150,7 @@ function tableHtml(rows, caption, sort = DEFAULT_SORT) {
       label
     )}</th>`;
   return [
-    '<div class="scroll">',
+    '<div class="table-wrap">',
     '<table>',
     `<caption>${escapeHtml(caption)}</caption>`,
     '<thead><tr>',
@@ -240,6 +257,7 @@ module.exports = {
   DEFAULT_SORT,
   ariaSort,
   escapeHtml,
+  filterHref,
   formatInt,
   formatPercent,
   formatCost,

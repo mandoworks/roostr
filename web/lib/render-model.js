@@ -102,7 +102,7 @@ function splitTable(rows, renderRow, tool, caption, emptyText) {
   const th = (label, column, numeric = true) =>
     `<th scope="col"${numeric ? ' class="num"' : ''} aria-sort="${ariaSort(sort, column)}">${escapeHtml(label)}</th>`;
   return [
-    '<div class="scroll">',
+    '<div class="table-wrap">',
     '<table>',
     `<caption>${escapeHtml(caption)}</caption>`,
     '<thead><tr>',
@@ -160,7 +160,7 @@ function recentTable(rows, tool) {
     .join('');
   return [
     '<p class="note">Newest first, capped at 50. A task label is the title prefix, never the prompt.</p>',
-    '<div class="scroll">',
+    '<div class="table-wrap">',
     '<table>',
     '<caption>Recent public runs</caption>',
     '<thead><tr>',
@@ -312,6 +312,7 @@ function headerHtml(data) {
     countsHtml(totals),
     qualityHtml(totals),
     '<p class="head-links">',
+    `<a href="/patterns?tool=${encodeURIComponent(data.tool)}">Patterns for ${escapeHtml(data.tool)}</a> `,
     `<a href="${leaderboardHref(data.tool)}">Leaderboard rows for ${escapeHtml(data.tool)}</a> `,
     `<a href="${apiPatternsHref(data.tool, { model: data.model })}">Patterns JSON for this model</a> `,
     `<a href="${escapeHtml(data.apiPath)}">This page as JSON</a>`,
