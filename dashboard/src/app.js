@@ -40,6 +40,7 @@ const {
   spawnWorker,
 } = require('./registry-bridge');
 const { createApprovalsBridge } = require('./approvals-bridge');
+const { createModelsBridge } = require('./models-bridge');
 
 const MAX_JSON_BYTES = 64 * 1024;
 
@@ -209,7 +210,7 @@ function decodeSubpath(encoded) {
   }
 }
 
-function createApp({ config, store, auth, herdr, rateLimiter, audit, names, fetch: fetchImpl, execFile: execFileImpl, registryDeps, approvalsDeps }) {
+function createApp({ config, store, auth, herdr, rateLimiter, audit, names, fetch: fetchImpl, execFile: execFileImpl, registryDeps, approvalsDeps, modelsDeps }) {
   const authPublicDir = path.join(config.publicDir, 'auth');
   const controlPublicDir = path.join(config.publicDir, 'control');
   const namesPublicDir = path.join(config.publicDir, 'names');
@@ -227,6 +228,8 @@ function createApp({ config, store, auth, herdr, rateLimiter, audit, names, fetc
     fetchImpl,
     ...(approvalsDeps || {}),
   });
+
+  const modelsBridge = createModelsBridge(modelsDeps);
 
   function getSession(req) {
     const cookies = parseCookies(req.headers.cookie);
@@ -624,6 +627,32 @@ function createApp({ config, store, auth, herdr, rateLimiter, audit, names, fetc
 
     if (pathname === '/agents/api/registry' && method === 'GET') {
       return sendJson(res, 200, getRegistrySnapshot(config.roostrStateDir));
+    }
+
+    // Model routing evidence and pins. The session is already required here;
+    // the generic POST guard above enforced CSRF and Origin for the writes.
+    if (modelsBridge.matches(pathname)) {
+      let body = null;
+      if (method === 'POST') {
+        try {
+          body = await readJsonBody(req);
+        } catch (err) {
+          return sendJson(res, err.statusCode || 400, { error: err.message });
+        }
+      }
+      const out = await modelsBridge.handle({ method, pathname, body, session });
+      if (pathname === '/agents/api/models/pin' || pathname === '/agents/api/models/disable') {
+        const ok = out.status === 200;
+        audit.log({
+          ip: clientIp,
+          action: pathname.endsWith('/pin') ? 'models.pin' : 'models.disable',
+          summary: ok
+            ? `scope=${String((body && body.scope) || '-')} key=${String((body && body.key) || '-')} model=${String((body && body.model) || '-')}`
+            : `err=${(out.body && out.body.error) || 'failed'}`,
+          ok,
+        });
+      }
+      return sendJson(res, out.status, out.body);
     }
 
     if (pathname === '/agents/api/recommend' && method === 'GET') {
