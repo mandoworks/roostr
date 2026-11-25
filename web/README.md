@@ -22,7 +22,7 @@ ROOSTR_WEB_DB_URL_FILE=... ROOSTR_WEB_HOST=127.0.0.1 node web/server.js
   v5 exposes kind and duration on the public view for the pattern API.
 - Service: `roostr-web.service` (user unit at
   `~/.config/systemd/user/roostr-web.service`), `EnvironmentFile` at
-  `~/.secrets/roostr_web.env`, host `0.0.0.0:8970`.
+  `~/.roostr/web.env`, host `0.0.0.0:8970`.
 - Secrets: Infisical is the source of truth. They live in the `roostr` project,
   `prod` environment (`ROOSTR_WEB_DB_URL`, `ROOSTR_WEB_SESSION_SECRET`,
   `ROOSTR_WEB_PUBLIC_HOST`, `BREVO_API_KEY`, plus the bind/port, RP id and
@@ -31,7 +31,7 @@ ROOSTR_WEB_DB_URL_FILE=... ROOSTR_WEB_HOST=127.0.0.1 node web/server.js
 - Render the runtime env (0600, secrets never printed):
 
   ```bash
-  ./scripts/render-web-env.sh                 # -> ~/.secrets/roostr_web.env
+  ./scripts/render-web-env.sh                 # -> ~/.roostr/web.env
   ./scripts/render-web-env.sh --force         # overwrite a newer file
   systemctl --user restart roostr-web.service
   ```

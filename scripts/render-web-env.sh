@@ -6,13 +6,13 @@
 # EnvironmentFile.
 #
 # usage: render-web-env.sh [--force] [target]
-#   target   defaults to ~/.secrets/roostr_web.env
+#   target   defaults to ~/.roostr/web.env
 #   --force  overwrite a target that is newer than its last render
 set -euo pipefail
 
 PROJECT="${ROOSTR_SECRA_PROJECT:-roostr}"
 ENVF="${ROOSTR_SECRA_ENV:-prod}"
-DEFAULT_TARGET="$HOME/.secrets/roostr_web.env"
+DEFAULT_TARGET="$HOME/.roostr/web.env"
 
 FORCE=0
 TARGET=""
@@ -21,7 +21,7 @@ for arg in "$@"; do
     --force) FORCE=1 ;;
     -h|--help)
       echo "usage: render-web-env.sh [--force] [target]"
-      echo "  default target: ~/.secrets/roostr_web.env"
+      echo "  default target: ~/.roostr/web.env"
       exit 0
       ;;
     -*)

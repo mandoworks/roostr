@@ -12,7 +12,7 @@
 - `scripts/render-web-env.sh`: reads the required keys from `secra` project
   `roostr`, environment `prod`, writes the target at `0600` through a temp file,
   refuses a target newer than its last render unless `--force`, and prints only
-  the path and key names. Default target `~/.secrets/roostr_web.env`; a
+  the path and key names. Default target `~/.roostr/web.env`; a
   `$TARGET.from-secra` marker records the last render. Required keys are
   `ROOSTR_WEB_DB_URL`, `ROOSTR_WEB_SESSION_SECRET`, `ROOSTR_WEB_PUBLIC_HOST`
   and `BREVO_API_KEY`; bind/port, RP id and operator mailbox render when
@@ -38,7 +38,7 @@
   after creation; removing that one file fixed resolution. Worth remembering for
   the next new project.
 - Backed the hand-written file up to
-  `~/.secrets/roostr_web.env.pre-secra-20261125-173515` (0600) and rendered over
+  `~/.roostr/web.env.pre-secra-20261125-173515` (0600) and rendered over
   the live path. Verified by hash that every old value carried over unchanged;
   the file is now `0600` with the render header. Restarted
   `roostr-web.service`; it is active with no "session secret unset" warning and
@@ -57,7 +57,7 @@ That first install also captured the tables after ufw's postrm had stopped ufw,
 which had flushed every ufw chain and flipped the policies to ACCEPT. So the
 first `rules.v4` was correct but wide open. Fixed by restoring the snapshot
 taken before the install (`/tmp/iptables-before-persist.rules`), which brought
-back `-P INPUT DROP`, the 80/443/443udp/41641 rules and the tailnet allowance,
+back `-P INPUT DROP`, the 80/443/443udp/41641 rules and the Tailscale allowance,
 then saving again.
 
 Final state, all checked live:
@@ -86,7 +86,7 @@ IPv6 was already default-ACCEPT and ufw was not managing it; no change there.
   fixed the environment (the tests import dashboard modules, and verify skips
   only the suites, not those imports).
 - Hygiene leaves two expected internal warnings: this brief and `web/README.md`
-  both mention `~/.secrets/` and the public host. Neither is in the shipped file
+  both mention `~/.roostr/` and the public host. Neither is in the shipped file
   set.
 - `curl -sS -o /dev/null -w '%{http_code}' https://roostr.mando.works/api/healthz`:
   200 after every restart and after the firewall reload.

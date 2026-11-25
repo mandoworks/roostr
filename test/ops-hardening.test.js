@@ -66,7 +66,7 @@ function keysIn(file) {
 
 test('renders the default path at mode 0600 and prints no secret', () => {
   const home = freshDir();
-  const target = path.join(home, '.secrets', 'roostr_web.env');
+  const target = path.join(home, '.roostr', 'web.env');
   const res = run([], home);
   assert.equal(res.status, 0, res.stderr);
   assert.equal(fs.statSync(target).mode & 0o777, 0o600);

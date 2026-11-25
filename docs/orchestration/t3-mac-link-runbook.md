@@ -20,7 +20,7 @@ The MCP transport is opt-in. A machine keeps using SSH until
 
 Both machines must satisfy all of these before pairing:
 
-1. Tailscale is up on both, and OVH can resolve the Mac by its tailnet name.
+1. Tailscale is up on both, and OVH can resolve the Mac by its Tailscale name.
 2. `ssh <mac> -- true` from OVH succeeds without a passphrase prompt. SSH stays
    the fallback, so it is not optional.
 3. T3 is at least the supported version on both (`t3 --version`). Run
@@ -113,7 +113,7 @@ Edit `~/.roostr/config.json`:
 {
   "t3Remote": {
     "sshHost": "mac",
-    "cwdMap": { "/home/ubuntu/workspace": "/Users/<you>/workspace" },
+    "cwdMap": { "~/workspace": "/Users/<you>/workspace" },
     "transport": "mcp",
     "mcpUrl": "https://<mac>",
     "environmentId": "<environment-id>"
@@ -214,7 +214,7 @@ does not close an app pairing by itself.
 
 Both cases queue. Nothing is rerouted to OVH.
 
-### The Mac is asleep or off the tailnet
+### The Mac is asleep or off the Tailscale
 
 - `roostr tasks dispatch` probes SSH before cutting a worktree, keeps the row
   `pending` with reason `mac offline`, and returns success with a `queued`
