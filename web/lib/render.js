@@ -28,7 +28,9 @@ function formatPercent(value) {
 }
 
 function formatCost(value) {
-  return value === null || value === undefined ? 'n/a' : `$${Number(value).toFixed(4)}`;
+  if (value === null || value === undefined) return 'n/a';
+  const n = Number(value);
+  return Number.isFinite(n) ? `$${n.toFixed(4)}` : 'n/a';
 }
 
 function formatDay(value) {
@@ -79,7 +81,9 @@ function anomalyHtml(runs) {
 function rowHtml(row) {
   return [
     '<tr>',
-    `<td data-label="Rank" class="num rank">${row.rank === undefined ? '' : escapeHtml(row.rank)}</td>`,
+    `<td data-label="Rank" class="num rank">${
+      row.rank === null || row.rank === undefined ? 'n/a' : escapeHtml(row.rank)
+    }</td>`,
     `<td data-label="Model" class="model">${
       row.href
         ? `<a class="model-link" href="${escapeHtml(row.href)}"><span class="handle">${escapeHtml(row.model)}</span></a>`
@@ -140,9 +144,9 @@ function footerHtml(generatedAt) {
   return [
     '<footer>',
     '<p>Only metrics leave a machine. No prompt, diff or file content is sent or shown.</p>',
-    `<p>Ranked by pass rate, then cost per pass, then runs. Provisional rows are under ${escapeHtml(
+    `<p>Ranked by Wilson lower bound, then cost per pass (null last), then runs. Provisional rows are under ${escapeHtml(
       DEFAULT_MIN_RUNS
-    )} runs and always follow the table. Cap: ${escapeHtml(DAILY_CAP)} rows per key per UTC day.</p>`,
+    )} runs, carry no rank and always follow the table. Cap: ${escapeHtml(DAILY_CAP)} rows per key per UTC day.</p>`,
     `<p class="generated">Generated ${escapeHtml(generatedAt)}</p>`,
     '</footer>',
   ].join('');

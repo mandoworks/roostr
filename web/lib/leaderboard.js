@@ -4,6 +4,8 @@
 // ratios, labels, the provisional split and the order are decided here so the
 // rules are testable without a database.
 
+const { wilsonInterval } = require('./patterns');
+
 const DEFAULT_MIN_RUNS = 20;
 const MAX_MIN_RUNS = 1000000;
 
@@ -92,6 +94,7 @@ function buildRow(raw, minRuns) {
   const costRuns = int(raw.cost_runs);
   const verifiedRuns = Math.min(runs, int(raw.verified_runs));
   const anomalyRuns = Math.min(runs, int(raw.anomaly_runs));
+  const interval = wilsonInterval(firstTryPass, runs);
 
   return {
     tool: raw.tool,
@@ -100,6 +103,8 @@ function buildRow(raw, minRuns) {
     runs,
     firstTryPass,
     passRate: runs ? round(firstTryPass / runs, 4) : 0,
+    wilsonLow: interval.low,
+    wilsonHigh: interval.high,
     avgCostUsd: costRuns ? round(totalCost / costRuns, 6) : null,
     costPerPass: firstTryPass && costRuns ? round(totalCost / firstTryPass, 6) : null,
     verifiedShare: runs ? round(verifiedRuns / runs, 3) : 0,
@@ -108,11 +113,15 @@ function buildRow(raw, minRuns) {
     lastAt: raw.last_at ? new Date(raw.last_at).toISOString() : null,
     confidence: confidenceFor(runs),
     provisional: runs < minRuns,
+    rank: null,
   };
 }
 
+// The Wilson lower bound keeps a small perfect row from jumping a large strong
+// one. Cost per pass breaks a tie only when both rows carry a cost; a null cost
+// always sorts after a real one, and runs break what is left.
 function compareRows(a, b) {
-  if (a.passRate !== b.passRate) return b.passRate - a.passRate;
+  if (a.wilsonLow !== b.wilsonLow) return b.wilsonLow - a.wilsonLow;
   const aCost = a.costPerPass === null ? Infinity : a.costPerPass;
   const bCost = b.costPerPass === null ? Infinity : b.costPerPass;
   if (aCost !== bCost) return aCost - bCost;

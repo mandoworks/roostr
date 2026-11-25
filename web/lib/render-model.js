@@ -256,6 +256,30 @@ function countsHtml(totals) {
   ].join('');
 }
 
+const QUALITY_AMBER_ABOVE = 0.1;
+
+// Every page states the share of its runs that is questionable: anomalies, an
+// unknown tool and a missing cost. The line turns amber as soon as any share is
+// above ten percent, so a thin number is never silent.
+function qualityHtml(totals) {
+  const runs = Number(totals.runs) || 0;
+  const share = (count) => (runs ? count / runs : 0);
+  const anomalies = share(Number(totals.anomalyRuns) || 0);
+  const unknownTool = share(Number(totals.unknownToolRuns) || 0);
+  const noCost = share(Number(totals.noCostRuns) || 0);
+  const amber = anomalies > QUALITY_AMBER_ABOVE || unknownTool > QUALITY_AMBER_ABOVE || noCost > QUALITY_AMBER_ABOVE;
+  return [
+    `<p class="quality${amber ? ' quality-amber' : ''}">`,
+    '<strong>Data quality</strong>, as a share of runs: ',
+    `${escapeHtml(formatInt(totals.anomalyRuns))} anomal${Number(totals.anomalyRuns) === 1 ? 'y' : 'ies'} (${escapeHtml(
+      percent(anomalies)
+    )}), `,
+    `${escapeHtml(formatInt(totals.unknownToolRuns))} unknown tool (${escapeHtml(percent(unknownTool))}), `,
+    `${escapeHtml(formatInt(totals.noCostRuns))} no cost (${escapeHtml(percent(noCost))}).`,
+    '</p>',
+  ].join('');
+}
+
 function headerHtml(data) {
   const totals = data.totals;
   return [
@@ -277,6 +301,7 @@ function headerHtml(data) {
     `<div class="fact"><dt>Last seen</dt><dd>${escapeHtml(formatDay(totals.lastSeen))}</dd></div>`,
     '</dl>',
     countsHtml(totals),
+    qualityHtml(totals),
     '<p class="head-links">',
     `<a href="${leaderboardHref(data.tool)}">Leaderboard rows for ${escapeHtml(data.tool)}</a> `,
     `<a href="${apiPatternsHref(data.tool, { model: data.model })}">Patterns JSON for this model</a> `,
@@ -337,9 +362,9 @@ ${contributorsPanel(data.contributors, data.tool)}
 </main>
 <footer>
 <p>Only metrics leave a machine. No prompt, diff or file content is sent or shown.</p>
-<p>Ranked by Wilson lower bound, then cost per pass, then runs. Provisional rows are under ${escapeHtml(
+<p>Ranked by Wilson lower bound, then cost per pass (null last), then runs. A null cost renders n/a. Provisional rows are under ${escapeHtml(
     data.minRuns
-  )} runs and always follow the table.</p>
+  )} runs, carry no rank and always follow the table.</p>
 <p class="generated">Generated ${escapeHtml(data.generatedAt)}</p>
 </footer>
 </div>

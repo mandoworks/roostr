@@ -107,7 +107,7 @@ function buildBucket(raw, minRuns) {
     wilsonLow: interval.low,
     wilsonHigh: interval.high,
     avgCostUsd: costRuns ? round(totalCost / costRuns, 6) : null,
-    costPerPass: firstTryPass ? round(totalCost / firstTryPass, 6) : null,
+    costPerPass: firstTryPass && costRuns ? round(totalCost / firstTryPass, 6) : null,
     medianDurationMs: medianDuration === null ? null : Math.round(medianDuration),
     anomalyRuns,
     trend: trendFor(raw),
