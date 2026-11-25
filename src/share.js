@@ -53,9 +53,10 @@ function shareStatePath() {
 
 function newKey(now = Date.now()) {
   const id = crypto.randomUUID();
-  // v1 verifies against the key id (the dashboard never shows the raw id, only
-  // the derived handle). A separate secret needs server-side storage to HMAC.
-  return { id, secret: id, createdAt: new Date(now).toISOString() };
+  // The id names the key; the secret is the signing material. A key minted
+  // before the split still has secret === id and keeps working as a legacy key.
+  const secret = crypto.randomBytes(32).toString('hex');
+  return { id, secret, createdAt: new Date(now).toISOString() };
 }
 
 // Read the local key. `create` mints it the first time, on sync only, so a
@@ -92,6 +93,7 @@ function headersFor(key, timestamp, body) {
   return {
     'content-type': 'application/json',
     'X-Roostr-Key': key.id,
+    'X-Roostr-Key-Secret': key.secret,
     'X-Roostr-Timestamp': String(timestamp),
     'X-Roostr-Signature': sign(key.secret, key.id, timestamp, body),
   };
@@ -410,6 +412,7 @@ function statusPayload(opts = {}) {
     labels: effectiveLabelsFor(opts.env || process.env, loaded),
     url: loaded.config.share.url,
     keyId: keyInfo.key ? keyInfo.key.id : null,
+    keySecret: keyInfo.key ? keyInfo.key.secret : null,
     keyFile: keyInfo.file,
     pending: pending.length,
     uploaded: stored.uploaded.length,
@@ -494,6 +497,7 @@ async function main(argv = [], deps = {}) {
         out.write(`labels:    ${payload.labels ? 'on' : 'off'}\n`);
         out.write(`url:       ${payload.url}\n`);
         out.write(`key id:    ${payload.keyId || '(none yet, minted on first sync)'}\n`);
+        out.write(`key secret: ${payload.keySecret || '(none yet)'}\n`);
         out.write(`pending:   ${payload.pending}\n`);
         out.write(`uploaded:  ${payload.uploaded}\n`);
         out.write(`private:   ${payload.private}\n`);

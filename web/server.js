@@ -996,6 +996,7 @@ function dashboardMain(userRow, rows) {
         '<form data-form="claim">',
         '<div class="form-row">',
         '<label class="field" for="claim-key">Key id<input id="claim-key" name="keyId" type="text" spellcheck="false" autocomplete="off" placeholder="00000000-0000-4000-8000-000000000000" required></label>',
+        '<label class="field" for="claim-secret">Key secret<input id="claim-secret" name="secret" type="password" spellcheck="false" autocomplete="off" placeholder="from roostr share status"></label>',
         '<button type="submit">Claim key</button>',
         '</div>',
         '</form>',
@@ -1318,6 +1319,17 @@ function createServer({
         const target = await awaitingUser();
         if (!target) return sendJson(res, 401, { error: 'sign in first' });
         const rpID = auth.rpFrom(req.headers.host, process.env.ROOSTR_WEB_RP_ID);
+        // A fresh link on an account that already has a passkey is a login, not
+        // a second credential. Only a first enrolment registers.
+        const signedIn = await auth.sessionUser(req, store, secret, now());
+        const passkeys = await store.listPasskeys(target.id);
+        if (!signedIn && passkeys.length) {
+          const result = await auth.loginOptions({
+            store, email: target.email, secret, rpID, nowMs: now(),
+          });
+          addCookie(res, result.cookie);
+          return sendJson(res, 200, { options: result.options, login: true });
+        }
         const result = await auth.registrationOptions({ store, user: target, secret, rpID, nowMs: now() });
         addCookie(res, result.cookie);
         return sendJson(res, 200, { options: result.options });
@@ -1329,6 +1341,21 @@ function createServer({
         const parsed = await readJson(req);
         if (!parsed.ok) return sendJson(res, parsed.status, { error: parsed.reason });
         const rpID = auth.rpFrom(req.headers.host, process.env.ROOSTR_WEB_RP_ID);
+        const signedIn = await auth.sessionUser(req, store, secret, now());
+        const heldPasskeys = await store.listPasskeys(target.id);
+        if (!signedIn && heldPasskeys.length) {
+          const login = await auth.verifyLogin({
+            store, secret, rpID, origin, response: parsed.body,
+            cookieValue: session.cookiesOf(req)[session.CHALLENGE_COOKIE],
+            nowMs: now(),
+            verify: verifyLogin,
+          });
+          if (!login.ok) return sendJson(res, 401, { error: `passkey failed: ${login.reason}` });
+          await startSession(store, res, login.user.id, secret, now());
+          addCookie(res, session.clearChallengeCookie());
+          addCookie(res, session.clearPendingCookie());
+          return sendJson(res, 200, { ok: true });
+        }
         const result = await auth.verifyRegistration({
           store,
           user: target,
@@ -1463,7 +1490,7 @@ function createServer({
         if (!signedIn) return sendJson(res, 401, { error: 'sign in first' });
         const parsed = await readJson(req);
         if (!parsed.ok) return sendJson(res, parsed.status, { error: parsed.reason });
-        const result = await user.claimKey(store, signedIn.id, parsed.body.keyId);
+        const result = await user.claimKey(store, signedIn.id, parsed.body.keyId, parsed.body.secret);
         if (!result.ok) return sendJson(res, result.status, { error: result.reason });
         return sendJson(res, 200, result.body);
       }

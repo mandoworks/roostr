@@ -57,17 +57,25 @@ function cleanLabel(value, errors) {
   return text;
 }
 
-// Signing material is the key id in v1. A registered key may also be signed
-// with its stored verifier (sha256 of the id), so both spellings verify.
-function keyCandidates(keyId, key) {
-  const candidates = [Buffer.from(keyId, 'utf8')];
-  const dashed = keyId.replace(/-/g, '');
-  if (/^[0-9a-f]{32}$/i.test(dashed)) candidates.push(Buffer.from(dashed, 'hex'));
+function sha256(value) {
+  return crypto.createHash('sha256').update(value).digest();
+}
+
+// The key secret is the HMAC material; its sha256 is what the database stores,
+// so a database read cannot forge a share. A key minted before the split has
+// `secret === id` and its stored hash equals sha256(id), which is the only case
+// where the id alone is still accepted.
+function keyCandidates(keyId, key, secret) {
+  const id = Buffer.from(keyId, 'utf8');
+  const supplied = typeof secret === 'string' && secret ? Buffer.from(secret, 'utf8') : null;
   if (key && key.secret_hash) {
-    candidates.push(Buffer.isBuffer(key.secret_hash) ? key.secret_hash : Buffer.from(key.secret_hash));
-    candidates.push(Buffer.from(candidates[candidates.length - 1].toString('hex'), 'utf8'));
+    const stored = Buffer.isBuffer(key.secret_hash) ? key.secret_hash : Buffer.from(key.secret_hash);
+    const legacy = stored.equals(sha256(id));
+    if (supplied && sha256(supplied).equals(stored)) return [supplied];
+    return legacy ? [id] : [];
   }
-  return candidates;
+  if (supplied) return [supplied];
+  return [id];
 }
 
 function sign(secret, keyId, timestamp, body) {
@@ -96,7 +104,7 @@ function parseSignature(value) {
 
 // A bad or stale signature is a 401, never a 400, so a prober cannot tell a
 // malformed envelope from a forged one.
-function verifySignature({ keyId, timestamp, signature, body, key, nowMs }) {
+function verifySignature({ keyId, timestamp, signature, body, key, secret, nowMs }) {
   if (!isUuidV4(keyId)) return { ok: false, reason: 'key' };
   if (!/^\d{1,12}$/.test(timestamp)) return { ok: false, reason: 'timestamp' };
   const sent = Number(timestamp);
@@ -108,7 +116,7 @@ function verifySignature({ keyId, timestamp, signature, body, key, nowMs }) {
   if (!expected) return { ok: false, reason: 'signature' };
 
   const text = Buffer.isBuffer(body) ? body : Buffer.from(String(body === undefined ? '' : body), 'utf8');
-  for (const candidate of keyCandidates(keyId, key)) {
+  for (const candidate of keyCandidates(keyId, key, secret)) {
     const mac = crypto.createHmac('sha256', candidate);
     mac.update(`${keyId}.${timestamp}.`);
     mac.update(text);
@@ -293,6 +301,7 @@ async function ingest({ headers, body, store, nowMs }) {
   const keyId = header(headers, 'x-roostr-key');
   const timestamp = header(headers, 'x-roostr-timestamp');
   const signature = header(headers, 'x-roostr-signature');
+  const secret = header(headers, 'x-roostr-key-secret');
   const rawBody = Buffer.isBuffer(body) ? body : Buffer.from(String(body === undefined ? '' : body), 'utf8');
 
   if (rawBody.length > MAX_BODY_BYTES) {
@@ -303,7 +312,7 @@ async function ingest({ headers, body, store, nowMs }) {
   }
 
   const known = await store.getKey(keyId);
-  const verified = verifySignature({ keyId, timestamp, signature, body: rawBody, key: known, nowMs: at });
+  const verified = verifySignature({ keyId, timestamp, signature, body: rawBody, key: known, secret, nowMs: at });
   if (!verified.ok) {
     return jsonBody(401, { error: 'bad signature', reason: verified.reason });
   }
@@ -311,7 +320,7 @@ async function ingest({ headers, body, store, nowMs }) {
   // Trust on first use. A concurrent first upload can win the insert; a lost
   // race is fine because the key already exists with the same id.
   if (!known) {
-    const secretHash = crypto.createHash('sha256').update(keyId, 'utf8').digest();
+    const secretHash = secret ? sha256(Buffer.from(secret, 'utf8')) : sha256(Buffer.from(keyId, 'utf8'));
     const registered = await store.registerKey({ id: keyId, secretHash });
     if (!registered) await store.getKey(keyId);
   }

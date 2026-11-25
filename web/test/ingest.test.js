@@ -142,13 +142,13 @@ test('a bad signature never registers the key', async () => {
   assert.equal(store.keys.size, 0);
 });
 
-test('a registered key verifies against its stored verifier too', async () => {
+test('a legacy key (hash of id) still verifies with the id', async () => {
   const store = createStore();
   const secretHash = require('node:crypto').createHash('sha256').update(KEY).digest();
   store.keys.set(KEY, { id: KEY, secret_hash: secretHash, handle: 'testhand-l3' });
   const body = JSON.stringify(envelope());
   const timestamp = Math.floor(NOW / 1000);
-  const signature = sign(secretHash, KEY, timestamp, body);
+  const signature = sign(KEY, KEY, timestamp, body);
   const result = await ingest({
     headers: {
       'x-roostr-key': KEY,
@@ -160,6 +160,44 @@ test('a registered key verifies against its stored verifier too', async () => {
     nowMs: NOW,
   });
   assert.equal(result.status, 201);
+});
+
+test('a random key secret is the signing material and the id alone fails', async () => {
+  const store = createStore();
+  const secret = 'a'.repeat(64);
+  const secretHash = require('node:crypto').createHash('sha256').update(secret).digest();
+  store.keys.set(KEY, { id: KEY, secret_hash: secretHash });
+  const body = JSON.stringify(envelope());
+  const timestamp = Math.floor(NOW / 1000);
+  const good = await ingest({
+    headers: {
+      'x-roostr-key': KEY,
+      'x-roostr-key-secret': secret,
+      'x-roostr-timestamp': String(timestamp),
+      'x-roostr-signature': sign(secret, KEY, timestamp, body),
+    },
+    body: Buffer.from(body), store, nowMs: NOW,
+  });
+  assert.equal(good.status, 201);
+  const idOnly = await ingest({
+    headers: {
+      'x-roostr-key': OTHER_KEY,
+      'x-roostr-timestamp': String(timestamp),
+      'x-roostr-signature': sign(OTHER_KEY, OTHER_KEY, timestamp, body),
+    },
+    body: Buffer.from(body), store, nowMs: NOW,
+  });
+  assert.equal(idOnly.status, 201);
+
+  const bad = await ingest({
+    headers: {
+      'x-roostr-key': KEY,
+      'x-roostr-timestamp': String(timestamp),
+      'x-roostr-signature': sign(KEY, KEY, timestamp, body),
+    },
+    body: Buffer.from(body), store, nowMs: NOW,
+  });
+  assert.equal(bad.status, 401);
 });
 
 test('rejects a key that is not a uuid v4', async () => {

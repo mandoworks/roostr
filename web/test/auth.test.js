@@ -441,6 +441,24 @@ test('a signed-in settings page shows the sign-out button and one status id', as
   }
 });
 
+test('a fresh link on an account with a passkey logs in instead of enrolling again', async () => {
+  const store = makeStore();
+  const userRow = await store.createUser('again@example.com');
+  await store.insertPasskey({
+    credentialId: 'cred-1', userId: userRow.id, publicKey: new Uint8Array([1]), counter: 0,
+  });
+  const server = createServer({ store, sessionSecret: SECRET });
+  const port = await once(server);
+  try {
+    const pending = `roostr_pending=${session.pendingCookie(SECRET, userRow.id, Date.now() + 60000).split(';')[0].split('=')[1]}`;
+    const res = await post(port, '/api/auth/passkey/options', { cookie: pending });
+    assert.equal(res.status, 200);
+    assert.equal(JSON.parse(res.text).login, true);
+  } finally {
+    server.close();
+  }
+});
+
 test('logout clears the session row and the cookie', async () => {
   const store = makeStore();
   const userRow = await store.createUser('bye@example.com');

@@ -106,7 +106,7 @@
 
   async function register() {
     status('Waiting for the authenticator...', null);
-    const { options } = await api('/api/auth/passkey/options', { method: 'POST', body: {} });
+    const { options, login: asLogin } = await api('/api/auth/passkey/options', { method: 'POST', body: {} });
     const publicKey = Object.assign({}, options.publicKey || options);
     publicKey.challenge = b64urlToBytes(publicKey.challenge);
     if (publicKey.user && publicKey.user.id) publicKey.user.id = b64urlToBytes(publicKey.user.id);
@@ -114,6 +114,18 @@
       publicKey.excludeCredentials = publicKey.excludeCredentials.map((c) =>
         Object.assign({}, c, { id: b64urlToBytes(c.id) })
       );
+    }
+    if (asLogin) {
+      // The account already has a passkey, so the fresh link is a login step.
+      if (Array.isArray(publicKey.allowCredentials)) {
+        publicKey.allowCredentials = publicKey.allowCredentials.map((c) =>
+          Object.assign({}, c, { id: b64urlToBytes(c.id) })
+        );
+      }
+      const credential = await navigator.credentials.get({ publicKey });
+      await api('/api/auth/passkey/verify', { method: 'POST', body: authenticationJson(credential) });
+      window.location.assign('/user/settings');
+      return;
     }
     const credential = await navigator.credentials.create({ publicKey });
     const { token } = await api('/api/auth/passkey/verify', {
@@ -146,9 +158,9 @@
     }
   }
 
-  async function claim(keyId) {
+  async function claim(keyId, secret) {
     status('Claiming...', null);
-    const data = await api('/api/user/claim-key', { method: 'POST', body: { keyId } });
+    const data = await api('/api/user/claim-key', { method: 'POST', body: { keyId, secret } });
     status(`Key ${data.handle} is yours.`, 'good');
     window.setTimeout(() => window.location.reload(), 600);
   }
@@ -214,7 +226,8 @@
         await signIn(input.value);
       } else if (form.dataset.form === 'claim') {
         const input = form.querySelector('input[name="keyId"]');
-        await claim(input.value.trim());
+        const secret = form.querySelector('input[name="secret"]');
+        await claim(input.value.trim(), secret ? secret.value.trim() : '');
       } else if (form.dataset.form === 'name') {
         const input = form.querySelector('input[name="displayName"]');
         await saveName(input.value);

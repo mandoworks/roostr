@@ -24,12 +24,22 @@ function cleanDisplayName(value) {
   return { ok: true, value: text };
 }
 
-async function claimKey(store, userId, keyId) {
+async function claimKey(store, userId, keyId, secret) {
   if (!isKeyId(keyId)) return { ok: false, status: 400, reason: 'keyId must be a uuid v4' };
-  const key = await store.getKeyHandle(keyId.trim().toLowerCase());
-  if (!key) return { ok: false, status: 404, reason: 'no such key' };
-  await store.claimKey(userId, key.id);
-  return { ok: true, body: { claimed: true, handle: key.handle } };
+  const id = keyId.trim().toLowerCase();
+  const key = typeof store.getKey === 'function' ? await store.getKey(id) : null;
+  const handle = await store.getKeyHandle(id);
+  if (!key && !handle) return { ok: false, status: 404, reason: 'no such key, sync once first' };
+  // Possession of the secret is the proof. A restored legacy key has
+  // secret_hash === sha256(id), so an empty or id secret still passes.
+  const stored = key && key.secret_hash ? Buffer.from(key.secret_hash) : null;
+  const supplied = secret ? Buffer.from(String(secret), 'utf8') : Buffer.from(id, 'utf8');
+  const hash = crypto.createHash('sha256').update(supplied).digest();
+  if (stored && !hash.equals(stored)) {
+    return { ok: false, status: 403, reason: 'key secret does not match' };
+  }
+  await store.claimKey(userId, id);
+  return { ok: true, body: { claimed: true, handle: handle && handle.handle } };
 }
 
 function exportable(row) {

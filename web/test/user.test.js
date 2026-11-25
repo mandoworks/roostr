@@ -490,3 +490,30 @@ test('the display-name cleaner collapses whitespace and refuses controls', () =>
   assert.equal(clean(42).ok, false);
   assert.equal(clean('x'.repeat(41)).ok, false);
 });
+
+test('claiming a random-secret key needs the matching secret', async () => {
+  const store = makeStore();
+  const userRow = await store.createUser('proof@example.com');
+  const id = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  store.keys.set(id, {
+    id,
+    handle: 'key-bbbb',
+    secret_hash: crypto.createHash('sha256').update('right-secret').digest(),
+  });
+  store.getKey = async (keyId) => store.keys.get(keyId) || null;
+  const cookie = await signedInFor(store, userRow);
+  const server = createServer({ store, sessionSecret: SECRET });
+  const port = await once(server);
+  try {
+    const wrong = await req(port, '/api/user/claim-key', {
+      cookie, method: 'POST', body: { keyId: id, secret: 'wrong' },
+    });
+    assert.equal(wrong.status, 403);
+    const right = await req(port, '/api/user/claim-key', {
+      cookie, method: 'POST', body: { keyId: id, secret: 'right-secret' },
+    });
+    assert.equal(right.status, 200);
+  } finally {
+    server.close();
+  }
+});
