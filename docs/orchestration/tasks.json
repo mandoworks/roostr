@@ -550,7 +550,7 @@
       "status": "pending",
       "tool": "opencode",
       "effort": "low",
-      "model": "explabs/deepseek-v4-flash-uncensored-fast:free",
+      "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
       "fallbacks": [
         "explabs/deepseek-v4.1-flash"
       ],
