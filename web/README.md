@@ -35,8 +35,12 @@ falls back to the request and the box logs a warning at boot.
 - Database: `roostr_web` on the `infisical-postgres-1` container, owner role
   `roostr_web_app`. The host reaches it at the container IP, not `127.0.0.1:5432`
   (that is the Supabase pooler).
+- At boot `web/migrate.js` records and applies `schema_version`. If the
+  database was restored with `--no-owner`, new DDL is owned by the dumping role
+  and the app role cannot apply it: run the new `web/schema-*.sql` as that owner
+  once, then restart. A hand-migrated database is detected and recorded.
 - Schema in order: `schema.sql`, `schema-v2.sql`, `schema-v3.sql`,
-  `schema-v4.sql`, `schema-v5.sql`, `schema-v6.sql`, `schema-v7.sql`. Every file
+  `schema-v4.sql`, `schema-v5.sql`, `schema-v6.sql`, `schema-v7.sql`, `schema-v8.sql`. Every file
   is idempotent; v3 adds the retention folds and the optional GitHub link, v4
   adds the optional task label, v5 exposes kind and duration on the public view
   for the pattern API, v6 adds model routing, v7 adds attached skills and the

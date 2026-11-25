@@ -178,7 +178,7 @@ test('preflight: a mac launch checks the link and the remote version', async () 
   const offline = await views.t3LaunchPreflight({ kind: 't3', placement: 'mac' }, {
     t3: { supported: async () => ({ ok: true }) },
     t3remote: {
-      settings: () => ({ sshHost: 'mac.tailnet' }),
+      settings: () => ({ sshHost: 'mac.example' }),
       probeDetail: async () => ({ online: false, stderr: 'no route to host' }),
       preflight: async () => ({ ok: true }),
     },
@@ -189,7 +189,7 @@ test('preflight: a mac launch checks the link and the remote version', async () 
   const old = await views.t3LaunchPreflight({ kind: 't3', placement: 'mac' }, {
     t3: { supported: async () => ({ ok: false, version: '0.1.9', min: '0.1.12' }) },
     t3remote: {
-      settings: () => ({ sshHost: 'mac.tailnet' }),
+      settings: () => ({ sshHost: 'mac.example' }),
       probeDetail: async () => ({ online: true, stderr: '' }),
       preflight: async () => ({ ok: true, stdout: '0.1.9' }),
     },

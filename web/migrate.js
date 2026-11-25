@@ -76,7 +76,7 @@ async function migrate(pool, { dir = __dirname, known = KNOWN_VERSION, log = () 
       log(`applied schema v${m.version}`);
     } catch (err) {
       try { await client.query('rollback'); } catch { /* already broken */ }
-      throw new Error(`schema v${m.version} failed: ${err.message}`);
+      throw new Error(`schema v${m.version} failed: ${err.message}. A restored database is owned by the dumping role; apply web/schema-*.sql as that owner, then restart.`);
     } finally {
       client.release();
     }
