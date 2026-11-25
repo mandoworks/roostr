@@ -12,6 +12,7 @@ const { ingest, MAX_BODY_BYTES, isUuidV4 } = require('./lib/ingest');
 const { rank, parseFilters } = require('./lib/leaderboard');
 const patterns = require('./lib/patterns');
 const retention = require('./lib/retention');
+const migrate = require('./migrate');
 const { renderPage, escapeHtml, formatDay } = require('./lib/render');
 const renderUser = require('./lib/render-user');
 const modelPage = require('./lib/model-page');
@@ -1798,7 +1799,7 @@ function dbUrlFrom(env = process.env) {
   return null;
 }
 
-function start() {
+async function start() {
   let url;
   try {
     url = dbUrlFrom();
@@ -1830,6 +1831,14 @@ function start() {
     process.stderr.write(`roostr-web: idle database client error: ${err && err.message}\n`);
   });
   const store = createStore(pool);
+  try {
+    const version = await migrate.ensure(pool, { log: (line) => process.stdout.write(`roostr-web: ${line}\n`) });
+    if (!Number.isInteger(version)) throw new Error('schema version could not be read');
+  } catch (err) {
+    process.stderr.write(`roostr-web: migration failed: ${err.message}\n`);
+    await pool.end().catch(() => {});
+    process.exit(1);
+  }
   const server = createServer({ store });
   server.listen(PORT, HOST, () => {
     process.stdout.write(`roostr-web listening on http://${HOST}:${PORT}\n`);

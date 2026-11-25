@@ -10,6 +10,8 @@ const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-board-ledger-'));
 process.env.CREW_BOARD_LEDGER = path.join(tmpRoot, 'none.jsonl');
 process.env.CREW_BOARD_SUMMARY = path.join(tmpRoot, 'missing-summary.json');
 process.env.CREW_BOARD_MODELS = path.join(tmpRoot, 'missing-models.json');
+// The runtime setup config is user state; keep the test on defaults.
+process.env.ROOSTR_CONFIG = path.join(tmpRoot, 'config.json');
 
 after(() => {
   fs.rmSync(tmpRoot, { recursive: true, force: true });

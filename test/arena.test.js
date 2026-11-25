@@ -10,6 +10,8 @@ const advisor = require('../src/advisor');
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-board-arena-'));
 process.env.ROOSTR_GLOBAL_SUMMARY = path.join(tmpRoot, 'global-summary.json');
 process.env.ROOSTR_STATE_DIR = tmpRoot;
+// The runtime setup config is user state; keep the test on defaults.
+process.env.ROOSTR_CONFIG = path.join(tmpRoot, 'config.json');
 
 after(() => {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
