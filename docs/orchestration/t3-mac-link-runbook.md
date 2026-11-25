@@ -113,7 +113,7 @@ Edit `~/.roostr/config.json`:
 {
   "t3Remote": {
     "sshHost": "mac",
-    "cwdMap": { "~/workspace": "/Users/<you>/workspace" },
+    "cwdMap": { "~/workspace": "<mac-home>/workspace" },
     "transport": "mcp",
     "mcpUrl": "https://<mac>",
     "environmentId": "<environment-id>"
