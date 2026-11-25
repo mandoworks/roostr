@@ -28,6 +28,7 @@ const crypto = require('node:crypto');
 const { EventEmitter } = require('node:events');
 
 const stateDir = require('./state-dir');
+const state = require('./state');
 const runner = require('./runner');
 const t3 = require('./t3');
 const approvePolicy = require('./approve-policy');
@@ -247,9 +248,11 @@ function createApproval(input = {}, options = {}) {
     grillSessionId: null,
     grillSpecPath: input.grillSpecPath ? String(input.grillSpecPath) : null,
   };
-  const list = expireStaleApprovals(now, options);
-  list.push(item);
-  saveApprovals(list, options);
+  state.withFileLock(approvalsFile(options), () => {
+    const list = expireStaleApprovals(now, options);
+    list.push(item);
+    saveApprovals(list, options);
+  });
   approvalBus.emit('created', item);
   return item;
 }
@@ -328,31 +331,34 @@ function decideApproval({
     throw err;
   }
   const at = Number.isFinite(now) ? now : Date.now();
-  const list = expireStaleApprovals(at, options);
-  const item = list.find((a) => a.id === id);
-  if (!item) {
-    const err = new Error(`Approval not found: ${id}`);
-    err.statusCode = 404;
-    throw err;
-  }
-  if (item.status !== 'pending') {
-    const err = new Error(`Approval ${id} is already ${item.status}`);
-    err.statusCode = 409;
-    throw err;
-  }
+  const item = state.withFileLock(approvalsFile(options), () => {
+    const list = expireStaleApprovals(at, options);
+    const found = list.find((a) => a.id === id);
+    if (!found) {
+      const err = new Error(`Approval not found: ${id}`);
+      err.statusCode = 404;
+      throw err;
+    }
+    if (found.status !== 'pending') {
+      const err = new Error(`Approval ${id} is already ${found.status}`);
+      err.statusCode = 409;
+      throw err;
+    }
 
-  assertAuthority(item, { authType, actor, actorRole, actorHostScope });
+    assertAuthority(found, { authType, actor, actorRole, actorHostScope });
 
-  item.status = decision;
-  item.decidedAt = new Date(at).toISOString();
-  item.decidedBy = String(
-    actor || (authType === 'passkey' ? 'operator-passkey' : 'unknown')
-  );
-  item.actorHostScope = actorHostScope ? String(actorHostScope) : null;
-  item.decisionNote = note ? String(note) : null;
-  if (grillSpecPath) item.grillSpecPath = String(grillSpecPath);
-  if (auto === true) item.auto = true;
-  saveApprovals(list, options);
+    found.status = decision;
+    found.decidedAt = new Date(at).toISOString();
+    found.decidedBy = String(
+      actor || (authType === 'passkey' ? 'operator-passkey' : 'unknown')
+    );
+    found.actorHostScope = actorHostScope ? String(actorHostScope) : null;
+    found.decisionNote = note ? String(note) : null;
+    if (grillSpecPath) found.grillSpecPath = String(grillSpecPath);
+    if (auto === true) found.auto = true;
+    saveApprovals(list, options);
+    return found;
+  });
   const logEntry = { event: 'decision', ...item };
   if (auto === true) logEntry.auto = true;
   appendDecisionLog(logEntry, options);

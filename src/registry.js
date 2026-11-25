@@ -14,6 +14,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('node:crypto');
 const stateDir = require('./state-dir');
+const state = require('./state');
 
 const VALID_STATES = ['working', 'waiting-approval', 'idle', 'done', 'failed'];
 const VALID_MODES = ['headless', 'pane'];
@@ -119,6 +120,18 @@ function loadRegistry(options = {}) {
 
 function saveRegistry(records, options = {}) {
   writeAtomic(registryFile(options), JSON.stringify(records, null, 2) + '\n');
+}
+
+// Every mutation is a read-modify-write under the advisory file lock, so two
+// daemons or a daemon plus a CLI cannot drop each other's workers. The callback
+// gets the fresh list and returns the value the caller sees.
+function mutateRegistry(options, fn) {
+  return state.withFileLock(registryFile(options), () => {
+    const records = loadRegistry(options);
+    const out = fn(records);
+    saveRegistry(records, options);
+    return out;
+  });
 }
 
 function isRecord(v) {
@@ -233,25 +246,25 @@ function registerWorker(payload = {}, options = {}) {
     throw new Error('registerWorker requires a payload object');
   }
   const now = nowMs(options);
-  const records = loadRegistry(options);
-  let id = textOrNull(payload.id);
-  if (!id) {
-    id = generateId(payload, now);
-    while (records.some((r) => r.id === id)) id = generateId(payload, now + 1);
-  }
-  const index = records.findIndex((r) => r.id === id);
-  const existing = index >= 0 ? records[index] : null;
-  const record = normalizeRecord({ ...payload, id }, existing, now);
-  if (index >= 0) records[index] = record;
-  else records.push(record);
-  saveRegistry(records, options);
-  return record;
+  return mutateRegistry(options, (records) => {
+    let id = textOrNull(payload.id);
+    if (!id) {
+      id = generateId(payload, now);
+      while (records.some((r) => r.id === id)) id = generateId(payload, now + 1);
+    }
+    const index = records.findIndex((r) => r.id === id);
+    const existing = index >= 0 ? records[index] : null;
+    const record = normalizeRecord({ ...payload, id }, existing, now);
+    if (index >= 0) records[index] = record;
+    else records.push(record);
+    return record;
+  });
 }
 
 // Patch a live worker: state, task, session, rssKb, pid, command and the two
 // heartbeat stamps. Unknown ids return null. Invalid states throw.
 function updateStatus(id, patch = {}, options = {}) {
-  const records = loadRegistry(options);
+  return mutateRegistry(options, (records) => {
   const index = records.findIndex((r) => r.id === id);
   if (index < 0) return null;
   const now = nowMs(options);
@@ -279,15 +292,15 @@ function updateStatus(id, patch = {}, options = {}) {
   next.lastHeartbeat = textOrNull(patch.lastHeartbeat) || new Date(now).toISOString();
   next.updatedAt = textOrNull(patch.updatedAt) || new Date(now).toISOString();
   records[index] = next;
-  saveRegistry(records, options);
   return next;
+  });
 }
 
 // Archive a terminal worker: a flag Roostr keeps itself, because t3 0.1.12
 // exposes no archive command. The thread and its session handle stay untouched,
 // so a resume still works. A live turn or a pending approval is refused.
 function archiveWorker(id, options = {}) {
-  const records = loadRegistry(options);
+  return mutateRegistry(options, (records) => {
   const index = records.findIndex((r) => r.id === id);
   if (index < 0) return null;
   const record = records[index];
@@ -303,12 +316,12 @@ function archiveWorker(id, options = {}) {
     updatedAt: new Date(now).toISOString(),
   };
   records[index] = next;
-  saveRegistry(records, options);
   return next;
+  });
 }
 
 function unarchiveWorker(id, options = {}) {
-  const records = loadRegistry(options);
+  return mutateRegistry(options, (records) => {
   const index = records.findIndex((r) => r.id === id);
   if (index < 0) return null;
   const record = records[index];
@@ -318,8 +331,8 @@ function unarchiveWorker(id, options = {}) {
   if (record.archived !== true) return record;
   const next = { ...record, archived: false, archivedAt: null };
   records[index] = next;
-  saveRegistry(records, options);
   return next;
+  });
 }
 
 // All workers, sorted by startedAt then id for a stable listing.
