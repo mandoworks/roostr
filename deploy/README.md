@@ -76,3 +76,8 @@ user units. They assume a checkout at `%h/workspace/roostr` and secrets at
 must contain `ROOSTR_PUBLIC_ORIGIN=https://<public-host>` for browser writes.
 Install with `cp deploy/*.service ~/.config/systemd/user/` and
 `systemctl --user daemon-reload`.
+
+The backup unit calls `%h/.roostr/bin/backup-failed` when present and
+executable, with `backup-failed` as its argument. That is the page hook; the
+run still exits non-zero. `loginctl enable-linger $USER` keeps the user timer
+alive without a login session.

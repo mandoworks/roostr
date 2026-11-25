@@ -654,7 +654,16 @@ function createStore(pool) {
         "delete from email_requests where requested_at < $1::timestamptz - interval '7 days'",
         [at]
       );
-      return { sessions: sessions.rowCount, tokens: tokens.rowCount, requests: requests.rowCount };
+      // A key that never uploaded and nobody claimed is abandoned registration
+      // noise. Keep a week for a first upload to arrive.
+      const keys = await pool.query(
+        `delete from keys k
+         where k.created_at < $1::timestamptz - interval '7 days'
+           and not exists (select 1 from contributions c where c.key_id = k.id)
+           and not exists (select 1 from user_keys uk where uk.key_id = k.id)`,
+        [at]
+      );
+      return { sessions: sessions.rowCount, tokens: tokens.rowCount, requests: requests.rowCount, keys: keys.rowCount };
     },
     async lastFoldAt() {
       const { rows } = await pool.query('select last_fold_at from retention_state where id = 1');
@@ -1884,8 +1893,8 @@ async function start() {
       if (typeof store.sweepExpired === 'function') {
         try {
           const swept = await store.sweepExpired();
-          if (swept.sessions || swept.tokens || swept.requests) {
-            process.stdout.write(`roostr-web: swept ${swept.sessions} sessions, ${swept.tokens} tokens, ${swept.requests} email requests\n`);
+          if (swept.sessions || swept.tokens || swept.requests || swept.keys) {
+            process.stdout.write(`roostr-web: swept ${swept.sessions} sessions, ${swept.tokens} tokens, ${swept.requests} email requests, ${swept.keys} keys\n`);
           }
         } catch (err) {
           process.stderr.write(`roostr-web: expired-row sweep failed: ${err && err.message}\n`);

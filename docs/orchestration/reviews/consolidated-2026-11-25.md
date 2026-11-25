@@ -43,33 +43,33 @@ Source reports: `judge-data-scored.md`, `judge-security-scored.md`,
 | DATA-3 | Fold rows reach the leaderboard but no model or user page | fixed | model page unions `model_folds`; export folds; model and user tests |
 | DATA-4 | Leaderboard ranked by raw rate while model pages used Wilson | fixed | one Wilson comparator; opposite-order fixture |
 | DATA-5 | Export is a silent subset after a fold | fixed | same change as OPS-06 |
-| DATA-6 | Token provenance is stored then dropped; no cost source | open | `pkg-p7-provenance`: render source tags and a `cost_source` column |
+| DATA-6 | Token provenance is stored then dropped; no cost source | fixed | schema v8 `cost_source`, token/cost tags; provenance package tests |
 | UX-J3 | Signed-in leaderboard still said Sign in, no personal link | fixed | session read on the page, Board/Settings links; render test |
-| UX-J4 | Kind links lost the `kind` filter | open | `pkg-p7-web-filters`: accept kind in filters or link to a kind-aware page |
-| UX-J5 | Mobile detail card never scrolls or takes focus | open | `pkg-p7-dashboard-mobile`: scroll and focus the card, detail first on narrow |
+| UX-J4 | Kind links lost the `kind` filter | fixed | kind in filters and query, Kind select, kind fixture test |
+| UX-J5 | Mobile detail card never scrolls or takes focus | fixed | selectPane scrolls and focuses on narrow viewports |
 | UX-J6 | No `/user/run/:id` detail route | fixed | ownership-scoped route and row links |
 | UX-J7 | Heading and footer hardcoded 20 while the split honoured `minRuns` | fixed | `filters.minRuns` threaded through both |
-| UX-J8 | Design docs describe a repo, seed and recommender that never shipped | open | `pkg-p7-docs`: mark superseded, add the real route table |
+| UX-J8 | Design docs describe a repo, seed and recommender that never shipped | fixed | both docs marked superseded |
 | UX-N1 | Signed-in settings hid the sign-out button | fixed | template flag inverted correctly, auth test |
 | UX-N2 | Every panel emitted `id="status"` | fixed | one id, later panels are plain live regions, auth test |
 | WF-04 | Token authority keyed off a display label with no role | fixed | explicit role or token label, resident-role refusal |
 | WF-05 | Hibernation never stopped the old process, so a resume forked a client | fixed | signal, bounded wait, one warning, resume tests |
 | WF-06 | Resume dropped model, effort and placement; failure was swallowed | fixed | options preserved, retry then `failed` with `resumeError` |
 | WF-07 | SSH split the task into separate remote words | fixed | one argv string per remote command, argv tests |
-| WF-08 | Mac prompt kept unmapped local paths | open | `pkg-p7-mac-paths`: map worktree and skill paths before send |
-| WF-09 | Supporting files were outside the skill hash | open | `pkg-p7-skill-tree-hash`: hash the tree, not just SKILL.md |
+| WF-08 | Mac prompt kept unmapped local paths | fixed | strict `mapPath` on worktree, brief, report and skills; t3 tests |
+| WF-09 | Supporting files were outside the skill hash | fixed | tree digest in the revision hash; changed-helper test |
 | WF-10 | A TTL denial never reached the worker | fixed | expiry resumes with the denial or fails a T3 mirror loudly |
-| WF-11 | Auto-approve denylist missed routine spellings | open | `pkg-p7-policy-argv`: match the argv that runs, not the client string |
+| WF-11 | Auto-approve denylist missed routine spellings | fixed | token denylist covers wrappers, absolute paths, shell operators |
 | WF-12 | Web trust verified without step-up | fixed | same as NEW-1 |
 | WF-13 | Nothing marks a task done or failed, so a dependency chain stops | fixed | `syncTaskOutcomes` mirrors terminal workers; plan-gate test |
 | WF-14 | Dispatch has no concurrency or breaker gate | fixed | `--max` cap and stop-on-failure; cap test |
-| WF-15 | Policy approves the client command string, not the argv | open | `pkg-p7-policy-argv` with WF-11 |
+| WF-15 | Policy approves the client command string, not the argv | fixed | `--argv` is the proof, note records argv vs text |
 | WF-16 | roostrd reconciles Mac rows with local status calls | fixed | remote options passed to both sweeps; roostrd test |
 | WF-17 | A blocked T3 thread re-filed an approval | fixed | thread-id join and re-check under the approval lock |
 | OPS-09 | Pool had no error listener | fixed | pool error logged, service survives a client reset |
 | OPS-10 | Expired sessions, tokens and email rows were never swept | fixed | daily sweep with counts |
 | OPS-11 | The retention window and override were undocumented | fixed | README names the variable and irreversibility |
-| OPS-12 | The backup timer can fail forever in silence | open | `pkg-p7-ops-alerts`: `OnFailure=`, linger, last-success field |
+| OPS-12 | The backup timer can fail forever in silence | fixed | failure hook, `.last-success`, linger on the box |
 | OPS-13 | No unit file in the repo | fixed | `deploy/` carries web, dashboard, daemon and backup units |
 | OPS-14 | Ledger rotation kept one generation and readers ignored archives | fixed | numbered archives, prune by count, readers read them oldest first |
 | OPS-15 | Shutdown had no deadline | fixed | 10 s drain deadline before SIGKILL |
@@ -91,7 +91,7 @@ Grouped by owner, because a P2 does not block the internal beta.
 | `pkg-p7-template-safety` | SEC-9 (`$&` in templates), SEC-14 (C0 in filter text), NEW-4 (import tree size cap) |
 | `pkg-p7-task-lifecycle` | WF-18/19/21-25/28/29/34-36: plan executor, task lock, partial failure, status ordering |
 | `pkg-p7-tui-edges` | WF-26/27/30-33/37-40: TUI expiry, hibernation badge, preflight, template id |
-| `pkg-p7-ops-alerts` | OPS-12, OPS-17 (prune abandoned keys); units are now in `deploy/` |
+| `pkg-p7-ops-alerts` | units are now in `deploy/`; abandoned keys pruned by the daily sweep |
 | `pkg-p7-sql-tests` | the fold/view SQL still has no Postgres-executed test |
 
 ## Re-score rule
