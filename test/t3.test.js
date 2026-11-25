@@ -364,3 +364,22 @@ process.exit(0);
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('supported: compares the installed version to the tested minimum', async () => {
+  assert.equal(t3.compareVersions('0.1.9', '0.1.12'), -1);
+  assert.equal(t3.compareVersions('0.1.12', '0.1.12'), 0);
+  assert.equal(t3.compareVersions('0.2.0', '0.1.12'), 1);
+  assert.deepEqual(await t3.supported({ t3Version: '0.1.9' }), { ok: false, version: '0.1.9', min: '0.1.12' });
+  assert.equal((await t3.supported({ t3Version: 'v0.2.1' })).ok, true);
+  assert.deepEqual(await t3.supported({ t3Version: '' }), { ok: true, version: null, min: '0.1.12' });
+});
+
+test('runner main: an old t3 is refused with an upgrade note', async () => {
+  t3.resetAvailabilityCache();
+  const streams = io();
+  const code = await runner.main(['--kind', 't3', '--task', 't', '--t3-provider', 'p'], {
+    ...streams, probe: async () => true, t3Version: '0.1.9',
+  });
+  assert.equal(code, 2);
+  assert.match(streams.err, /older than the supported 0\.1\.12; run t3 update/);
+});

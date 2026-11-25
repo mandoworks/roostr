@@ -412,6 +412,11 @@ async function refreshHeadless(options = {}) {
               : st.status === 'done' || st.status === 'complete' || st.status === 'settled' ? 'done'
                 : 'working';
           w.state = mapped;
+          if (mapped === 'done') {
+            const parsed = t3.parseThreadResult(tailLog(w.id));
+            if (parsed && parsed.usage) w.usage = parsed.usage;
+            if (parsed && parsed.costUsd != null) w.costUsd = parsed.costUsd;
+          }
           w.rssKb = mapped === 'working' ? (w.pid ? ram.treeRss(table, w.pid) : null) : 0;
           w.updatedAt = when;
           w.lastHeartbeat = when;
@@ -616,6 +621,13 @@ async function main(argv = [], options = {}) {
   if (o.kind === 't3' && !(await t3.isAvailable(options))) {
     err.write('roostr run: t3 is not available (install T3 Code or set T3_BIN_PATH)\n');
     return 2;
+  }
+  if (o.kind === 't3') {
+    const sup = await t3.supported(options);
+    if (!sup.ok) {
+      err.write(`roostr run: t3 ${sup.version} is older than the supported ${sup.min}; run t3 update\n`);
+      return 2;
+    }
   }
 
   const result = await spawnHeadless(o, options);

@@ -28,7 +28,7 @@
 //   roostr t3 [...]          T3 Code backend capabilities and prerequisites
 //   roostr daemon [...]      the roostrd control plane (serve, ensure, status, stop)
 //   roostr webhook [...]     emit a signed test event or report webhook status
-//   roostr attach [...]      print a resume command, or open an optional Herdr viewer pane
+//   roostr attach [...]      print a resume command or t3 link, or open an optional Herdr viewer pane
 
 const path = require('path');
 
@@ -127,9 +127,10 @@ if (argv[0] === 'report') {
     const registry = require(path.join(src, 'registry.js'));
     const rest = argv.slice(1);
     const herdrFlag = rest.includes('--herdr');
+    const t3Flag = rest.includes('--t3');
     const id = rest.find((a) => !a.startsWith('-'));
     if (!id) {
-      process.stderr.write('usage: roostr attach [--herdr] <worker-id>\n');
+      process.stderr.write('usage: roostr attach [--herdr|--t3] <worker-id>\n');
       process.exitCode = 2;
       return;
     }
@@ -137,6 +138,16 @@ if (argv[0] === 'report') {
     if (!w) {
       process.stderr.write(`roostr attach: unknown worker ${id}\n`);
       process.exitCode = 1;
+      return;
+    }
+    if (t3Flag) {
+      if (!w.threadLink) {
+        process.stderr.write(`roostr attach: worker ${id} has no t3 thread link\n`);
+        process.exitCode = 1;
+        return;
+      }
+      process.stdout.write(`${w.threadLink}\n`);
+      process.exitCode = 0;
       return;
     }
     const tool = w.tool || w.kind || 'opencode';

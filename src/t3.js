@@ -14,6 +14,7 @@ const path = require('path');
 const { execFile } = require('child_process');
 
 const PROBE_TIMEOUT_MS = 500;
+const MIN_VERSION = '0.1.12';
 const CACHE_TTL_MS = 30 * 1000;
 const USAGE = 'usage: roostr t3 capabilities [--json]';
 
@@ -27,6 +28,39 @@ function manifestPath(options = {}) {
   if (options.manifestPath) return options.manifestPath;
   const home = process.env.T3CODE_HOME || path.join(os.homedir(), '.t3');
   return path.join(home, 'userdata', 'model-manifest.json');
+}
+
+function versionTuple(text) {
+  const m = /(\d+)\.(\d+)\.(\d+)/.exec(String(text == null ? '' : text));
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
+
+function compareVersions(a, b) {
+  const x = versionTuple(a);
+  const y = versionTuple(b);
+  if (!x || !y) return 0;
+  for (let i = 0; i < 3; i++) {
+    if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
+  }
+  return 0;
+}
+
+function version(options = {}) {
+  if (options.t3Version) return Promise.resolve(String(options.t3Version));
+  return new Promise((resolve) => {
+    execFile(resolveBin(options), ['--version'], { timeout: 1000 }, (error, stdout) => {
+      if (error) return resolve(null);
+      resolve(String(stdout).trim());
+    });
+  });
+}
+
+// The CLI contract this adapter knows: thread start/send/show --json, --title,
+// exit code 2 and the manifest shape. An older t3 gets a clear upgrade note.
+async function supported(options = {}) {
+  const found = await version(options);
+  if (!found) return { ok: true, version: null, min: MIN_VERSION };
+  return { ok: compareVersions(found, MIN_VERSION) >= 0, version: found, min: MIN_VERSION };
 }
 
 function resetAvailabilityCache() {
@@ -353,6 +387,9 @@ module.exports = {
   resolveBin,
   manifestPath,
   resetAvailabilityCache,
+  version,
+  supported,
+  compareVersions,
   isAvailable,
   capabilities,
   isGitWorktree,
