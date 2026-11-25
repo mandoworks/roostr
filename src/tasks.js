@@ -333,7 +333,7 @@ async function dispatch(argv = [], deps = {}) {
           id: t.id,
           kind: t.tool || 'opencode',
           task: t.brief
-            ? `${t.title}\n\nRead and follow ${t.brief}. Write the report to ${t.report}. Work only inside this worktree; run the package tests and ./verify.sh before reporting.`
+            ? `${t.title}\n\nYou are in ${worktree}. Read and follow ${t.brief}. Write the report to ${t.report}. Use absolute paths under ${worktree} and do not cd to the main repo. Run the package tests and ./verify.sh before reporting.`
             : t.title,
           cwd: worktree,
           model: t.model || null,
