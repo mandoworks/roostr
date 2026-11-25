@@ -596,9 +596,15 @@ function runLive(opts) {
   const currentConfig = () => (model && model.config) || config.loadConfig().config;
 
   // S: the spawn drawer, seeded from the advisor's pick for the first pending
-  // work package (or an inline prompt).
+  // work package (or an inline prompt). A stale t3 capabilities cache is
+  // refreshed once the drawer closes, never inside a render frame.
+  const closeSpawn = () => {
+    spawn = null;
+    try { _views.refreshT3Capabilities({ config: currentConfig() }); } catch { /* the drawer still closes */ }
+  };
   const toggleSpawn = () => {
-    spawn = spawn ? null : _views.spawnState({ config: currentConfig() });
+    if (spawn) closeSpawn();
+    else spawn = _views.spawnState({ config: currentConfig() });
     draw();
   };
   // K: the skills drawer, library and review queue. Import stays in the CLI.
@@ -1197,7 +1203,7 @@ function runLive(opts) {
     if (spawn) {
       if (k === '\x03') return quit();
       const r = _views.spawnKey(spawn, k);
-      if (r && r.cancel) spawn = null;
+      if (r && r.cancel) closeSpawn();
       else if (r && r.launch) { launchSpawn(); return; }
       draw();
       return;

@@ -144,11 +144,22 @@ function entryRow(model, treeOpen, index) {
 }
 
 
+// A hibernated worker freed its RAM on purpose, so a reading of zero is a state,
+// not a measurement: the row says "sleeping" rather than a bare "0B".
+function ramCell(r) {
+  const f = r.ram || { v: null, src: 'unknown' };
+  if (r.hibernated === true || f.v === 0) return { text: 'sleeping', paint: C.amber };
+  if (f.v === null) return { text: '?', paint: C.dim };
+  return { text: _model.fmtRam(f.v), paint: f.src === 'screen' ? C.screen : C.text };
+}
+
+
 function rowCells(r, shortState) {
   const paintStatus = _state.STATUS_PAINT[r.status] || C.dim;
   const time = r.statusExact ? _model.fmtDuration(r.statusFor) : `≥${_model.fmtDuration(r.statusFor)}`;
   const glyph = _state.STATUS_GLYPH[r.status] || '?';
   const label = shortState ? glyph : `${glyph} ${r.status}`;
+  const asleep = r.hibernated === true;
   const tb = tabBadge(r);
   // A reported worker says where it came from: a headless run has no Herdr pane,
   // enriched row was joined to the registry. The heartbeat age is the age the
@@ -177,11 +188,21 @@ function rowCells(r, shortState) {
     id: { text: tb ? `${r.paneId} ${tb}` : r.paneId, paint: C.dim },
     agent: agentCell(r),
     effort: effortCell(r),
-    state: { text: `${label} ${time}${heartbeat}`, paint: (s) => paintStatus(s.slice(0, label.length)) + C.dim(s.slice(label.length)) },
+    state: {
+      text: `${label} ${time}${heartbeat}${asleep ? ' hibernated' : ''}`,
+      paint: (s) => {
+        const head = paintStatus(s.slice(0, label.length));
+        const rest = s.slice(label.length);
+        if (!asleep) return head + C.dim(rest);
+        const at = rest.indexOf('hibernated');
+        if (at < 0) return head + C.dim(rest);
+        return head + C.dim(rest.slice(0, at)) + bold(C.amber(rest.slice(at)));
+      },
+    },
     ctx: ctxCell(r, val(r.ctx, _model.fmtCtx)),
     tokens: val(r.tokens, _model.fmtTokens),
     cost: costCell(r, estimatedCost(r, val(r.cost, _model.fmtCost))),
-    ram: val(r.ram, _model.fmtRam),
+    ram: ramCell(r),
   };
 }
 
@@ -1057,4 +1078,4 @@ function render(model, {
 
 
 
-Object.assign(module.exports, { BG, COLUMNS, CTX_PAINT, EFFORT, MIN_TASK, SURGE_TOOLTIP, TAG_MODES, VERSION_LABEL, VIEWS, agentCell, badgeTexts, banner, bgLine, clock, costCell, crewTitle, ctxCell, ctxState, ctxTooltip, editChunk, editedLabel, effortCell, estimatedCost, fitColumns, limitsLine, menuBar, render, rowCells, tabBadge, taskCell, taskWidth, treeEntries, wsHeader });
+Object.assign(module.exports, { BG, COLUMNS, CTX_PAINT, EFFORT, MIN_TASK, SURGE_TOOLTIP, TAG_MODES, VERSION_LABEL, VIEWS, agentCell, badgeTexts, banner, bgLine, clock, costCell, crewTitle, ctxCell, ctxState, ctxTooltip, editChunk, editedLabel, effortCell, estimatedCost, fitColumns, limitsLine, menuBar, ramCell, render, rowCells, tabBadge, taskCell, taskWidth, treeEntries, wsHeader });
