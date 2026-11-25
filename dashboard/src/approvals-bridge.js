@@ -10,6 +10,7 @@
 const path = require('node:path');
 
 const approvals = require('../../src/approvals');
+const approvalSuggestions = require('../../src/approval-suggestions');
 const { sendPioRelayMessage } = require('./muse');
 
 const GRILLD_DEFAULT = 'http://127.0.0.1:7433';
@@ -251,7 +252,24 @@ function createApprovalsBridge(deps = {}) {
       dir: roostrStateDir,
       approvalsPath: path.join(roostrStateDir || '', 'approvals.json'),
       decisionsPath: path.join(roostrStateDir || '', 'decisions.jsonl'),
+      suggestionsIgnoredPath: path.join(roostrStateDir || '', approvalSuggestions.IGNORED_FILE),
     };
+  }
+
+  // Allowlist suggestions built from the decision log. Read-only: accepting is
+  // a separate explicit action.
+  function suggestions() {
+    return { suggestions: approvalSuggestions.list(options) };
+  }
+
+  function acceptSuggestion(match, { actor = 'operator' } = {}) {
+    const rule = approvalSuggestions.accept(match, { ...options, actor });
+    return { ok: true, rule };
+  }
+
+  function ignoreSuggestion(match) {
+    const normalized = approvalSuggestions.ignoreMatch(match, options);
+    return { ok: true, match: normalized };
   }
 
   return {
@@ -265,6 +283,9 @@ function createApprovalsBridge(deps = {}) {
     wait,
     decide,
     grill,
+    suggestions,
+    acceptSuggestion,
+    ignoreSuggestion,
     notifyBigDecision,
   };
 }

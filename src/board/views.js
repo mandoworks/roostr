@@ -2354,8 +2354,9 @@ function loadApprovals(file = approvalsFile()) {
   return (data && Array.isArray(data.approvals)) ? data.approvals : [];
 }
 
-// Pending first (oldest first, so the queue is FIFO), then decided items.
-function approvalState(list) {
+// Pending first (oldest first, so the queue is FIFO), then decided items. The
+// cursor also walks the suggestion section appended below the queue.
+function approvalState(list, opts = {}) {
   const items = (Array.isArray(list) ? list.slice() : loadApprovals());
   items.sort((a, b) => {
     const pa = a && a.status === 'pending' ? 0 : 1;
@@ -2363,20 +2364,42 @@ function approvalState(list) {
     if (pa !== pb) return pa - pb;
     return String(a && a.requestedAt || '').localeCompare(String(b && b.requestedAt || ''));
   });
-  return { items, sel: 0, status: null, file: approvalsFile() };
+  const file = (opts && opts.file) || approvalsFile();
+  const options = { dir: path.dirname(file) };
+  let suggestions = [];
+  try {
+    suggestions = require('../approval-suggestions').list(options);
+  } catch {
+    suggestions = [];
+  }
+  return { items, suggestions, sel: 0, status: null, file, options };
+}
+
+// Accept or ignore the suggestion at the cursor. Same options as the reader.
+function approvalSuggestionAction(st, kind, match) {
+  if (!match) return { ok: false, reason: 'suggestion not found' };
+  const options = (st && st.options) || { dir: path.dirname((st && st.file) || approvalsFile()) };
+  try {
+    const mod = require('../approval-suggestions');
+    if (kind === 'accept') return { ok: true, rule: mod.accept(match, options) };
+    return { ok: true, match: mod.ignoreMatch(match, options) };
+  } catch (e) {
+    return { ok: false, reason: e.message };
+  }
 }
 
 function approvalLines(st, width, now = Date.now()) {
   const lines = [];
   const hits = [];
   const items = (st && st.items) || [];
+  const suggestions = (st && st.suggestions) || [];
+  const total = items.length + suggestions.length;
+  const sel = Math.max(0, Math.min(st && st.sel || 0, Math.max(0, total - 1)));
   lines.push(bold(C.cyan('Approvals')) + C.dim('  a approve · x deny · r reload · esc close'));
   if (st && st.status) lines.push(C.amber(`  ${ui.clean(st.status)}`));
   if (!items.length) {
     lines.push(C.dim('  no approvals waiting'));
-    return { lines, hits };
   }
-  const sel = Math.max(0, Math.min(st.sel || 0, items.length - 1));
   for (let i = 0; i < items.length; i++) {
     const a = items[i] || {};
     const pending = a.status === 'pending';
@@ -2395,6 +2418,24 @@ function approvalLines(st, width, now = Date.now()) {
     const age = a.requestedAt ? `${_model.fmtDuration(now - Date.parse(a.requestedAt))} ago` : '';
     const who = a.decidedBy ? `by ${a.decidedBy} ` : '';
     if (!pending && (age || who)) lines.push(`     ${C.dim(who + age)}`);
+  }
+
+  lines.push('');
+  lines.push(bold(C.cyan('Suggested allows')) + C.dim('  a accept · x ignore'));
+  if (!suggestions.length) {
+    lines.push(C.dim('  nothing to suggest yet'));
+    return { lines, hits };
+  }
+  for (let j = 0; j < suggestions.length; j++) {
+    const s = suggestions[j] || {};
+    const index = items.length + j;
+    const pct = `${Math.round((Number(s.confidence) || 0) * 100)}%`;
+    const count = `${s.approvals} approval${s.approvals === 1 ? '' : 's'}${s.denials ? `, ${s.denials} denial${s.denials === 1 ? '' : 's'}` : ''}`;
+    const text = `${ui.clean(String(s.match || ''))} ${C.dim(`(${count} · confidence ${pct})`)}`;
+    const line = index === sel ? bold(C.cyan(`▶ ${text}`)) : `  ${text}`;
+    lines.push(line);
+    hits.push({ action: 'suggestion-row', index, y: lines.length - 1, x0: 0, x1: Math.max(0, width - 1) });
+    if (s.denylisted) lines.push(`     ${C.dim('denylisted: accept opts the rule in')}`);
   }
   return { lines, hits };
 }
@@ -2808,4 +2849,4 @@ function spawnLaunch(st, deps = {}) {
 }
 
 
-Object.assign(module.exports, { AGENT_COLOUR, EIGHTHS, EFFORT_BY_TIER, GRILL_MODES, KIND_EFFORTS, LOG_KINDS, MODEL_COLUMNS, MODEL_GAP, MODEL_LIMIT, MODEL_NAME_MAX, MODEL_ROUTE_MIN_RUNS, MODEL_ROUTE_SORTS, ORCHESTRATE_TABS, ORCH_WINDOWS, ROLE_EFFORTS, SETUP_ROWS, SPAWN_DIRECT_TOOLS, SPAWN_EFFORTS, SPAWN_FIELDS, SPAWN_HOSTS, SPAWN_T3_FIELDS, SPAWN_TOOLS, TASK_KIND_ROWS, agentPaint, apportion, approvalAction, approvalLines, approvalState, approvalsFile, backupAgo, backupLines, cloneConfig, collectModels, configRouteRows, cycleValue, daemonLines, detailBox, disabledCandidates, discoverPlanDirs, findTokscale, fmtReset, headLines, helpLines, hourChart, isKnownTaskKind, loadApprovals, loadPendingSpawnTasks, loadPlanTasks, logAgo, logViewLines, modelCells, modelLayout, modelPaint, modelRouteCost, modelRouteKey, modelRouteLastUsed, modelRouteLines, modelRoutePins, modelRouteRationale, modelRouteRows, modelRouteState, modelRouteTargets, modelRouteVisible, modelShareLines, modelStatLine, modelTableLines, optionsLines, orchestrateKey, orchestrateLines, orchestrateState, paceCell, paceLine, providerOf, providers, rebuildSummaryInPlace, refreshBackups, resolveRepoRoot, routeNormalize, saveTaskOverride, setupApplyEdit, setupCycle, setupEnter, setupKey, setupLines, setupReady, setupSpace, setupState, shortDir, sourcesOf, spawnBadge, spawnCycleField, spawnCycleValue, spawnFieldLabel, spawnFields, spawnKey, spawnLaunch, spawnLines, spawnModelChoices, spawnModelsByTool, spawnState, spawnTaskFile, spawnValues, summaryModelStats, summaryRouteRows, t3EffortOptions, t3IsAvailable, t3ProviderChoices, taskKindOf, todayLines, tokensOf, workspaceRows });
+Object.assign(module.exports, { AGENT_COLOUR, EIGHTHS, EFFORT_BY_TIER, GRILL_MODES, KIND_EFFORTS, LOG_KINDS, MODEL_COLUMNS, MODEL_GAP, MODEL_LIMIT, MODEL_NAME_MAX, MODEL_ROUTE_MIN_RUNS, MODEL_ROUTE_SORTS, ORCHESTRATE_TABS, ORCH_WINDOWS, ROLE_EFFORTS, SETUP_ROWS, SPAWN_DIRECT_TOOLS, SPAWN_EFFORTS, SPAWN_FIELDS, SPAWN_HOSTS, SPAWN_T3_FIELDS, SPAWN_TOOLS, TASK_KIND_ROWS, agentPaint, apportion, approvalAction, approvalLines, approvalState, approvalSuggestionAction, approvalsFile, backupAgo, backupLines, cloneConfig, collectModels, configRouteRows, cycleValue, daemonLines, detailBox, disabledCandidates, discoverPlanDirs, findTokscale, fmtReset, headLines, helpLines, hourChart, isKnownTaskKind, loadApprovals, loadPendingSpawnTasks, loadPlanTasks, logAgo, logViewLines, modelCells, modelLayout, modelPaint, modelRouteCost, modelRouteKey, modelRouteLastUsed, modelRouteLines, modelRoutePins, modelRouteRationale, modelRouteRows, modelRouteState, modelRouteTargets, modelRouteVisible, modelShareLines, modelStatLine, modelTableLines, optionsLines, orchestrateKey, orchestrateLines, orchestrateState, paceCell, paceLine, providerOf, providers, rebuildSummaryInPlace, refreshBackups, resolveRepoRoot, routeNormalize, saveTaskOverride, setupApplyEdit, setupCycle, setupEnter, setupKey, setupLines, setupReady, setupSpace, setupState, shortDir, sourcesOf, spawnBadge, spawnCycleField, spawnCycleValue, spawnFieldLabel, spawnFields, spawnKey, spawnLaunch, spawnLines, spawnModelChoices, spawnModelsByTool, spawnState, spawnTaskFile, spawnValues, summaryModelStats, summaryRouteRows, t3EffortOptions, t3IsAvailable, t3ProviderChoices, taskKindOf, todayLines, tokensOf, workspaceRows });

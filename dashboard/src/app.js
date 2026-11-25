@@ -615,6 +615,54 @@ function createApp({ config, store, auth, herdr, rateLimiter, audit, names, fetc
       });
     }
 
+    // Allowlist suggestions from the approval decision history. Accept writes an
+    // exact policy rule; ignore hides the match until it is cleared.
+    if (pathname === '/agents/api/approvals/suggestions/accept' && method === 'POST') {
+      let body;
+      try {
+        body = await readJsonBody(req);
+      } catch (err) {
+        return sendJson(res, err.statusCode || 400, { error: err.message });
+      }
+      try {
+        const accepted = approvalsBridge.acceptSuggestion(body.match, {
+          actor: session.label || session.sub,
+        });
+        audit.log({
+          ip: clientIp,
+          action: 'approvals.suggestion_accept',
+          summary: `match=${body.match} rule=${accepted.rule.id}`,
+          ok: true,
+        });
+        return sendJson(res, 200, { ok: true, rule: accepted.rule });
+      } catch (err) {
+        audit.log({ ip: clientIp, action: 'approvals.suggestion_accept', summary: `match=${body.match} err=${err.message}`, ok: false });
+        return sendJson(res, err.statusCode || 400, { error: err.message });
+      }
+    }
+
+    if (pathname === '/agents/api/approvals/suggestions/ignore' && method === 'POST') {
+      let body;
+      try {
+        body = await readJsonBody(req);
+      } catch (err) {
+        return sendJson(res, err.statusCode || 400, { error: err.message });
+      }
+      try {
+        const ignored = approvalsBridge.ignoreSuggestion(body.match);
+        audit.log({
+          ip: clientIp,
+          action: 'approvals.suggestion_ignore',
+          summary: `match=${ignored.match}`,
+          ok: true,
+        });
+        return sendJson(res, 200, { ok: true, match: ignored.match });
+      } catch (err) {
+        audit.log({ ip: clientIp, action: 'approvals.suggestion_ignore', summary: `match=${body.match} err=${err.message}`, ok: false });
+        return sendJson(res, err.statusCode || 400, { error: err.message });
+      }
+    }
+
     if (pathname === '/agents/api/state' && method === 'GET') {
       try {
         const raw = await herdr.snapshotRaw();
@@ -677,6 +725,10 @@ function createApp({ config, store, auth, herdr, rateLimiter, audit, names, fetc
         return sendJson(res, rec.status || 500, { error: rec.error });
       }
       return sendJson(res, 200, rec);
+    }
+
+    if (pathname === '/agents/api/approvals/suggestions' && method === 'GET') {
+      return sendJson(res, 200, approvalsBridge.suggestions());
     }
 
     if (pathname === '/agents/api/approvals' && method === 'GET') {
