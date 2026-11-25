@@ -1,0 +1,185 @@
+'use strict';
+
+// Server-rendered HTML for the public leaderboard. There is no client script
+// and no external asset, so every dynamic value has to be escaped here.
+
+const { DAILY_CAP } = require('./caps');
+const { DEFAULT_MIN_RUNS } = require('./leaderboard');
+
+const ESCAPES = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;',
+};
+
+function escapeHtml(value) {
+  if (value === null || value === undefined) return '';
+  return String(value).replace(/[&<>"']/g, (ch) => ESCAPES[ch]);
+}
+
+function formatInt(value) {
+  return Number(value || 0).toLocaleString('en-US');
+}
+
+function formatPercent(value) {
+  return `${(Number(value || 0) * 100).toFixed(1)}%`;
+}
+
+function formatCost(value) {
+  return value === null || value === undefined ? 'n/a' : `$${Number(value).toFixed(4)}`;
+}
+
+function formatDay(value) {
+  if (!value) return 'n/a';
+  const d = new Date(value);
+  return Number.isFinite(d.getTime()) ? d.toISOString().slice(0, 10) : 'n/a';
+}
+
+function option(value, label, selected) {
+  return `<option value="${escapeHtml(value)}"${value === selected ? ' selected' : ''}>${escapeHtml(label)}</option>`;
+}
+
+function filterSelect(name, label, values, selected) {
+  const all = values.slice();
+  if (selected && !all.includes(selected)) all.push(selected);
+  all.sort((a, b) => a.localeCompare(b));
+  return [
+    `<label class="field" for="filter-${name}">${escapeHtml(label)}`,
+    `<select id="filter-${name}" name="${name}">`,
+    option('', `All ${label.toLowerCase()}s`, selected || ''),
+    ...all.map((v) => option(v, v, selected || '')),
+    '</select>',
+    '</label>',
+  ].join('');
+}
+
+function rowHtml(row) {
+  return [
+    '<tr>',
+    `<td data-label="Rank" class="num rank">${row.rank === undefined ? '' : escapeHtml(row.rank)}</td>`,
+    `<td data-label="Model" class="model"><span class="handle">${escapeHtml(row.model)}</span></td>`,
+    `<td data-label="Tool">${escapeHtml(row.tool)}</td>`,
+    `<td data-label="Effort"><span class="tag">${escapeHtml(row.effort)}</span></td>`,
+    `<td data-label="Run count" class="num">${escapeHtml(formatInt(row.runs))}</td>`,
+    `<td data-label="Pass rate" class="num">${escapeHtml(formatPercent(row.passRate))}</td>`,
+    `<td data-label="Cost/pass" class="num">${escapeHtml(formatCost(row.costPerPass))}</td>`,
+    `<td data-label="Verified share" class="num">${escapeHtml(formatPercent(row.verifiedShare))}</td>`,
+    `<td data-label="Last run" class="num">${escapeHtml(formatDay(row.lastAt))}</td>`,
+    `<td data-label="Confidence"><span class="confidence confidence-${escapeHtml(row.confidence)}">${escapeHtml(row.confidence)}</span></td>`,
+    '</tr>',
+  ].join('');
+}
+
+function tableHtml(rows, caption) {
+  return [
+    '<div class="scroll">',
+    '<table>',
+    `<caption>${escapeHtml(caption)}</caption>`,
+    '<thead><tr>',
+    '<th scope="col" class="num">Rank</th>',
+    '<th scope="col">Model</th>',
+    '<th scope="col">Tool</th>',
+    '<th scope="col">Effort</th>',
+    '<th scope="col" class="num">Run count</th>',
+    '<th scope="col" class="num">Pass rate</th>',
+    '<th scope="col" class="num">Cost/pass</th>',
+    '<th scope="col" class="num">Verified share</th>',
+    '<th scope="col" class="num">Last run</th>',
+    '<th scope="col">Confidence</th>',
+    '</tr></thead>',
+    '<tbody>',
+    rows.map(rowHtml).join(''),
+    '</tbody>',
+    '</table>',
+    '</div>',
+  ].join('');
+}
+
+function footerHtml(generatedAt) {
+  return [
+    '<footer>',
+    '<p>Only metrics leave a machine. No prompt, diff or file content is sent or shown.</p>',
+    `<p>Ranked by pass rate, then cost per pass, then runs. Provisional rows are under ${escapeHtml(
+      DEFAULT_MIN_RUNS
+    )} runs and always follow the table. Cap: ${escapeHtml(DAILY_CAP)} rows per key per UTC day.</p>`,
+    `<p class="generated">Generated ${escapeHtml(generatedAt)}</p>`,
+    '</footer>',
+  ].join('');
+}
+
+function emptyHtml(filtered) {
+  const message = filtered
+    ? 'No run matches these filters yet. Widen the effort or tool, or lower the minimum runs.'
+    : 'No run has been shared yet. The first signed upload creates its own key.';
+  return `<p class="empty">${escapeHtml(message)}</p>`;
+}
+
+function renderPage({
+  rows = [],
+  provisional = [],
+  filters = { effort: null, tool: null, minRuns: DEFAULT_MIN_RUNS },
+  options = { efforts: [], tools: [] },
+  generatedAt = new Date().toISOString(),
+} = {}) {
+  const filtered = Boolean(filters.effort || filters.tool || filters.minRuns !== DEFAULT_MIN_RUNS);
+  const body = rows.length
+    ? tableHtml(rows, 'Ranked runs')
+    : emptyHtml(filtered);
+  const provisionalBlock = provisional.length
+    ? [
+        '<section class="provisional" aria-labelledby="provisional-heading">',
+        `<h2 id="provisional-heading">Provisional (under ${escapeHtml(DEFAULT_MIN_RUNS)} runs)</h2>`,
+        '<p class="note">Shown for direction only. Too few runs to rank against the table.</p>',
+        tableHtml(provisional, 'Provisional runs'),
+        '</section>',
+      ].join('')
+    : '';
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Roostr leaderboard</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="wrap">
+<header class="masthead">
+<p class="eyebrow">Roostr</p>
+<h1>Public leaderboard</h1>
+<p class="banner" role="status"><strong>Beta.</strong> No accounts yet. The first signed upload self-registers a key, and each key is shown as a generated handle.</p>
+</header>
+<form class="filters" method="get" action="/user/">
+${filterSelect('effort', 'Effort', options.efforts || [], filters.effort)}
+${filterSelect('tool', 'Tool', options.tools || [], filters.tool)}
+<label class="field" for="filter-minRuns">Min runs
+<input id="filter-minRuns" name="minRuns" type="number" min="0" step="1" inputmode="numeric" value="${escapeHtml(
+    filters.minRuns
+  )}">
+</label>
+<button type="submit">Apply</button>
+<a class="reset" href="/user/">Reset</a>
+</form>
+<main>
+${body}
+${provisionalBlock}
+</main>
+${footerHtml(generatedAt)}
+</div>
+</body>
+</html>
+`;
+}
+
+module.exports = {
+  escapeHtml,
+  formatInt,
+  formatPercent,
+  formatCost,
+  formatDay,
+  renderPage,
+};

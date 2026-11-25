@@ -1,0 +1,239 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+
+const {
+  DEFAULT_MIN_RUNS,
+  confidenceFor,
+  buildRow,
+  rank,
+  parseFilters,
+} = require('../lib/leaderboard');
+const { escapeHtml, renderPage } = require('../lib/render');
+const { createServer } = require('../server');
+
+function raw(overrides = {}) {
+  return {
+    tool: 'opencode',
+    model: 'explabs/deepseek-v4.1-flash',
+    effort: 'low',
+    runs: 40,
+    first_try_pass: 20,
+    anomaly_runs: 1,
+    cost_runs: 40,
+    total_cost_usd: 2,
+    verified_runs: 10,
+    last_at: '2026-11-25T11:00:00.000Z',
+    ...overrides,
+  };
+}
+
+test('buildRow derives the ratios and labels', () => {
+  const row = buildRow(raw(), DEFAULT_MIN_RUNS);
+  assert.equal(row.passRate, 0.5);
+  assert.equal(row.avgCostUsd, 0.05);
+  assert.equal(row.costPerPass, 0.1);
+  assert.equal(row.verifiedShare, 0.25);
+  assert.equal(row.confidence, 'high');
+  assert.equal(row.provisional, false);
+});
+
+test('a zero-pass row has no cost per pass', () => {
+  const row = buildRow(raw({ first_try_pass: 0 }), 0);
+  assert.equal(row.passRate, 0);
+  assert.equal(row.costPerPass, null);
+  assert.equal(row.confidence, 'high');
+});
+
+test('confidence thresholds match the local stats', () => {
+  assert.equal(confidenceFor(0), 'low');
+  assert.equal(confidenceFor(2), 'low');
+  assert.equal(confidenceFor(3), 'medium');
+  assert.equal(confidenceFor(9), 'medium');
+  assert.equal(confidenceFor(10), 'high');
+});
+
+test('ranking is pass rate desc, then cost per pass asc, then runs desc', () => {
+  const { rows } = rank(
+    [
+      raw({ model: 'a', first_try_pass: 10, total_cost_usd: 5 }),
+      raw({ model: 'b', first_try_pass: 30, total_cost_usd: 9 }),
+      raw({ model: 'c', first_try_pass: 10, total_cost_usd: 1 }),
+      raw({ model: 'd', first_try_pass: 15, total_cost_usd: 7.5, runs: 60, anomaly_runs: 0 }),
+    ],
+    { minRuns: 0 }
+  );
+  assert.deepEqual(rows.map((r) => r.model), ['b', 'c', 'd', 'a']);
+  assert.deepEqual(rows.map((r) => r.rank), [1, 2, 3, 4]);
+});
+
+test('a null cost per pass sorts last inside the same pass rate', () => {
+  const { rows } = rank(
+    [raw({ model: 'no-cost', first_try_pass: 0 }), raw({ model: 'cost', first_try_pass: 0 })],
+    { minRuns: 0 }
+  );
+  assert.deepEqual(rows.map((r) => r.model), ['cost', 'no-cost']);
+});
+
+test('provisional rows always come after the table, whatever their pass rate', () => {
+  const { rows, provisional } = rank(
+    [raw({ model: 'few-perfect', runs: 5, first_try_pass: 5 }), raw({ model: 'many-weak', runs: 40, first_try_pass: 8 })],
+    { minRuns: 20 }
+  );
+  assert.deepEqual(rows.map((r) => r.model), ['many-weak']);
+  assert.deepEqual(provisional.map((r) => r.model), ['few-perfect']);
+  assert.equal(provisional[0].provisional, true);
+  assert.equal(provisional[0].rank, undefined);
+});
+
+test('minRuns 0 ranks everything', () => {
+  const { rows, provisional } = rank([raw({ runs: 1, first_try_pass: 1 })], { minRuns: 0 });
+  assert.equal(rows.length, 1);
+  assert.equal(provisional.length, 0);
+});
+
+test('parseFilters defaults and bounds minRuns', () => {
+  assert.deepEqual(parseFilters(new URLSearchParams()), { effort: null, tool: null, minRuns: DEFAULT_MIN_RUNS });
+  assert.equal(parseFilters(new URLSearchParams('minRuns=0')).minRuns, 0);
+  assert.equal(parseFilters(new URLSearchParams('minRuns=abc')).minRuns, DEFAULT_MIN_RUNS);
+  assert.equal(parseFilters(new URLSearchParams('minRuns=-3')).minRuns, DEFAULT_MIN_RUNS);
+  assert.equal(parseFilters(new URLSearchParams('effort=low&tool=opencode')).effort, 'low');
+  assert.equal(parseFilters(new URLSearchParams(`effort=${'x'.repeat(200)}`)).effort, null);
+});
+
+test('the page carries every column and the beta banner', () => {
+  const html = renderPage({
+    rows: [{ ...buildRow(raw(), 0), rank: 1 }],
+    filters: { effort: null, tool: null, minRuns: 0 },
+  });
+  for (const column of [
+    'Run count',
+    'Pass rate',
+    'Cost/pass',
+    'Verified share',
+    'Last run',
+    'Confidence',
+  ]) {
+    assert.ok(html.includes(column), column);
+  }
+  assert.ok(html.includes('Beta.'));
+  assert.ok(html.includes('No accounts yet'));
+  assert.ok(html.includes('href="/style.css"'));
+  assert.ok(html.includes('action="/user/"'));
+});
+
+test('the empty state changes when filters are active', () => {
+  const plain = renderPage({ rows: [], provisional: [] });
+  assert.ok(plain.includes('No run has been shared yet'));
+  const filtered = renderPage({ rows: [], filters: { effort: 'low', tool: null, minRuns: 20 } });
+  assert.ok(filtered.includes('No run matches these filters'));
+});
+
+test('the provisional block renders after the table', () => {
+  const html = renderPage({
+    rows: [{ ...buildRow(raw(), 0), rank: 1 }],
+    provisional: [buildRow(raw({ model: 'rare', runs: 2 }), 20)],
+    filters: { effort: null, tool: null, minRuns: 20 },
+  });
+  assert.ok(html.includes('Provisional (under 20 runs)'));
+  assert.ok(html.indexOf('Ranked runs') < html.indexOf('Provisional (under 20 runs)'));
+});
+
+test('every dynamic value is escaped', () => {
+  assert.equal(escapeHtml('<b>&"\''), '&lt;b&gt;&amp;&quot;&#39;');
+  const html = renderPage({
+    rows: [{ ...buildRow(raw({ model: '<script>alert(1)</script>', tool: 'a&b' }), 0), rank: 1 }],
+    filters: { effort: '<img src=x onerror=1>', tool: null, minRuns: 0 },
+    options: { efforts: ['<img src=x onerror=1>'], tools: [] },
+  });
+  assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
+  assert.ok(html.includes('a&amp;b'));
+  assert.ok(html.includes('&lt;img src=x onerror=1&gt;'));
+  assert.equal(html.includes('<script>alert'), false);
+});
+
+test('filter options are sorted and keep the active value', () => {
+  const html = renderPage({
+    rows: [],
+    filters: { effort: 'zzz', tool: 'beta', minRuns: 20 },
+    options: { efforts: ['high', 'low'], tools: ['alpha', 'beta'] },
+  });
+  assert.ok(html.includes('value="zzz" selected'));
+  assert.ok(html.indexOf('value="high"') < html.indexOf('value="low"'));
+  assert.ok(html.includes('value="beta" selected'));
+});
+
+function fakeStore(rows = []) {
+  return {
+    async leaderboard() {
+      return rows;
+    },
+    async filterOptions() {
+      return { efforts: ['low'], tools: ['opencode'] };
+    },
+    async health() {
+      return true;
+    },
+  };
+}
+
+function once(server) {
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve(server.address().port));
+  });
+}
+
+async function get(port, path) {
+  const res = await fetch(`http://127.0.0.1:${port}${path}`, { redirect: 'manual' });
+  return { status: res.status, headers: res.headers, text: await res.text() };
+}
+
+test('the server redirects / and serves the page, JSON and health', async () => {
+  const server = createServer({ store: fakeStore([raw()]) });
+  const port = await once(server);
+  try {
+    const root = await get(port, '/');
+    assert.equal(root.status, 302);
+    assert.equal(root.headers.get('location'), '/user/');
+
+    const page = await get(port, '/user/');
+    assert.equal(page.status, 200);
+    assert.ok(page.text.includes('Public leaderboard'));
+    assert.ok(page.headers.get('content-security-policy').includes("default-src 'none'"));
+    assert.equal(page.headers.get('x-frame-options'), 'DENY');
+
+    const json = await get(port, '/api/leaderboard?minRuns=0');
+    assert.equal(json.status, 200);
+    const body = JSON.parse(json.text);
+    assert.equal(body.rows.length, 1);
+    assert.equal(body.rows[0].rank, 1);
+
+    const health = await get(port, '/api/healthz');
+    assert.equal(health.status, 200);
+    assert.deepEqual(JSON.parse(health.text), { ok: true, db: 'up', queued: 0 });
+
+    const missing = await get(port, '/nope');
+    assert.equal(missing.status, 404);
+  } finally {
+    server.close();
+  }
+});
+
+test('a down database makes health a 503', async () => {
+  const server = createServer({
+    store: {
+      async health() {
+        throw new Error('down');
+      },
+    },
+  });
+  const port = await once(server);
+  try {
+    const health = await get(port, '/api/healthz');
+    assert.equal(health.status, 503);
+    assert.equal(JSON.parse(health.text).db, 'down');
+  } finally {
+    server.close();
+  }
+});

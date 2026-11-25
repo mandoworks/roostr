@@ -27,7 +27,7 @@ FAILURES=0
 hr "1. syntax check every script"
 while IFS= read -r f; do
   if node --check "$f" 2>/dev/null; then ok "$f"; else bad "$f"; fi
-done < <({ find src scripts test integrations -name '*.js' -o -name '*.mjs'; [ -f bin/crew-board ] && echo bin/crew-board; [ -f bin/roostr ] && echo bin/roostr; } | sort)
+done < <({ find src scripts test integrations web/lib web/test web/server.js -name '*.js' -o -name '*.mjs'; [ -f bin/crew-board ] && echo bin/crew-board; [ -f bin/roostr ] && echo bin/roostr; } | sort)
 
 hr "2. unit tests (node:test)"
 if node --test --test-reporter=dot test/*.test.js; then ok "all tests pass"; else bad "tests failed"; fi
@@ -35,6 +35,11 @@ if [ -d dashboard/node_modules ]; then
   if (cd dashboard && npm test --silent >/tmp/roostr-dashboard-test.log 2>&1); then ok "dashboard tests pass"; else tail -40 /tmp/roostr-dashboard-test.log; bad "dashboard tests failed"; fi
 else
   ok "dashboard tests skipped (no dashboard/node_modules)"
+fi
+if [ -d web/node_modules ]; then
+  if (cd web && npm test --silent >/tmp/roostr-web-test.log 2>&1); then ok "web tests pass"; else tail -40 /tmp/roostr-web-test.log; bad "web tests failed"; fi
+else
+  ok "web tests skipped (no web/node_modules)"
 fi
 
 hr "3. manifest"
