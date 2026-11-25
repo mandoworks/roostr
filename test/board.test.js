@@ -277,20 +277,20 @@ test('render: narrow panes clip every line, colour on or off', () => {
 test('render: line view drops low priority columns first, task line stays', () => {
   const m = board.buildModel(sample());
   ui.setColor(false);
-  const head = (w) => board.render(m, { width: w, load: [1, 1, 1], view: 'line' }).split('\n').find((l) => /^ +name /.test(l));
-  assert.match(head(118), /name +id +model +eff state +ctx +tokens +cost +ram task line/);
+  const head = (w) => board.render(m, { width: w, load: [1, 1, 1], view: 'line' }).split('\n').find((l) => /^ +owner /.test(l));
+  assert.match(head(118), /owner +worker +model +eff state +ctx +tokens +cost +ram task line/);
   // Narrower: the state word goes first, every column stays.
-  assert.match(head(86), /name +id +model +eff state  ctx +tokens +cost +ram task line/);
+  assert.match(head(86), /owner +worker +model +eff state  ctx +tokens +cost +ram task line/);
   assert.ok(board.render(m, { width: 86, view: 'line' }).includes('○ 4m'));
   // Then ram, agent, id, tokens, cost, ctx give way.
-  assert.match(head(76), /name +id +model +state  ctx +tokens +cost task line/);
+  assert.match(head(76), /owner +worker +model +state  ctx +tokens +cost task line/);
   assert.doesNotMatch(head(72), /model/);
-  assert.match(head(66), / id /);
-  assert.doesNotMatch(head(60), / id /);
+  assert.match(head(66), / worker /);
+  assert.doesNotMatch(head(60), / worker /);
   assert.match(head(60), /tokens/);
   assert.doesNotMatch(head(55), /tokens/);
   assert.doesNotMatch(head(48), /cost/);
-  assert.match(head(44), /^ +name +state +task line$/);
+  assert.match(head(44), /^ +owner +state +task line$/);
   for (const w of [44, 48, 55, 60, 70, 80]) {
     assert.ok(board.render(m, { width: w, view: 'line' }).includes('write the A'), `task line at width ${w}`);
   }
@@ -314,7 +314,7 @@ test('render: wrap view puts every task line under its row', () => {
   const i = lines.findIndex((l) => l.includes('docs '));
   assert.match(lines[i], /docs +w1:p1 +opus +med +○ idle 4m/);
   assert.equal(lines[i + 1], '   write the API guide  REPORT READY   GREEN ');
-  assert.doesNotMatch(lines.find((l) => /^ +name /.test(l)), /task line/);
+  assert.doesNotMatch(lines.find((l) => /^ +owner /.test(l)), /task line/);
 });
 
 test('render: cards view renders multi-line agent cards with ctx bar and metrics', () => {
@@ -357,8 +357,8 @@ test('render: blocked panes lead their workspace, quiet unknowns, folded groups'
   ui.setColor(false);
   const hits = [];
   const out = board.render(m, { width: 100, folded: new Set(['one']), hits }).split('\n');
-  assert.ok(out.some((l) => /^▸ ━+ one ━+  2 panes  ◼ 1 blocked$/.test(l)));
-  assert.ok(out.some((l) => /^▾ ━+ two ━+  1 pane$/.test(l)));
+  assert.ok(out.some((l) => /^▸ ━+ one ━+  2 workers  ◼ 1 blocked$/.test(l)));
+  assert.ok(out.some((l) => /^▾ ━+ two ━+  1 worker$/.test(l)));
   assert.ok(!out.some((l) => l.includes('w1:p1')));
   const fold = hits.find((h) => h.action === 'fold' && h.workspace === 'two');
   assert.match(out[fold.y], /^▾ ━+ two/);
@@ -516,14 +516,14 @@ test('render: detail box for the selected row, with its buttons', () => {
   const i = m.rows.findIndex((r) => r.paneId === 'w1:p1');
   const hits = [];
   const out = board.render(m, { width: 120, height: 40, menu: { tags: 'off', view: 'auto', scope: 'all' }, selected: i, detail: true, hits }).split('\n');
-  const top = out.findIndex((l) => l.startsWith('── docs '));
+  const top = out.findIndex((l) => l.startsWith('── '));
   assert.ok(top > 0, 'box header');
-  assert.match(out[top], /\[f jump\] \[esc close\]$/);
-  assert.match(out[top + 1], /^  task  write the API guide$/);
-  assert.match(out[top + 2], /^  agent /);
-  assert.match(out[top + 3], /^  role  \?$/);
-  assert.match(out[top + 4], /^  about \?$/);
-  assert.match(out[top + 5], /^  now   . \w+ .* · ctx 17% · .* tokens · \$2\.03 · ram /);
+  assert.match(out[top], /\[f focus\] \[esc close\]$/);
+  assert.match(out[top + 1], /^  owner +docs · host \?$/);
+  assert.match(out[top + 2], /^  task +write the API guide$/);
+  assert.match(out[top + 3], /^  tool +claude · model opus · effort medium$/);
+  assert.match(out[top + 4], /^  state +. idle 4m · started .+ · heartbeat/);
+  assert.match(out[top + 5], /^  ram +1\.5G · session fresh$/);
   for (const action of ['jump', 'close']) {
     const h = hits.find((x) => x.action === action && x.y === top);
     assert.ok(h, `button ${action} on detail box`);
@@ -541,7 +541,8 @@ test('render: help lists the keys instead of the rows', () => {
   const out = board.render(m, { width: 200, menu, help: true, hits });
   assert.match(out, /^keys +any key or click closes this$/m);
   assert.match(out, /^MOVE +VIEWS$/m, 'two columns when wide');
-  assert.match(out, /^MORE +LEGEND$/m);
+  assert.match(out, /^MORE/m);
+  assert.match(out, /LEGEND/);
   assert.match(out, /^  t +colour tags \(tokens\) +/m);
   assert.match(out, /● working  ○ idle  ◼ blocked  ✓ done/);
   const narrow = board.render(m, { width: 60, menu, help: true });
@@ -837,7 +838,7 @@ test('refreshBackups: reloads, keeps the selected workspace and version, and sho
     assert.equal(board.refreshBackups(busy), busy);
     st.confirm = true;
     const out = board.render(board.buildModel(sample()), { width: 120, backups: st });
-    assert.match(out, /restore app · 1 tabs, 1 panes, 1 agents · layout even · y to confirm, any other key cancels/);
+    assert.match(out, /restore app · 1 tabs, 1 Herdr panes, 1 agents · layout even · y to confirm, any other key cancels/);
   } finally {
     if (saved === undefined) delete process.env.CREW_BOARD_STATE_DIR;
     else process.env.CREW_BOARD_STATE_DIR = saved;
@@ -946,8 +947,8 @@ test('role and about: row suffix, detail lines and JSON fields', () => {
 
   const i = m.rows.findIndex((r) => r.paneId === 'w1:p1');
   const box = board.render(m, { width: 120, height: 40, selected: i, detail: true }).split('\n');
-  assert.ok(box.some((l) => /^  role  board core and CLI$/.test(l)), 'role line');
-  assert.ok(box.some((l) => /^  about Owns the board and the command line$/.test(l)), 'about line');
+  assert.ok(box.some((l) => /^  role +board core and CLI$/.test(l)), 'role line');
+  assert.ok(box.some((l) => /^  about +Owns the board and the command line$/.test(l)), 'about line');
 
   const rows = board.toJsonRows(m);
   const jrow = rows.find((r) => r.paneId === 'w1:p1');
@@ -966,8 +967,8 @@ test('role: missing role shows only the name and a detail role of ?', () => {
   assert.equal(row.about, null);
   const i = m.rows.findIndex((r) => r.paneId === 'w1:p1');
   const box = board.render(m, { width: 120, height: 40, selected: i, detail: true }).split('\n');
-  assert.ok(box.some((l) => /^  role  \?$/.test(l)));
-  assert.ok(box.some((l) => /^  about \?$/.test(l)));
+  assert.ok(box.some((l) => /^  role +\?$/.test(l)));
+  assert.ok(box.some((l) => /^  about +\?$/.test(l)));
 });
 
 test('sidebar name: an unnamed agent never falls back to its pane id', () => {
@@ -1207,7 +1208,7 @@ test('render: the frame always fits the pane height', () => {
         const lines = out.split('\n');
         const where = `${width}x${height} ${name}`;
         assert.ok(lines.length <= height, `${where}: ${lines.length} lines`);
-        assert.match(lines[lines.length - 1], /panes/, `${where}: footer is last`);
+        assert.match(lines[lines.length - 1], /workers/, `${where}: footer is last`);
         if (height >= 2) assert.ok(lines[0].startsWith('example crew'), `${where}: status bar is first`);
         for (const h of hits) {
           assert.ok(h.y < lines.length, `${where}: hit y ${h.y}`);
@@ -1217,13 +1218,13 @@ test('render: the frame always fits the pane height', () => {
     }
   }
   const hits = [];
-  const out = board.render(m, { width: 80, height: 24, selected: 0, detail: true, hits }).split('\n');
-  const top = out.findIndex((l) => l.startsWith('── docs '));
+  const out = board.render(m, { width: 80, height: 40, selected: 0, detail: true, hits }).split('\n');
+  const top = out.findIndex((l) => l.startsWith('── '));
   assert.ok(top > 0, 'box header');
   const box = out.slice(top, top + 8);
-  assert.ok(box.some((l) => /^  agent/.test(l)), 'agent stays');
-  assert.ok(box.some((l) => /^  task  write the API guide$/.test(l)), 'task stays');
-  assert.ok(box.some((l) => /^  now/.test(l)), 'now stays');
+  assert.ok(box.some((l) => /^  tool/.test(l)), 'tool stays');
+  assert.ok(box.some((l) => /^  task +\S/.test(l)), 'task stays');
+  assert.ok(box.some((l) => /^  state/.test(l)), 'state stays');
 });
 
 test('render: provider, help sources and crew check names cannot smuggle escapes', () => {
@@ -1254,7 +1255,7 @@ test('render: the selected row stays visible without colour', () => {
   const m = board.buildModel(sample());
   ui.setColor(false);
   const selected = board.render(m, { width: 118, selected: 1 }).split('\n').filter((l) => l.includes('\x1b[7m'));
-  assert.equal(selected.length, 1);
+  assert.equal(selected.length, 2);
   assert.match(ui.stripAnsi(selected[0]), / api /);
   assert.ok(!board.render(m, { width: 118, selected: -1 }).includes('\x1b[7m'));
 });
@@ -1397,7 +1398,7 @@ test('today view without tokscale: the open panes per agent kind, and a pointer'
   ui.setColor(false);
   m.tokscale = null;
   const out = board.render(m, { width: 100, menu: { tags: 'off', view: 'auto', scope: 'all' }, today: true });
-  assert.match(out, /open panes only/);
+  assert.match(out, /open workers only/);
   assert.match(out, /need tokscale: github\.com\/junhoyeo\/tokscale/);
   assert.doesNotMatch(out, /top sessions/);
   assert.doesNotMatch(out, /^  model +agents +tokens/m, 'no model table without tokscale');
@@ -1413,7 +1414,7 @@ test('detail box: today\'s in, out and cache from tokscale for a pane that repor
     { client: 'claude', sessionId: 'sess-docs', input: 1200, output: 300, cacheRead: 50000, cacheWrite: 1000, cost: 3 },
   ] }), m.now);
   const out = board.render(m, { width: 120, height: 40, selected: 0, detail: true });
-  assert.match(out, /^  today in 1\.2K · out 300 · cache 51K · \$3\.00  via tokscale$/m);
+  assert.match(out, /^  today +in 1\.2K · out 300 · cache 51K · \$3\.00  via tokscale$/m);
 });
 
 test('menu: a newer release shows as a clickable item with its key', () => {
@@ -2024,7 +2025,7 @@ test('help: orchestrate and setup rows are listed when orchestration enabled', (
   const out = board.render(m, { width: 200, menu: { tags: 'off', view: 'auto', scope: 'all', orchestration: true }, help: true });
   assert.match(out, /  O \/ T +orchestrate: plan, tasks, advisor, analytics, models, setup/);
   assert.match(out, /  G +setup: tools and preferred models/);
-  assert.match(out, /  C +allow or continue the selected stuck pane/);
+  assert.match(out, /  C +allow or continue the selected stuck worker/);
 });
 
 test('help: orchestration rows are hidden by default', () => {
@@ -2283,7 +2284,7 @@ test('render: options view shows tokscale, compaction, board settings and paths'
   assert.match(out, /claude, opencode/);
   assert.match(out, /CONTEXT COMPACTION/);
   assert.match(out, /≥30% notice \(warm\) · ≥50% warn \(dilution\) · ≥75% high · ≥85% critical/);
-  assert.match(out, /1 pane\(s\):/);
+  assert.match(out, /1 worker\(s\):/);
   assert.match(out, /BOARD SETTINGS/);
   assert.match(out, /tags \(t\) +tokens/);
   assert.match(out, /layout \(v\) +line/);

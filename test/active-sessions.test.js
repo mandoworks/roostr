@@ -165,7 +165,7 @@ describe('TUI detail', () => {
       price: null, cwd: null, session: 'ses_abc123', badges: [],
     };
     const box = views.detailBox(row, 120);
-    assert.match(box.lines.join('\n'), /^  resume opencode --session ses_abc123$/m);
+    assert.match(box.lines.join('\n'), /^  resume +opencode --session ses_abc123$/m);
     assert.ok(box.hits.some((h) => h.action === 'copy-command'));
     assert.ok(!box.hits.some((h) => h.action === 'resume'));
   });
@@ -182,7 +182,7 @@ describe('TUI detail', () => {
       price: null, cwd: null, session: null, badges: [],
     };
     const box = views.detailBox(row, 120);
-    assert.match(box.lines.join('\n'), /^  resume fresh$/m);
+    assert.match(box.lines.join('\n'), /^  resume +fresh$/m);
     assert.ok(!box.hits.some((h) => h.action === 'copy-command'));
   });
 });

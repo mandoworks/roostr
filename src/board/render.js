@@ -35,7 +35,7 @@ function editChunk(chunk) {
 
 
 // The label the board writes when you edit a task line: the label's own name
-// (or the pane name), the new task, and the row's current colour tag.
+// (or the worker name), the new task, and the row's current colour tag.
 function editedLabel(r, task) {
   const name = r.labelName || r.name;
   const tag = r.tag ? `${r.tag} ` : '';
@@ -46,15 +46,15 @@ function editedLabel(r, task) {
 // ------------------------------------------------------------------ render
 
 
-// Table columns in display order. In a narrow pane the state column first
+// Table columns in display order. In a narrow terminal the state column first
 // drops its word (keeping glyph and time), then columns give way in `drop`
-// order (lowest first). Tag, name, state, and the task line always stay.
+// order (lowest first). Tag, owner, state, and the task line always stay.
 const COLUMNS = [
   { key: 'tag', head: '' },
-  { key: 'name', head: 'name', max: 28 },
-  // The Herdr pane id, for commands (`herdr pane read`, `crew-board report`):
-  // a renamed pane no longer shows it anywhere else.
-  { key: 'id', head: 'id', drop: 2 },
+  { key: 'name', head: 'owner', max: 28 },
+  // The worker id, for commands (`roostr report`, `herdr pane read`): a
+  // renamed row no longer shows it anywhere else.
+  { key: 'id', head: 'worker', drop: 2 },
   { key: 'agent', head: 'model', max: 20, drop: 1 },
   { key: 'effort', head: 'eff', drop: 0.8 },
   { key: 'state', head: 'state' },
@@ -99,7 +99,7 @@ function effortCell(r) {
 
 
 // Plain text and a painter for every cell of a row. Exact values in normal
-// text, screen values tinted, "?" dim (red is kept for blocked panes).
+// text, screen values tinted, "?" dim (red is kept for blocked workers).
 function tabBadge(r) {
   if (!r) return null;
   const hasNamedTab = Boolean(r.tab && !/^\d+$/.test(r.tab));
@@ -114,7 +114,7 @@ function rowCells(r, shortState) {
   const glyph = _state.STATUS_GLYPH[r.status] || '?';
   const label = shortState ? glyph : `${glyph} ${r.status}`;
   const tb = tabBadge(r);
-  // A reported worker says where it came from: a headless run has no pane, an
+  // A reported worker says where it came from: a headless run has no Herdr pane,
   // enriched row was joined to the registry. The heartbeat age is the age the
   // row already carries in `statusFor`.
   const sourceTag = r.mode === 'headless' ? ' [headless]' : (r.source === 'reported' ? ' [reported]' : '');
@@ -175,7 +175,7 @@ const SURGE_TOOLTIP = '▲ 2× peak hours (14:00 to 18:00 UTC): 5h rolling quota
 
 function ctxTooltip(r) {
   const v = Math.round(r.ctx.v);
-  const tail = r.ctx.v >= 85 ? 'critical context ceiling; hand off or split pane'
+  const tail = r.ctx.v >= 85 ? 'critical context ceiling; hand off or split worker'
     : r.ctx.v >= 50 ? 'context dilution zone (>50k tokens); run /clear before next task'
       : 'healthy context window (<30% warm reuse threshold)';
   return `ctx ${v}%: ${tail}`;
@@ -189,7 +189,7 @@ function estimatedCost(r, cell) {
 }
 
 
-// The cost cell turns amber near the pane's budget and red over it.
+// The cost cell turns amber near the worker's budget and red over it.
 function costCell(r, cell) {
   const b = _model.budgetState(r.cost.v, r.budget);
   return b ? { text: cell.text, paint: (s) => bold(_model.BUDGET_PAINT[b](s)) } : cell;
@@ -348,25 +348,25 @@ function menuBar(arg1, arg2, arg3, arg4, arg5, arg6) {
   const orchKeys = menu.orchestration ? ' O C' : '';
   const hint = menu.notice
     ? bold(C.green(` ✓ ${menu.notice}`))
-    : ` click to select · double click jump · ↑↓ ↵ f e t v w s R L X o d K${orchKeys}${pKeys}${menu.trust ? ' a' : ''}${menu.update ? ' u' : ''} ? q`;
+    : ` click to select · double click focus · ↑↓ ↵ f e t v w s R L X o d K${orchKeys}${pKeys}${menu.trust ? ' a' : ''}${menu.update ? ' u' : ''} ? q`;
   if (x + ui.strWidth(hint) <= width) line += (menu.notice ? hint : C.dim(hint));
   return { line, hits };
 }
 
 
 // A workspace group header in the all workspaces view: the name framed by
-// heavy rules in its workspace colour, then its pane count and any blocked
-// panes. ▾ open, ▸ folded; clicking it toggles.
+// heavy rules in its workspace colour, then its worker count and any blocked
+// workers. ▾ open, ▸ folded; clicking it toggles.
 function wsHeader(name, rows, folded, paint) {
   const blocked = rows.filter((r) => r.status === 'blocked').length;
-  const count = `${rows.length} pane${rows.length === 1 ? '' : 's'}`;
+  const count = `${rows.length} worker${rows.length === 1 ? '' : 's'}`;
   const mark = folded ? '▸' : '▾';
   const rule = paint('━━━━━━');
   return `${paint(mark)} ${rule} ${bold(paint(name))} ${rule}  ${C.text(count)}${blocked ? `  ${C.red(`◼ ${blocked} blocked`)}` : ''}`;
 }
 
 
-// The alarm line at the top: blocked panes, panes over budget, and today's
+// The alarm line at the top: blocked workers, workers over budget, and today's
 // spend over the daily budget. Each alert keeps its kind so blocked reads
 // differently from a budget warning. Empty when all is well.
 function banner(model) {
@@ -704,7 +704,7 @@ function render(model, {
 
       lines.push('');
     });
-    if (model.rows.length === 0) lines.push(C.dim('  no agent panes'));
+    if (model.rows.length === 0) lines.push(C.dim('  no workers'));
   } else {
     const { cols, cells, taskW } = fitColumns(model.rows, width, view);
     const indent = 3;
@@ -751,14 +751,14 @@ function render(model, {
         lines.push(bgLine(ui.clip(`${line} ${taskCell(r, taskW)}`, width), bg, width));
       }
     });
-    if (model.rows.length === 0) lines.push(C.dim('  no agent panes'));
+    if (model.rows.length === 0) lines.push(C.dim('  no workers'));
   }
 
   const count = (s) => model.rows.filter((r) => r.status === s).length;
   const ts = model.tokscale;
   const spend = ts ? (_model.BUDGET_PAINT[_model.budgetState(ts.total, model.dailyBudget)] || C.text)(`today ${_model.fmtCost(ts.total)}`) + C.dim(' · via tokscale') : '';
   let foot = [
-    C.dim(`${model.rows.length} panes`),
+    C.dim(`${model.rows.length} workers`),
     C.green(`● ${count('working')} working`),
     C.amber(`○ ${count('idle')} idle`),
     C.red(`◼ ${count('blocked')} blocked`),
@@ -768,7 +768,7 @@ function render(model, {
   ].filter(Boolean).join('  ');
   if (ui.strWidth(foot) > width) {
     foot = [
-      C.dim(`${model.rows.length} panes`),
+      C.dim(`${model.rows.length} workers`),
       C.green(`● ${count('working')}`),
       C.amber(`○ ${count('idle')}`),
       C.red(`◼ ${count('blocked')}`),
@@ -780,7 +780,7 @@ function render(model, {
   if (orchestrate) {
     const hint = orchestrate.tab === 'models'
       ? 'tab/1-5 tabs · ↑↓ row · ←→ target · p pin · d disable · ↵ detail · s sort · o order · esc close'
-      : 'tab/1-5 switch · o orchestrator · p plan repo · ↑↓ row · ←→ tool · space effort · ↵ model · f fallbacks · s summary · esc close';
+      : 'tab/1-5 switch · o cycle head · N spawn · p plan repo · ↑↓ row · ←→ tool · space effort · ↵ model · f fallbacks · s summary · esc close';
     foot = C.dim(hint);
   }
   else if (setup) foot = C.dim('↑↓ row · space effort/toggle · ←→ tool · enter model · f fallbacks · esc cancel');
@@ -823,7 +823,7 @@ function render(model, {
         const nextSubPaint = nextSubHint ? C.dim(nextSubHint) : '';
         return ui.clip(line + nextProvPaint + nextSubPaint, width);
       });
-  const box = detail && !help && !today && !backups && !logView && !options && !orchestrate && model.rows[selected] ? _views.detailBox(model.rows[selected], width, model.tokscale, menu && menu.notice) : null;
+  const box = detail && !help && !today && !backups && !logView && !options && !orchestrate && model.rows[selected] ? _views.detailBox(model.rows[selected], width, model.tokscale, menu && menu.notice, model.now) : null;
   const body = lines.map((l) => ui.clip(l, width));
   const footer = ui.clip(foot, width);
 

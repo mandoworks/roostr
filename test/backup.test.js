@@ -235,7 +235,7 @@ test('board: the backups view shows each workspace, its versions and the preview
   const out = board.render(m, { width: 110, backups: st });
   assert.match(out, /backups {2}↑↓ workspace/);
   assert.match(out, /▸ app \(w1\) {2}2t 5p 2a {2}\[1:5m\]/);
-  assert.match(out, /restore app · 2 tabs, 5 panes, 2 agents · layout even · y to confirm, any other key cancels/);
+  assert.match(out, /restore app · 2 tabs, 5 Herdr panes, 2 agents · layout even · y to confirm, any other key cancels/);
   assert.match(out, /docs \(claude\)/);
 });
 
