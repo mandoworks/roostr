@@ -876,6 +876,31 @@
       "depends_on": [
         "pkg-p5-worker-first-tui"
       ]
+    },
+    {
+      "id": "pkg-p5-t3-mcp",
+      "title": "Add the MCP transport for a linked Mac and the pairing runbook",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p5-t3-mcp.md",
+      "report": "docs/orchestration/reports/pkg-p5-t3-mcp.md",
+      "status": "pending",
+      "tool": "opencode",
+      "effort": "low",
+      "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash"
+      ],
+      "owns": [
+        "src/t3mcp.js",
+        "src/t3remote.js",
+        "src/t3.js",
+        "test/t3mcp.test.js",
+        "docs/orchestration/t3-mac-link-runbook.md",
+        "docs/orchestration/reports/pkg-p5-t3-mcp.md"
+      ],
+      "depends_on": [
+        "pkg-p4-t3-remote-mac"
+      ]
     }
   ]
 }
