@@ -16,6 +16,7 @@ const crewfile = require('./crewfile');
 const state = require('./state');
 const runner = require('./runner');
 const ledger = require('./ledger');
+const webhooks = require('./webhooks');
 
 const TASK_FILE = path.join('docs', 'orchestration', 'tasks.json');
 const STATUSES = ['pending', 'working', 'done', 'blocked'];
@@ -366,6 +367,21 @@ async function dispatch(argv = [], deps = {}) {
         // A ledger hiccup never fails a live dispatch.
       }
       markTaskStatus(raw, t.id, 'working');
+      try {
+        webhooks.emit('worker.spawned', {
+          worker_id: t.id,
+          pane_id: t.id,
+          task: t.id,
+          agent: t.tool || 'opencode',
+          model: t.model || null,
+          effort: t.effort || null,
+          run_id: runId,
+          status: 'working',
+          severity: 'info',
+        }).catch(() => {});
+      } catch {
+        // Webhooks never fail a dispatch.
+      }
       results.push({ id: t.id, action: 'dispatched', worktree, branch, worker, runId });
     }
   }

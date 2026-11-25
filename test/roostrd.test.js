@@ -472,3 +472,37 @@ test('daemon main: status reports not running for a stale pid file', async () =>
   assert.equal(code, 1);
   assert.equal(JSON.parse(out.join('')).running, false);
 });
+
+test('reconcile: a detached t3 worker is not failed by a dead cli pid', () => {
+  const updates = [];
+  const out = roostrd.reconcileDeadWorkers({
+    workers: [{ id: 'w', state: 'working', pid: 123, kind: 't3', session: 'mcp:a' }],
+    table: new Map(),
+    updateStatus: (id, patch) => updates.push([id, patch]),
+  });
+  assert.deepEqual(out, []);
+  assert.deepEqual(updates, []);
+});
+
+test('sweepT3Workers: thread status maps to state and emits only a transition', async () => {
+  const updates = [];
+  const events = [];
+  const out = await roostrd.sweepT3Workers({
+    workers: [{ id: 'w', state: 'working', kind: 't3', session: 'mcp:a', task: 't' }],
+    updateStatus: (id, patch) => updates.push([id, patch]),
+    statusFn: async () => ({ status: 'waiting', blocked: true }),
+    emit: async (ev) => events.push(ev),
+  });
+  assert.deepEqual(out, [{ id: 'w', state: 'waiting-approval' }]);
+  assert.equal(updates[0][0], 'w');
+  assert.equal(updates[0][1].state, 'waiting-approval');
+  assert.deepEqual(events, ['worker.blocked']);
+
+  const quiet = await roostrd.sweepT3Workers({
+    workers: [{ id: 'w', state: 'waiting-approval', kind: 't3', session: 'mcp:a' }],
+    updateStatus: () => {},
+    statusFn: async () => ({ status: 'waiting', blocked: true }),
+    emit: async () => { throw new Error('should not emit'); },
+  });
+  assert.deepEqual(quiet, []);
+});

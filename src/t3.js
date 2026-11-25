@@ -159,6 +159,7 @@ function optionList(option) {
 function buildStartArgs(opts = {}) {
   const cwd = opts.cwd || '.';
   const args = ['thread', 'start', String(cwd), String(opts.task == null ? '' : opts.task)];
+  if (opts.title) args.push('--title', String(opts.title));
   if (!isGitWorktree(cwd)) {
     if (opts.worktree) args.push('--worktree', String(opts.worktree));
     if (opts.branch) args.push('--branch', String(opts.branch));
@@ -169,6 +170,58 @@ function buildStartArgs(opts = {}) {
   args.push('--wait');
   if (opts.json) args.push('--json');
   return args;
+}
+
+// Resume an existing thread. `send` never interrupts: a busy thread takes the
+// message as its next turn, which is exactly what an approval decision is.
+function buildSendArgs(threadId, task, opts = {}) {
+  const args = ['thread', 'send', String(threadId), String(task == null ? '' : task)];
+  for (const value of optionList(opts.option)) args.push('--option', value);
+  args.push('--wait');
+  if (opts.json) args.push('--json');
+  return args;
+}
+
+function runJson(bin, args, timeoutMs) {
+  return new Promise((resolve) => {
+    execFile(bin, args, { timeout: timeoutMs }, (error, stdout) => {
+      if (error) return resolve(null);
+      try {
+        resolve(JSON.parse(stdout));
+      } catch {
+        resolve(null);
+      }
+    });
+  });
+}
+
+// Find the thread whose title is the Roostr worker id. Titles are unique enough
+// because the id is, and this avoids parsing a JSON that a `--wait` run only
+// prints at the end.
+async function findThreadByTitle(title, opts = {}) {
+  if (!title) return null;
+  const bin = resolveBin(opts);
+  const doc = await runJson(bin, ['thread', 'list', '--project', String(opts.cwd || '.'), '--json'], opts.timeoutMs || 2000);
+  const rows = doc && Array.isArray(doc.threads) ? doc.threads : Array.isArray(doc) ? doc : [];
+  for (const row of rows) {
+    if (row && row.title === title) return { id: row.threadId || row.id || null, link: row.link || null };
+  }
+  return null;
+}
+
+// Current state of one thread, for refresh and reconciliation.
+async function threadStatus(threadId, opts = {}) {
+  if (!threadId) return null;
+  const bin = resolveBin(opts);
+  const doc = await runJson(bin, ['thread', 'show', String(threadId), '--json'], opts.timeoutMs || 3000);
+  const thread = doc && doc.thread ? doc.thread : null;
+  if (!thread) return null;
+  return {
+    id: thread.threadId || threadId,
+    status: thread.status || null,
+    link: thread.link || null,
+    blocked: Boolean(thread.blockedOnThreadWait) || Number(thread.pendingRequestCount) > 0,
+  };
 }
 
 // The last complete JSON object in the output, supporting strings and escapes.
@@ -304,6 +357,9 @@ module.exports = {
   capabilities,
   isGitWorktree,
   buildStartArgs,
+  buildSendArgs,
+  findThreadByTitle,
+  threadStatus,
   parseThreadResult,
   main,
 };

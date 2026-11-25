@@ -25,6 +25,8 @@ const path = require('path');
 const state = require('./state');
 const stateDir = require('./state-dir');
 const registry = require('./registry');
+const t3 = require('./t3');
+const webhooks = require('./webhooks');
 const ram = require('./ram');
 const governor = require('./governor');
 const approvals = require('./approvals');
@@ -172,6 +174,8 @@ function reconcileDeadWorkers({
     if (!w || !w.id) continue;
     if (w.state !== 'working') continue;
     if (w.hibernated === true) continue;
+    // A t3 worker's truth is the server-side thread, not the local CLI pid.
+    if (w.kind === 't3' && w.session) continue;
     if (!Number.isInteger(w.pid)) continue;
     const alive = table ? table.has(w.pid) : processAlive(w.pid);
     if (alive) continue;
@@ -179,6 +183,58 @@ function reconcileDeadWorkers({
     reconciled.push(w.id);
   }
   return reconciled;
+}
+
+// ---- t3 thread reconciliation ----------------------------------------------
+
+// The local CLI of a t3 worker is disposable: killing it detaches, and the
+// thread keeps running. Status comes from the thread, and only a transition is
+// emitted so the board does not get a heartbeat storm.
+function t3State(status, blocked) {
+  if (blocked) return 'waiting-approval';
+  if (status === 'failed' || status === 'stopped') return 'failed';
+  if (status === 'done' || status === 'complete' || status === 'settled') return 'done';
+  return 'working';
+}
+
+async function sweepT3Workers({
+  workers = [],
+  updateStatus,
+  emit = webhooks.emit,
+  now = Date.now(),
+  statusFn = t3.threadStatus,
+} = {}) {
+  const changed = [];
+  for (const w of workers) {
+    if (!w || w.kind !== 't3' || !w.session || w.state === 'done' || w.state === 'failed') continue;
+    const st = await statusFn(w.session);
+    if (!st) continue;
+    const next = t3State(st.status, st.blocked);
+    if (next === w.state) {
+      if (st.link && st.link !== w.threadLink && typeof updateStatus === 'function') {
+        updateStatus(w.id, { threadLink: st.link }, { now });
+      }
+      continue;
+    }
+    if (typeof updateStatus === 'function') updateStatus(w.id, { state: next, rssKb: next === 'working' ? undefined : 0 }, { now });
+    changed.push({ id: w.id, state: next });
+    const event = next === 'done' ? 'worker.done' : next === 'failed' ? 'worker.failed' : 'worker.blocked';
+    try {
+      emit(event, {
+        worker_id: w.id,
+        pane_id: w.id,
+        agent: 't3',
+        task: w.task,
+        model: w.model,
+        effort: w.effort,
+        status: next,
+        severity: next === 'waiting-approval' ? 'action' : 'notice',
+      }).catch(() => {});
+    } catch {
+      // Never fail a tick on a webhook.
+    }
+  }
+  return changed;
 }
 
 // ---- idle reap -------------------------------------------------------------
@@ -272,6 +328,7 @@ async function runCycle(options = {}) {
   const memory = sampleHostMemory(options);
   const workerRss = sampleWorkerRss({ workers, table: processTable });
   const reconciled = reconcileDeadWorkers({ workers, table: processTable, updateStatus, now });
+  const t3Changed = await sweepT3Workers({ workers, updateStatus, now, statusFn: options.threadStatus });
   const reaped = reapIdle({
     workers,
     table: processTable,
@@ -291,6 +348,7 @@ async function runCycle(options = {}) {
     memory,
     workers: workerRss,
     reconciled,
+    t3Changed,
     reaped: reaped.reaped,
     reapSkipped: reaped.skipped,
     expired,
@@ -567,6 +625,7 @@ module.exports = {
   sampleWorkerRss,
   isPidAlive,
   reconcileDeadWorkers,
+  sweepT3Workers,
   workerToPane,
   reapIdle,
   expireApprovals,

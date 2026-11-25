@@ -80,18 +80,24 @@ function buildRunnerCommand(kind, opts = {}) {
       break;
     case 't3':
       // T3 owns the provider session; Roostr still owns the run, registry row
-      // and ledger. A provider instance and its options are explicit.
+      // and ledger. A provider instance and its options are explicit. A stored
+      // session is a thread id, so a resume is a send rather than a new thread.
       bin = t3.resolveBin(opts);
-      args.push(...t3.buildStartArgs({
-        cwd: opts.cwd,
-        task,
-        provider: opts.t3Provider,
-        model,
-        option: opts.t3Options,
-        worktree: opts.worktree,
-        branch: opts.branch,
-        json: true,
-      }));
+      if (session) {
+        args.push(...t3.buildSendArgs(session, task, { json: true }));
+      } else {
+        args.push(...t3.buildStartArgs({
+          cwd: opts.cwd,
+          task,
+          title: opts.id,
+          provider: opts.t3Provider,
+          model,
+          option: opts.t3Options,
+          worktree: opts.worktree,
+          branch: opts.branch,
+          json: true,
+        }));
+      }
       break;
     case 'custom':
       // A testing and custom-worker escape hatch: the caller already knows the
@@ -276,13 +282,31 @@ async function spawnHeadless(opts = {}, deps = {}) {
   }
 
   const command = commandString(bin, args);
+
+  // T3 prints its JSON only when the run ends, so the thread id is found by the
+  // unique title instead. This is bounded: a start that never registers a
+  // thread still returns, and refresh retries by title later.
+  let threadId = null;
+  let threadLink = null;
+  if (kind === 't3' && !opts.session) {
+    for (let attempt = 0; attempt < 8 && !threadId; attempt++) {
+      if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 250));
+      const found = await t3.findThreadByTitle(id, { cwd: opts.cwd });
+      if (found && found.id) {
+        threadId = found.id;
+        threadLink = found.link;
+      }
+    }
+  }
+
   const entry = {
     id,
     owner: opts.owner || null,
     orchestrator: opts.orchestrator || null,
     host: opts.host || (placement === 'mac' ? 'mac' : 'ovh'),
     task: opts.task || null,
-    session: opts.session || null,
+    session: opts.session || threadId || null,
+    threadLink: threadLink || null,
     kind: kind || 'custom',
     pid: child.pid,
     command,
@@ -365,6 +389,42 @@ async function refreshHeadless(options = {}) {
     if (!w || w.mode !== 'headless') continue;
     if (TERMINAL_STATES.has(w.state)) continue;
     result.checked += 1;
+
+    // A t3 worker's truth is the thread, not the local CLI pid: killing the CLI
+    // detaches and the server-side turn keeps going. Status is authoritative.
+    if (w.kind === 't3') {
+      let threadId = w.session;
+      if (!threadId) {
+        const found = await t3.findThreadByTitle(w.id, { cwd: w.cwd });
+        if (found && found.id) {
+          threadId = found.id;
+          w.session = found.id;
+          w.threadLink = found.link || w.threadLink || null;
+        }
+      }
+      if (threadId) {
+        const st = await t3.threadStatus(threadId);
+        if (st) {
+          if (st.link && !w.threadLink) w.threadLink = st.link;
+          const mapped = st.blocked
+            ? 'waiting-approval'
+            : st.status === 'failed' || st.status === 'stopped' ? 'failed'
+              : st.status === 'done' || st.status === 'complete' || st.status === 'settled' ? 'done'
+                : 'working';
+          w.state = mapped;
+          w.rssKb = mapped === 'working' ? (w.pid ? ram.treeRss(table, w.pid) : null) : 0;
+          w.updatedAt = when;
+          w.lastHeartbeat = when;
+          if (mapped === 'failed') result.failed += 1;
+          else if (mapped === 'done') result.done += 1;
+          else result.alive += 1;
+          changed = true;
+          result.workers.push({ id: w.id, pid: w.pid || null, state: w.state, rssKb: w.rssKb });
+          continue;
+        }
+      }
+    }
+
     const rss = w.pid ? ram.treeRss(table, w.pid) : null;
     if (rss != null) {
       w.rssKb = rss;
@@ -550,10 +610,6 @@ async function main(argv = [], options = {}) {
   if (o.kind === 't3') {
     if (!o.t3Provider) {
       err.write(`roostr run: --t3-provider is required for t3\n${USAGE}\n`);
-      return 2;
-    }
-    if (!o.t3Options.length) {
-      err.write(`roostr run: at least one --t3-option is required for t3\n${USAGE}\n`);
       return 2;
     }
   }

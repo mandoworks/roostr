@@ -174,6 +174,7 @@ test('runner: KINDS includes t3 and builds the full argv', () => {
     const built = runner.buildRunnerCommand('t3', {
       cwd: dir,
       task: 't',
+      id: 't3-run-1',
       model: 'claude-opus-x',
       t3Provider: 'claude',
       t3Options: ['effort=high'],
@@ -181,6 +182,7 @@ test('runner: KINDS includes t3 and builds the full argv', () => {
     assert.equal(built.bin, '/opt/t3');
     assert.deepEqual(built.args, [
       'thread', 'start', dir, 't',
+      '--title', 't3-run-1',
       '--provider', 'claude',
       '--model', 'claude-opus-x',
       '--option', 'effort=high',
@@ -204,16 +206,32 @@ test('runner main: preflight fails cleanly when t3 is unavailable', async () => 
   assert.equal(streams.out, '');
 });
 
-test('runner main: t3 needs a provider and an option', async () => {
+test('runner main: t3 needs a provider, options are optional', async () => {
   const streams = io();
   const noProvider = await runner.main(['--kind', 't3', '--task', 't'], streams);
   assert.equal(noProvider, 2);
   assert.match(streams.err, /--t3-provider is required/);
 
   const streams2 = io();
-  const noOption = await runner.main(['--kind', 't3', '--task', 't', '--t3-provider', 'p'], streams2);
-  assert.equal(noOption, 2);
-  assert.match(streams2.err, /at least one --t3-option is required/);
+  const ok = await runner.main(['--kind', 't3', '--task', 't', '--t3-provider', 'p', '--json'], { ...streams2, probe: async () => false });
+  assert.equal(ok, 2);
+  assert.match(streams2.err, /t3 is not available/);
+});
+
+test('buildSendArgs: a resume is a send on the stored thread', () => {
+  assert.deepEqual(t3.buildSendArgs('mcp:abc', 'decision', { json: true }), [
+    'thread', 'send', 'mcp:abc', 'decision', '--wait', '--json',
+  ]);
+  assert.deepEqual(t3.buildSendArgs('mcp:abc', 'x', { option: ['effort=low'] }), [
+    'thread', 'send', 'mcp:abc', 'x', '--option', 'effort=low', '--wait',
+  ]);
+});
+
+test('runner: a stored session builds thread send, not a new thread', () => {
+  const built = runner.buildRunnerCommand('t3', {
+    cwd: '/tmp', task: 'decision', id: 'w', session: 'mcp:abc', t3Provider: 'claude',
+  });
+  assert.deepEqual(built.args.slice(0, 5), ['thread', 'send', 'mcp:abc', 'decision', '--wait']);
 });
 
 test('runner spawn: registry captures provider, model and options', async () => {
@@ -306,6 +324,43 @@ test('runner logs --json exposes the log path', async () => {
   } finally {
     if (prev === undefined) delete process.env.ROOSTR_STATE_DIR;
     else process.env.ROOSTR_STATE_DIR = prev;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('refresh: a t3 thread status drives the worker state, not the pid', async () => {
+  const root = tempDir('roostr-t3-refresh-');
+  const state = path.join(root, 'state');
+  const bin = path.join(root, 'fake-t3');
+  fs.mkdirSync(state, { recursive: true });
+  fs.writeFileSync(bin, `#!/usr/bin/env node
+const a = process.argv.slice(2);
+if (a[0] === 'thread' && a[1] === 'show') {
+  process.stdout.write(JSON.stringify({ thread: { threadId: a[2], status: 'waiting', blockedOnThreadWait: true, pendingRequestCount: 1, link: 'https://example/thread' } }));
+  process.exit(0);
+}
+process.exit(0);
+`);
+  fs.chmodSync(bin, 0o755);
+  fs.writeFileSync(path.join(state, 'registry.json'), JSON.stringify({
+    host: 'ovh',
+    workers: [{ id: 't3-wait', kind: 't3', mode: 'headless', state: 'working', pid: 999999, session: 'mcp:abc', host: 'ovh' }],
+  }));
+  const prevState = process.env.ROOSTR_STATE_DIR;
+  const prevBin = process.env.T3_BIN_PATH;
+  process.env.ROOSTR_STATE_DIR = state;
+  process.env.T3_BIN_PATH = bin;
+  try {
+    const r = await runner.refreshHeadless({ processTable: async () => new Map() });
+    assert.equal(r.workers[0].state, 'waiting-approval');
+    const reg = JSON.parse(fs.readFileSync(path.join(state, 'registry.json'), 'utf8'));
+    assert.equal(reg.workers[0].state, 'waiting-approval');
+    assert.equal(reg.workers[0].threadLink, 'https://example/thread');
+  } finally {
+    if (prevState === undefined) delete process.env.ROOSTR_STATE_DIR;
+    else process.env.ROOSTR_STATE_DIR = prevState;
+    if (prevBin === undefined) delete process.env.T3_BIN_PATH;
+    else process.env.T3_BIN_PATH = prevBin;
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
