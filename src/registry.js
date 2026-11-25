@@ -25,6 +25,7 @@ const DIR_ENV_NAMES = ['ROOSTR_STATE_DIR', 'CREW_BOARD_STATE_DIR'];
 const PATCH_FIELDS = [
   'state', 'task', 'session', 'rssKb', 'pid', 'command',
   'lastHeartbeat', 'updatedAt', 'archived', 'archivedAt',
+  'hibernated', 'pendingApprovalId', 'threadLink', 'reapedAt', 'exitCode',
 ];
 
 // Every field of a worker record, in schema order.
@@ -33,6 +34,8 @@ const RECORD_FIELDS = [
   'command', 'cwd', 'rssKb', 'state', 'mode', 'logFile', 'placement',
   'placementReason', 'model', 'effort', 'lastHeartbeat', 'startedAt',
   'updatedAt', 'archived', 'archivedAt', 'source',
+  't3Provider', 't3Options', 'threadLink', 'usage', 'costUsd',
+  'hibernated', 'pendingApprovalId', 'reapedAt', 'exitCode',
 ];
 
 // A worker parked on a live turn or a pending approval must stay visible.
@@ -44,7 +47,7 @@ const USAGE = [
   '       roostr registry status --id <id> --state <state> [--task <text>] [--session <id>] [--rss-kb <n>] [--pid <n>] [--command <cmd>]',
   '       roostr registry archive <id>',
   '       roostr registry unarchive <id>',
-  '       roostr registry token --label <label>',
+  '       roostr registry token --label <label> [--role worker|resident-operator] [--host-scope ovh|mac]',
 ].join('\n');
 
 // Resolve one state file. Explicit options win so tests and callers (the board,
@@ -184,6 +187,15 @@ function normalizeRecord(payload, existing, now) {
 
   const record = {
     id: String(src.id),
+    t3Provider: textOrNull(src.t3Provider),
+    t3Options: Array.isArray(src.t3Options) ? src.t3Options.map(String) : null,
+    threadLink: textOrNull(src.threadLink),
+    usage: src.usage && typeof src.usage === 'object' ? src.usage : null,
+    costUsd: Number.isFinite(src.costUsd) ? src.costUsd : null,
+    hibernated: src.hibernated === true,
+    pendingApprovalId: textOrNull(src.pendingApprovalId),
+    reapedAt: textOrNull(src.reapedAt),
+    exitCode: finiteInt(src.exitCode),
     owner: textOrNull(src.owner),
     orchestrator: textOrNull(src.orchestrator),
     host: textOrNull(src.host),
@@ -254,8 +266,12 @@ function updateStatus(id, patch = {}, options = {}) {
       assertArchived(patch.archived);
       next.archived = patch.archived === true;
       if (!next.archived) next.archivedAt = null;
-    } else if (field === 'pid' || field === 'rssKb') {
+    } else if (field === 'pid' || field === 'rssKb' || field === 'exitCode') {
       next[field] = finiteInt(patch[field]);
+    } else if (field === 'hibernated') {
+      next[field] = patch[field] === true;
+    } else if (field === 't3Options' || field === 'usage') {
+      next[field] = patch[field] == null ? null : patch[field];
     } else {
       next[field] = textOrNull(patch[field]);
     }
@@ -350,7 +366,14 @@ function issueToken(label, options = {}) {
   const token = typeof options.token === 'string' && options.token
     ? options.token
     : crypto.randomBytes(24).toString('hex');
-  const entry = { label: name, hash: sha256Hex(token), createdAt: new Date(now).toISOString() };
+  const role = options.role === 'resident-operator' ? 'resident-operator' : 'worker';
+  const hostScope = role === 'resident-operator'
+    ? (options.hostScope === 'mac' ? 'mac' : 'ovh')
+    : null;
+  const entry = {
+    label: name, hash: sha256Hex(token), role, hostScope,
+    createdAt: new Date(now).toISOString(),
+  };
   const tokens = loadTokens(options).filter((t) => t && t.label !== name);
   tokens.push(entry);
   saveTokens(tokens, options);
@@ -359,15 +382,25 @@ function issueToken(label, options = {}) {
 
 // Constant-time verification of a raw X-Roostr-Token value against every
 // stored digest.
-function verifyToken(rawToken, options = {}) {
-  if (typeof rawToken !== 'string' || rawToken === '') return false;
+function verifyTokenEntry(rawToken, options = {}) {
+  if (typeof rawToken !== 'string' || rawToken === '') return null;
   const digest = Buffer.from(sha256Hex(rawToken), 'utf8');
   for (const entry of loadTokens(options)) {
     if (!entry || typeof entry.hash !== 'string') continue;
     const stored = Buffer.from(entry.hash, 'utf8');
-    if (stored.length === digest.length && crypto.timingSafeEqual(stored, digest)) return true;
+    if (stored.length === digest.length && crypto.timingSafeEqual(stored, digest)) {
+      return {
+        label: entry.label || null,
+        role: entry.role === 'resident-operator' ? 'resident-operator' : 'worker',
+        hostScope: entry.hostScope === 'mac' ? 'mac' : entry.hostScope === 'ovh' ? 'ovh' : null,
+      };
+    }
   }
-  return false;
+  return null;
+}
+
+function verifyToken(rawToken, options = {}) {
+  return verifyTokenEntry(rawToken, options) !== null;
 }
 
 // Append one closed-session record to the jsonl log.
@@ -569,7 +602,11 @@ function main(argv = [], deps = {}) {
         stderr.write('roostr registry: token needs --label\n');
         return 2;
       }
-      const issued = issueToken(flags.label, options);
+      const issued = issueToken(flags.label, {
+        ...options,
+        role: flags.role,
+        hostScope: flags['host-scope'],
+      });
       if (flags.json) stdout.write(JSON.stringify({ label: issued.label, token: issued.token, createdAt: issued.createdAt }, null, 2) + '\n');
       else stdout.write(`token ${issued.label} ${issued.token}\n`);
       return 0;
@@ -594,6 +631,7 @@ module.exports = {
   getWorker,
   issueToken,
   verifyToken,
+  verifyTokenEntry,
   appendClosedSession,
   readClosedSessions,
   main,

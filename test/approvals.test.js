@@ -106,6 +106,22 @@ test('routine token approval is rejected on mac and for a non-hermita actor on o
   );
 });
 
+test('a worker token and a mismatched host scope are rejected', () => {
+  const a = createRoutine({ agentId: 'w-role' });
+  assert.throws(
+    () => approvals.decideApproval({
+      id: a.id, decision: 'approved', actor: 'w1', actorRole: 'worker', authType: 'token', now: NOW + 1000, options: { dir },
+    }),
+    (err) => err.statusCode === 403 && /resident-operator/.test(err.message)
+  );
+  assert.throws(
+    () => approvals.decideApproval({
+      id: a.id, decision: 'approved', actor: 'ops', actorRole: 'resident-operator', actorHostScope: 'mac', authType: 'token', now: NOW + 1000, options: { dir },
+    }),
+    (err) => err.statusCode === 403 && /host scope mac/.test(err.message)
+  );
+});
+
 test('big-decision rejects token auth (403) and only a passkey session approves it', () => {
   const a = approvals.createApproval({
     agentId: 'w-big',

@@ -31,6 +31,7 @@ const { getRecoverySnapshot, captureBackups, restoreWorkspace } = require('./ses
 const { getMuseSnapshot, sendPioRelayMessage, fetchPioRelayMessages } = require('./muse');
 const {
   authenticateToken,
+  authenticateTokenInfo,
   registerWorker,
   updateWorkerStatus,
   getRegistrySnapshot,
@@ -345,7 +346,8 @@ function createApp({ config, store, auth, herdr, rateLimiter, audit, names, fetc
     // still carry the CSRF header, so browser-driven create/decide stays safe.
     if (method === 'POST' && (pathname === '/agents/api/approvals' || /^\/agents\/api\/approvals\/[^/]+\/decide$/.test(pathname))) {
       const decideMatch = /^\/agents\/api\/approvals\/([^/]+)\/decide$/.exec(pathname);
-      const tokenOk = authenticateToken(req, config.roostrStateDir);
+      const tokenInfo = authenticateTokenInfo(req, config.roostrStateDir);
+      const tokenOk = tokenInfo !== null;
       const session = getSession(req);
       if (!tokenOk && !session) {
         audit.log({ ip: clientIp, action: 'approvals.auth_denied', summary: pathname, ok: false });
@@ -389,15 +391,16 @@ function createApp({ config, store, auth, herdr, rateLimiter, audit, names, fetc
       }
       const actor = authType === 'passkey'
         ? (session.label || session.sub)
-        : (body.actor || 'hermita');
-      const actorRole = authType === 'passkey' ? 'operator' : (body.actorRole || 'resident-operator');
+        : (tokenInfo.label || body.actor || 'token');
+      const actorRole = authType === 'passkey' ? 'operator' : tokenInfo.role;
+      const tokenHostScope = authType === 'passkey' ? null : tokenInfo.hostScope;
       try {
         const decided = approvalsBridge.decide(rawId, {
           decision: body.decision,
           actor,
           authType,
           actorRole,
-          actorHostScope: body.actorHostScope || body.hostScope,
+          actorHostScope: tokenHostScope || body.actorHostScope || body.hostScope,
           note: body.note,
         });
         audit.log({

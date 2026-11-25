@@ -662,6 +662,11 @@ async function startServer(options = {}) {
     broadcast: ctl.broadcast,
     clients: ctl.clients,
     runOnce: () => runCycle({ ...options, broadcast: ctl.broadcast }),
+    setTimer(t) {
+      if (timer) clearInterval(timer);
+      timer = t;
+      if (t && typeof t.unref === 'function') t.unref();
+    },
     async stop() {
       if (timer) clearInterval(timer);
       timer = null;
@@ -688,8 +693,7 @@ async function serve(options = {}) {
       running = false;
     }
   };
-  const timer = setInterval(loop, tickMs);
-  if (typeof timer.unref === 'function') timer.unref();
+  handle.setTimer(setInterval(loop, tickMs));
   const shutdown = () => {
     handle.stop().then(() => process.exit(0), () => process.exit(0));
   };

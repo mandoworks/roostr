@@ -657,6 +657,18 @@ function reapWorkerProcess(roostrStateDir, id, payload = {}, deps = {}) {
   };
 }
 
+function tokenEntries(doc) {
+  const list = Array.isArray(doc) ? doc
+    : doc && Array.isArray(doc.tokens) ? doc.tokens
+      : doc && typeof doc === 'object' ? Object.values(doc) : [];
+  const out = [];
+  for (const entry of list) {
+    if (typeof entry === 'string' && /^[a-f0-9]{64}$/i.test(entry)) out.push({ hash: entry });
+    else if (entry && typeof entry.hash === 'string' && /^[a-f0-9]{64}$/i.test(entry.hash)) out.push(entry);
+  }
+  return out;
+}
+
 function extractTokenDigests(doc) {
   const out = [];
   const pushString = (value) => {
@@ -694,31 +706,38 @@ function extractTokenDigests(doc) {
   return [...new Set(out)];
 }
 
-function authenticateToken(req, roostrStateDir) {
-  if (!req || !req.headers) return false;
+function authenticateTokenInfo(req, roostrStateDir) {
+  if (!req || !req.headers) return null;
   const rawHeader = req.headers['x-roostr-token'];
   const token = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
-  if (typeof token !== 'string' || !token.trim()) return false;
+  if (typeof token !== 'string' || !token.trim()) return null;
 
   const paths = registryPaths(roostrStateDir);
-  if (!paths.tokensPath) return false;
+  if (!paths.tokensPath) return null;
   const doc = readJsonSafe(paths.tokensPath);
-  const digests = extractTokenDigests(doc);
-  if (digests.length === 0) return false;
+  const entries = tokenEntries(doc);
+  if (entries.length === 0) return null;
 
   const candidate = crypto.createHash('sha256').update(token.trim(), 'utf8').digest();
-  let matched = false;
-  for (const hex of digests) {
+  for (const entry of entries) {
     try {
-      const expected = Buffer.from(hex, 'hex');
+      const expected = Buffer.from(entry.hash, 'hex');
       if (expected.length === candidate.length && crypto.timingSafeEqual(candidate, expected)) {
-        matched = true;
+        return {
+          label: entry.label || null,
+          role: entry.role === 'resident-operator' ? 'resident-operator' : 'worker',
+          hostScope: entry.hostScope === 'mac' ? 'mac' : entry.hostScope === 'ovh' ? 'ovh' : null,
+        };
       }
     } catch {
       // Ignore malformed digest entries.
     }
   }
-  return matched;
+  return null;
+}
+
+function authenticateToken(req, roostrStateDir) {
+  return authenticateTokenInfo(req, roostrStateDir) !== null;
 }
 
 // --------------------------------------------------------- spawn & recommend
@@ -1190,6 +1209,7 @@ module.exports = {
   isValidWorkerId,
   hashToken,
   authenticateToken,
+  authenticateTokenInfo,
   registerWorker,
   updateWorkerStatus,
   listWorkers,

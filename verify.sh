@@ -31,6 +31,11 @@ done < <({ find src scripts test integrations -name '*.js' -o -name '*.mjs'; [ -
 
 hr "2. unit tests (node:test)"
 if node --test --test-reporter=dot test/*.test.js; then ok "all tests pass"; else bad "tests failed"; fi
+if [ -d dashboard/node_modules ]; then
+  if (cd dashboard && npm test --silent >/tmp/roostr-dashboard-test.log 2>&1); then ok "dashboard tests pass"; else tail -40 /tmp/roostr-dashboard-test.log; bad "dashboard tests failed"; fi
+else
+  ok "dashboard tests skipped (no dashboard/node_modules)"
+fi
 
 hr "3. manifest"
 MANIFEST=""

@@ -274,7 +274,7 @@ function updateApproval(id, patch = {}, options = {}) {
 }
 
 // Resolve whether a token caller may decide this approval.
-function assertAuthority(item, { authType, actor, actorRole }) {
+function assertAuthority(item, { authType, actor, actorRole, actorHostScope }) {
   const type = String(authType || '');
   if (!VALID_AUTH_TYPES.has(type)) {
     const err = new Error(`unsupported authType: ${type || '(none)'}`);
@@ -296,7 +296,12 @@ function assertAuthority(item, { authType, actor, actorRole }) {
     throw err;
   }
   if (!isResidentOperator) {
-    const err = new Error('token approval requires the Hermita resident-operator token on host=ovh');
+    const err = new Error('token approval requires a resident-operator token');
+    err.statusCode = 403;
+    throw err;
+  }
+  if (actorHostScope && actorHostScope !== item.host) {
+    const err = new Error(`token host scope ${actorHostScope} cannot decide a ${item.host} approval`);
     err.statusCode = 403;
     throw err;
   }
@@ -334,7 +339,7 @@ function decideApproval({
     throw err;
   }
 
-  assertAuthority(item, { authType, actor, actorRole });
+  assertAuthority(item, { authType, actor, actorRole, actorHostScope });
 
   item.status = decision;
   item.decidedAt = new Date(at).toISOString();
@@ -390,7 +395,7 @@ function maybeResumeAfterDecision(item, { options = {}, deps = {} } = {}) {
   if (!forced && !isT3Question(item) && !(worker && worker.hibernated === true)) return null;
   const promise = resumeHibernatedWorker(item, { options, deps, worker });
   pendingResumes.set(item.id, promise);
-  promise.catch(() => {});
+  promise.catch(() => {}).finally(() => pendingResumes.delete(item.id));
   return promise;
 }
 

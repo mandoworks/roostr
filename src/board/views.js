@@ -2403,19 +2403,28 @@ function approvalLines(st, width, now = Date.now()) {
 // the local TUI (no passkey); `big-decision` must go through the web UI.
 function approvalAction(st, id, decision, opts = {}) {
   if (decision !== 'approved' && decision !== 'denied') return { ok: false, reason: 'decision must be approved or denied' };
-  const file = (st && st.file) || approvalsFile();
-  const data = state.readJson(file);
-  const items = (data && Array.isArray(data.approvals)) ? data.approvals : [];
-  const item = items.find((a) => a && a.id === id);
+  if (!id) return { ok: false, reason: 'approval not found' };
+  // Route through the engine so the decision log, hibernated-worker resume and
+  // T3 thread reply all happen exactly as they do on the Web path.
+  const approvals = require('../approvals');
+  const options = { dir: path.dirname((st && st.file) || approvalsFile()) };
+  const item = approvals.getApproval(id, options);
   if (!item) return { ok: false, reason: 'approval not found' };
   if (item.status !== 'pending') return { ok: false, reason: `already ${item.status}` };
   if (item.riskClass !== 'routine') return { ok: false, reason: 'big-decision approvals need the web passkey' };
-  item.status = decision;
-  item.decidedAt = new Date().toISOString();
-  item.decidedBy = opts.actor || 'local-tui';
-  item.decisionNote = opts.note || 'Decided in the local board TUI';
-  state.writeJson(file, { schema: 1, updatedAt: new Date().toISOString(), approvals: items });
-  return { ok: true, item };
+  try {
+    const decided = approvals.decideApproval({
+      id,
+      decision,
+      actor: opts.actor || 'local-tui',
+      authType: 'passkey',
+      note: opts.note || 'Decided in the local board TUI',
+      options,
+    });
+    return { ok: true, item: decided };
+  } catch (e) {
+    return { ok: false, reason: e.message };
+  }
 }
 
 
