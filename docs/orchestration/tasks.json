@@ -1035,6 +1035,7 @@
         "explabs/deepseek-v4.1-flash"
       ],
       "owns": [
+        "docs/orchestration/tasks.json",
         "src/t3.js",
         "src/t3remote.js",
         "src/t3mcp.js",
@@ -1042,6 +1043,7 @@
         "src/tasks.js",
         "src/roostrd.js",
         "test/t3-integration.test.js",
+        "test/t3mcp.test.js",
         "docs/orchestration/t3-mac-link-runbook.md",
         "docs/orchestration/reports/pkg-p6-t3-integration.md"
       ],

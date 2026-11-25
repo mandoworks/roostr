@@ -539,6 +539,28 @@ function skillsWindowOpen(startedAt, now = new Date()) {
   return now.getTime() - started <= SKILLS_WINDOW_MS;
 }
 
+// T3 prints a provider refusal and exits within a second or two. Watch the
+// fresh log briefly so `roostr run` can report the server's own words and exit 2
+// instead of leaving a row that looks healthy. Bounded and best effort.
+const PROVIDER_WINDOW_MS = 3000;
+
+async function watchStart(logFile, options = {}) {
+  const ms = Number(options.ms) >= 0 ? Number(options.ms) : PROVIDER_WINDOW_MS;
+  const deadline = Date.now() + ms;
+  for (;;) {
+    let text = '';
+    try {
+      text = fs.readFileSync(logFile, 'utf8').slice(-8192);
+    } catch {
+      // The parent opened the file before spawning, so this is rare.
+    }
+    const info = t3.providerError(text);
+    if (info) return info;
+    if (Date.now() >= deadline) return null;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+
 // Heartbeat every running headless run against the live process table: refresh
 // RSS while the pid lives, close it out once the pid is gone.
 async function refreshHeadless(options = {}) {
@@ -950,6 +972,13 @@ async function main(argv = [], options = {}) {
     err.write(`roostr run: ${result.error}\n`);
     return 2;
   }
+  // A provider that is disabled or a model that is not advertised fails inside
+  // the worker, not in the argv. Report the server text and the setting to fix.
+  const provider = await watchStart(result.logFile, { ms: options.providerWindowMs });
+  if (provider) {
+    err.write(`roostr run: ${t3.formatProviderError(provider)}\nlog: ${result.logFile}\n`);
+    return 2;
+  }
   if (o.json) out.write(`${JSON.stringify(result, null, 2)}\n`);
   else out.write(`started ${result.id} pid ${result.pid} (headless)\nlog: ${result.logFile}\n`);
   return 0;
@@ -970,6 +999,7 @@ module.exports = {
   tailLog,
   detectSkillsRead,
   skillsWindowOpen,
+  watchStart,
   refreshHeadless,
   main,
 };

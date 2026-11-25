@@ -54,6 +54,9 @@ function baseHandler() {
   return (body) => {
     if (body.method === 'initialize') return { result: { protocolVersion: '2025-06-18' } };
     if (body.method === 'notifications/initialized') return { result: {} };
+    if (body.method === 'tools/call' && body.params.name === 't3_project_list') {
+      return { result: { structuredContent: { projects: [{ id: 'pr-1', workspaceRoot: '/mnt/mac/repo/pkg' }] } } };
+    }
     return { result: {} };
   };
 }
@@ -173,12 +176,14 @@ test('initialize then tools/list: protocol version, client name and tool names',
   }
 }));
 
-test('launch args: project, title, provider, model, option and environmentId', () => withEnv(async () => {
+test('launch args: projectId, title, modelSelection, message and environmentId', () => withEnv(async () => {
   const dir = tempDir();
   try {
     const tokenFile = tokenFixture(dir);
     const fetch = fakeFetch((body) => {
-      if (body.method === 'tools/call') return { result: { structuredContent: { threadId: 'th-9', link: 'l' } } };
+      if (body.method === 'tools/call' && body.params.name === 't3_thread_launch') {
+        return { result: { structuredContent: { threadId: 'th-9', link: 'l' } } };
+      }
       return baseHandler()(body);
     });
     const out = await t3mcp.launch({
@@ -190,17 +195,41 @@ test('launch args: project, title, provider, model, option and environmentId', (
       option: ['effort=low'],
     }, { ...info(), tokenFile, fetch });
     assert.equal(out.threadId, 'th-9');
-    const call = toolCalls(fetch)[0];
-    assert.equal(call.body.params.name, 't3_thread_launch');
+    assert.equal(out.link, 'l');
+    // The project path is resolved to the id the tool actually takes.
+    const listCall = toolCalls(fetch).find((c) => c.body.params.name === 't3_project_list');
+    assert.ok(listCall);
+    const call = toolCalls(fetch).find((c) => c.body.params.name === 't3_thread_launch');
     assert.deepEqual(call.body.params.arguments, {
-      project: '/mnt/mac/repo/pkg',
+      projectId: 'pr-1',
       title: 'w-1',
-      provider: 'claude',
-      model: 'opus',
-      task: 'do it',
-      option: ['effort=low'],
+      message: 'do it',
+      modelSelection: { instanceId: 'claude', model: 'opus', options: [{ id: 'effort', value: 'low' }] },
       environmentId: 'env-1',
     });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}));
+
+test('launch: an unregistered path is created as a project once', () => withEnv(async () => {
+  const dir = tempDir();
+  try {
+    const tokenFile = tokenFixture(dir);
+    const fetch = fakeFetch((body) => {
+      if (body.method === 'tools/call' && body.params.name === 't3_project_create') {
+        return { result: { structuredContent: { id: 'pr-new' } } };
+      }
+      if (body.method === 'tools/call' && body.params.name === 't3_thread_launch') {
+        return { result: { structuredContent: { threadId: 'th-2' } } };
+      }
+      return baseHandler()(body);
+    });
+    await t3mcp.launch({ project: '/elsewhere/repo', title: 'w', provider: 'p', task: 't' }, { ...info(), tokenFile, fetch });
+    const create = toolCalls(fetch).find((c) => c.body.params.name === 't3_project_create');
+    assert.deepEqual(create.body.params.arguments, { title: 'repo', workspaceRoot: '/elsewhere/repo', environmentId: 'env-1' });
+    const launch = toolCalls(fetch).find((c) => c.body.params.name === 't3_thread_launch');
+    assert.equal(launch.body.params.arguments.projectId, 'pr-new');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -211,10 +240,12 @@ test('launch without environmentId does not send the field', () => withEnv(async
   try {
     const tokenFile = tokenFixture(dir);
     const fetch = fakeFetch((body) => {
-      if (body.method === 'tools/call') return { result: { structuredContent: { threadId: 'th-1' } } };
+      if (body.method === 'tools/call' && body.params.name === 't3_thread_launch') {
+        return { result: { structuredContent: { threadId: 'th-1' } } };
+      }
       return baseHandler()(body);
     });
-    await t3mcp.launch({ project: '/p', title: 'w', provider: 'p' }, { mcpUrl: 'http://mac:1', tokenFile, fetch });
+    await t3mcp.launch({ project: '/mnt/mac/repo/pkg', title: 'w', provider: 'p' }, { mcpUrl: 'http://mac:1', tokenFile, fetch });
     assert.equal('environmentId' in toolCalls(fetch)[0].body.params.arguments, false);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -233,16 +264,21 @@ test('status mapping: terminal vocabulary matches threadStatus and blocked ends 
     for (const [raw, expected] of Object.entries(table)) {
       assert.equal(t3mcp.normalizeStatus(raw), expected, raw);
     }
+    const threads = [
+      { threadId: 'th-1', status: 'done', link: 'l' },
+      { threadId: 'th-2', status: 'cancelled' },
+      { threadId: 'th-3', status: 'working', pendingRequestCount: 1 },
+    ];
     const fetch = fakeFetch((body) => {
       if (body.method === 'tools/call') {
-        const rows = body.params.arguments.threadId
-          ? [{ threadId: 'th-1', status: 'done', link: 'l' }]
-          : [
-            { threadId: 'th-1', status: 'done', link: 'l' },
-            { threadId: 'th-2', status: 'cancelled' },
-            { threadId: 'th-3', status: 'working', pendingRequestCount: 1 },
-          ];
-        return { result: { structuredContent: { threads: rows } } };
+        const id = body.params.arguments.threadId;
+        if (body.params.name === 't3_thread_read') {
+          return { result: { structuredContent: { thread: threads.find((r) => r.threadId === id) || null } } };
+        }
+        if (body.params.name === 't3_thread_list') {
+          return { result: { structuredContent: { threads } } };
+        }
+        return { result: { structuredContent: {} } };
       }
       return baseHandler()(body);
     });
@@ -265,8 +301,11 @@ test('wait: a never-terminal thread times out instead of hanging', () => withEnv
   try {
     const tokenFile = tokenFixture(dir);
     const fetch = fakeFetch((body) => {
-      if (body.method === 'tools/call') {
-        return { result: { structuredContent: { threads: [{ threadId: 'th-1', status: 'working' }] } } };
+      if (body.method === 'tools/call' && body.params.name === 't3_thread_read') {
+        return { result: { structuredContent: { thread: { threadId: 'th-1', status: 'working' } } } };
+      }
+      if (body.method === 'tools/call' && body.params.name === 't3_thread_wait') {
+        return { result: { structuredContent: { threadId: 'th-1', status: 'working', timedOut: false } } };
       }
       return baseHandler()(body);
     });
@@ -419,8 +458,7 @@ test('runner: MCP launch keeps the contract and leaves no secret in the log or r
         return { result: { structuredContent: { threadId: 'th-7', link: 'https://t3/thread/th-7' } } };
       }
       return baseHandler()(body);
-    });
-    const r = await runner.spawnHeadless({
+    });    const r = await runner.spawnHeadless({
       kind: 't3', task: 'do it', id: 'mac-1', t3Provider: 'claude',
       placement: 'mac', placementReason: 'needs macOS',
       cwd: '/tmp/local-repo/pkg',
@@ -568,14 +606,15 @@ test('runWorker: exit 2 on blocked, 1 on failure and 0 on done', () => withEnv(a
     const runOnce = async (threadId, status, blocked = false) => {
       const fetch = fakeFetch((body) => {
         if (body.method === 'tools/call') {
+          const row = { threadId, status, ...(blocked ? { pendingRequestCount: 1 } : {}) };
+          if (body.params.name === 't3_thread_read') {
+            return { result: { structuredContent: { thread: row, items: [{ position: 0, type: 'user_message', text: 'log line' }] } } };
+          }
           if (body.params.name === 't3_thread_list') {
-            return {
-              result: {
-                structuredContent: {
-                  threads: [{ threadId, status, ...(blocked ? { pendingRequestCount: 1 } : {}) }],
-                },
-              },
-            };
+            return { result: { structuredContent: { threads: [row] } } };
+          }
+          if (body.params.name === 't3_thread_wait') {
+            return { result: { structuredContent: { threadId, status, timedOut: false } } };
           }
           return { result: { structuredContent: { text: 'log line' } } };
         }

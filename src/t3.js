@@ -11,6 +11,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const crypto = require('node:crypto');
 const { execFile } = require('child_process');
 const t3remote = require('./t3remote');
 const t3mcp = require('./t3mcp');
@@ -18,9 +19,20 @@ const t3mcp = require('./t3mcp');
 const PROBE_TIMEOUT_MS = 500;
 const MIN_VERSION = '0.1.12';
 const CACHE_TTL_MS = 30 * 1000;
-const USAGE = 'usage: roostr t3 capabilities [--json]';
+const USAGE = [
+  'usage: roostr t3 capabilities [--json]',
+  '       roostr t3 mcp-token --url <environment> [--access <level>] [--ttl 30d] [--file <path>] [--json]',
+].join('\n');
 
 let availability = null; // { at, value } or null
+
+const MCP_ACCESS = ['read-only', 'approval-required', 'auto-accept-edits', 'auto', 'full-access'];
+const MCP_TTL_RE = /^\d{1,4}(m|h|d)$/;
+const MCP_REDIRECT = 'http://127.0.0.1:9/callback';
+const MCP_TOKEN_USAGE = [
+  'usage: roostr t3 mcp-token --url <environment> [--access <level>] [--ttl 30d] [--file <path>] [--json]',
+  `       access: ${MCP_ACCESS.join(', ')} (default approval-required)`,
+].join('\n');
 
 function resolveBin(options = {}) {
   return options.binPath || process.env.T3_BIN_PATH || 't3';
@@ -293,6 +305,45 @@ function noteFallback(opts, choice, error) {
   }
 }
 
+// Provider failures carry T3's own words. They are matched so a run reports
+// `Provider instance "x" is disabled` and the one place to fix it, never a bare
+// "thread start failed". The hint is appended, the server text is kept verbatim.
+const PROVIDER_PATTERNS = [
+  {
+    re: /Provider instance "([^"]+)" is disabled for project ([^\s.;,]+)\.?/,
+    hint: 'enable it once in Settings > Providers',
+    keys: ['provider'],
+  },
+  {
+    re: /Model ([^\s.;,]+) is not advertised by provider ([^\s.;,]+)[.;,]?/,
+    hint: 'pick a model the provider advertises (roostr t3 capabilities)',
+    keys: ['model', 'provider'],
+  },
+  {
+    re: /Provider instance "([^"]+)" is not (installed|configured|signed in)[^.\n]*\.?/i,
+    hint: 'finish the provider sign-in in Settings > Providers',
+    keys: ['provider'],
+  },
+];
+
+// { provider, model, text, hint } from a log or stderr tail, or null.
+function providerError(text) {
+  const raw = String(text == null ? '' : text);
+  for (const pattern of PROVIDER_PATTERNS) {
+    const match = pattern.re.exec(raw);
+    if (!match) continue;
+    const info = { provider: null, model: null, text: match[0].trim(), hint: pattern.hint, needsSettings: true };
+    pattern.keys.forEach((key, index) => { info[key] = match[index + 1] || null; });
+    return info;
+  }
+  return null;
+}
+
+function formatProviderError(info) {
+  if (!info) return '';
+  return `${info.text} (${info.hint})`;
+}
+
 // Find the thread whose title is the Roostr worker id. Titles are unique enough
 // because the id is, and this avoids parsing a JSON that a `--wait` run only
 // prints at the end.
@@ -301,8 +352,7 @@ async function findThreadByTitle(title, opts = {}) {
   const choice = transportChoice(opts);
   if (choice.transport === 'mcp') {
     try {
-      const rows = await t3mcp.list(mcpConn(opts));
-      const row = rows.find((r) => r && r.title === title);
+      const row = await t3mcp.findByTitle(title, mcpConn(opts));
       return row ? { id: row.id, link: row.link || null } : null;
     } catch (e) {
       noteFallback(opts, choice, e);
@@ -417,14 +467,182 @@ function parseThreadResult(text) {
   return { threadId, status, usage, costUsd: costUsd == null ? null : costUsd };
 }
 
+// The T3 orchestrator MCP is an OAuth resource, so a plain `auth session issue`
+// token is refused with `invalid_mcp_credential`. The supported path is the
+// authorization-code flow with PKCE, approved once by a pairing code: this
+// function does that dance and writes only the resulting bearer to the 0600
+// token file. Nothing here prints the secret; `--json` reports shape, not value.
+async function mcpExchange(env, opts = {}) {
+  const fetchFn = opts.fetch || globalThis.fetch;
+  if (typeof fetchFn !== 'function') throw new Error('fetch is unavailable');
+  const base = String(env.mcpUrl || '').replace(/\/+$/, '');
+  const resource = `${base}/mcp`;
+  const json = async (path, body, auth) => {
+    const headers = { 'content-type': 'application/json' };
+    if (auth) headers.authorization = `Bearer ${auth}`;
+    const res = await fetchFn(`${base}${path}`, { method: 'POST', headers, body: JSON.stringify(body) });
+    const text = await res.text();
+    if (!res.ok) throw new Error(`mcp-token ${path}: HTTP ${res.status} ${text.slice(0, 300)}`.trim());
+    return text ? JSON.parse(text) : {};
+  };
+
+  const registration = await json('/oauth/mcp/register', {
+    client_name: 'roostr',
+    redirect_uris: [MCP_REDIRECT],
+    token_endpoint_auth_method: 'none',
+  });
+  const verifier = crypto.randomBytes(32).toString('base64url');
+  const authorization = {
+    response_type: 'code',
+    client_id: registration.client_id,
+    redirect_uri: MCP_REDIRECT,
+    code_challenge: crypto.createHash('sha256').update(verifier).digest('base64url'),
+    code_challenge_method: 'S256',
+    resource,
+  };
+  // The approval step shows a human what is being granted; with a bearer it is
+  // skippable, but calling it is what makes a wrong code fail early.
+  await json('/oauth/mcp/approval', authorization);
+  const decision = await json('/oauth/mcp/decision', {
+    authorization,
+    decision: { _tag: 'pairing-code', access: env.access, code: env.code },
+  });
+  const code = new URL(decision.redirectTo).searchParams.get('code');
+  if (!code) throw new Error('mcp-token: the decision returned no code');
+
+  const form = new URLSearchParams({
+    grant_type: 'authorization_code',
+    code,
+    redirect_uri: MCP_REDIRECT,
+    client_id: registration.client_id,
+    code_verifier: verifier,
+    resource,
+  });
+  const res = await fetchFn(`${base}/oauth/mcp/token`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: form.toString(),
+  });
+  const text = await res.text();
+  if (!res.ok) throw new Error(`mcp-token /oauth/mcp/token: HTTP ${res.status} ${text.slice(0, 300)}`.trim());
+  const doc = JSON.parse(text);
+  if (!doc.access_token) throw new Error('mcp-token: the token response had no access_token');
+  return { token: doc.access_token, scope: doc.scope || '', expiresIn: doc.expires_in || null };
+}
+
+// Route an argv-style help request for the token command.
+function parseMcpTokenArgs(argv) {
+  const out = { url: '', access: 'approval-required', ttl: '30d', file: '', json: false, help: false };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    const next = () => argv[++i];
+    if (arg === '-h' || arg === '--help') out.help = true;
+    else if (arg === '--json') out.json = true;
+    else if (arg === '--url') out.url = String(next() || '');
+    else if (arg === '--access') out.access = String(next() || '');
+    else if (arg === '--ttl') out.ttl = String(next() || '');
+    else if (arg === '--file') out.file = String(next() || '');
+    else return { error: `unknown option ${arg}` };
+  }
+  return out;
+}
+
+async function mcpTokenCommand(argv, options, out, err) {
+  const parsed = parseMcpTokenArgs(argv);
+  if (parsed.help) {
+    out.write(`${MCP_TOKEN_USAGE}\n`);
+    return 0;
+  }
+  if (parsed.error) {
+    err.write(`roostr t3 mcp-token: ${parsed.error}\n${MCP_TOKEN_USAGE}\n`);
+    return 2;
+  }
+  const url = parsed.url || t3remote.settings(options).mcpUrl;
+  if (!url) {
+    err.write(`roostr t3 mcp-token: --url is required (or set t3Remote.mcpUrl)\n`);
+    return 2;
+  }
+  if (!MCP_ACCESS.includes(parsed.access)) {
+    err.write(`roostr t3 mcp-token: --access must be one of ${MCP_ACCESS.join(', ')}\n`);
+    return 2;
+  }
+  if (!MCP_TTL_RE.test(parsed.ttl)) {
+    err.write('roostr t3 mcp-token: --ttl must look like 30m, 12h or 30d\n');
+    return 2;
+  }
+
+  let pairing;
+  const execFn = options.execFile || execFile;
+  try {
+    pairing = await new Promise((resolve, reject) => {
+      execFn(
+        resolveBin(options),
+        ['auth', 'pairing', 'create', '--ttl', parsed.ttl, '--label', 'roostr', '--json'],
+        { timeout: 10000 },
+        (error, stdout) => {
+          if (error) return reject(new Error(`t3 auth pairing create: ${error.message}`));
+          try {
+            resolve(JSON.parse(stdout));
+          } catch {
+            reject(new Error('t3 auth pairing create: unparseable output'));
+          }
+        },
+      );
+    });
+  } catch (e) {
+    err.write(`roostr t3 mcp-token: ${e.message}\n`);
+    return 2;
+  }
+
+  let result;
+  try {
+    result = await mcpExchange(
+      { mcpUrl: url, access: parsed.access, code: pairing.credential },
+      { fetch: options.fetch || options.mcpFetch },
+    );
+  } catch (e) {
+    err.write(`roostr t3 mcp-token: ${e.message}\n`);
+    return 2;
+  }
+
+  const file = parsed.file
+    ? path.resolve(parsed.file)
+    : t3mcp.tokenFile({ tokenFile: options.tokenFile });
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(file, `${result.token}\n`, { mode: 0o600 });
+    fs.chmodSync(file, 0o600);
+  } catch (e) {
+    err.write(`roostr t3 mcp-token: cannot write ${file}: ${e.message}\n`);
+    return 2;
+  }
+
+  if (parsed.json) {
+    out.write(`${JSON.stringify({
+      file,
+      url,
+      access: parsed.access,
+      scope: result.scope,
+      expiresIn: result.expiresIn,
+      pairingId: pairing.id || null,
+    }, null, 2)}\n`);
+  } else {
+    out.write(`wrote ${file} (${parsed.access}, ${parsed.ttl})\n`);
+    out.write(`token scope: ${result.scope}\n`);
+    out.write(`pairing code used: ${pairing.id || 'n/a'}\n`);
+  }
+  return 0;
+}
+
 async function main(argv = [], options = {}) {
   const out = options.stdout || process.stdout;
   const err = options.stderr || process.stderr;
   const sub = argv[0];
   if (sub === '-h' || sub === '--help') {
-    out.write(`${USAGE}\n`);
+    out.write(`${USAGE}\n${MCP_TOKEN_USAGE}\n`);
     return 0;
   }
+  if (sub === 'mcp-token') return mcpTokenCommand(argv.slice(1), options, out, err);
   if (sub !== 'capabilities') {
     err.write(`${USAGE}\n`);
     return 2;
@@ -449,8 +667,10 @@ async function main(argv = [], options = {}) {
   out.write(`t3: ${available ? 'available' : 'not available'}\n`);
   if (!available) out.write('Install T3 Code or set T3_BIN_PATH.\n');
   out.write('Prerequisite: enable at least one provider once in Settings > Providers.\n');
-  out.write('A disabled provider makes t3 thread start exit with:\n');
+  out.write('A disabled provider fails the run with its own text and exits 2:\n');
   out.write('  Provider instance "<id>" is disabled for project <id>\n');
+  out.write('opencode through the explabs key is the supported path. antigravity and\n');
+  out.write('claudeAgent report that same provider text until they are enabled.\n');
   if (!caps.drivers.length) {
     out.write('\nNo providers or models were found in the T3 model manifest.\n');
     return 0;
@@ -483,6 +703,10 @@ module.exports = {
   buildSendArgs,
   findThreadByTitle,
   threadStatus,
+  providerError,
+  formatProviderError,
+  mcpExchange,
+  mcpTokenCommand,
   parseThreadResult,
   main,
 };
