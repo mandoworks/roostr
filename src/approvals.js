@@ -255,6 +255,14 @@ function normalizeCommand(command) {
   return [String(command)];
 }
 
+// The resolved argv that actually runs, when the caller can supply it. A bare
+// string is accepted as the single argv element it would exec.
+function normalizeArgv(argv) {
+  if (Array.isArray(argv)) return argv.map(String).filter((part) => part !== '');
+  if (argv === undefined || argv === null || argv === '') return [];
+  return [String(argv)];
+}
+
 function normalizeContext(context) {
   if (isPlainObject(context)) return context;
   if (context === undefined || context === null) return { summary: '' };
@@ -276,13 +284,18 @@ function buildApproval(input = {}, now = Date.now()) {
   }
   const ttlMs = Number(input.ttlMs) > 0 ? Number(input.ttlMs) : DEFAULT_TTL_MS;
   const host = String(input.host || 'ovh').toLowerCase();
+  // argv is the command that runs; command is the human-readable string. When
+  // only argv is given, it fills command so the record and the UI still read.
+  const argv = normalizeArgv(input.argv);
+  const command = normalizeCommand(input.command);
   return {
     id: `apr_${now}_${crypto.randomBytes(3).toString('hex')}`,
     agentId: String(input.agentId),
     owner: String(input.owner || 'orchestrator'),
     host,
     action: String(input.action),
-    command: normalizeCommand(input.command),
+    command: command.length > 0 ? command : argv.slice(),
+    argv,
     cwd: String(input.cwd || process.cwd()),
     riskClass,
     context: normalizeContext(input.context),
@@ -912,7 +925,7 @@ function waitForApprovalFile(id, { timeoutMs = DEFAULT_WAIT_MS, pollMs = 1000, o
 
 const USAGE = [
   'usage: roostr approval request --agent <id> --action <text> [--risk routine|big-decision] [--host ovh|mac]',
-  '       [--command <cmd>] [--cwd <dir>] [--context <text>] [--owner <name>] [--ttl-ms <n>] [--json]',
+  '       [--command <cmd>] [--argv <json-array>] [--cwd <dir>] [--context <text>] [--owner <name>] [--ttl-ms <n>] [--json]',
   '       roostr approval wait <id> [--timeout-sec 60] [--worker <id>] [--poll-ms 1000] [--json]',
   '       roostr approval decide <id> --decision approved|denied --auth passkey|token',
   '       [--actor <name>] [--role resident-operator] [--token-label <label>] [--host-scope ovh|mac] [--note <text>] [--grill-spec <path>] [--json]',
@@ -948,6 +961,22 @@ function parseFlags(argv) {
     flags._.push(a);
   }
   return flags;
+}
+
+// `--argv` accepts a JSON array of tokens or a whitespace-separated string.
+// The parsed argv is what the policy treats as the proof of what runs.
+function parseArgvFlag(raw) {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  const text = String(raw).trim();
+  if (text.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(text);
+      if (Array.isArray(parsed)) return parsed.map(String);
+    } catch {
+      // Not JSON, fall through to a whitespace split.
+    }
+  }
+  return text.split(/\s+/).filter(Boolean);
 }
 
 function sortApprovals(list) {
@@ -993,6 +1022,7 @@ async function cmdRequest(args, deps, out, err) {
       host: flags.host,
       riskClass: flags.risk || flags['risk-class'],
       command: flags.command,
+      argv: parseArgvFlag(flags.argv),
       cwd: flags.cwd,
       context: flags.context,
       ttlMs: flags['ttl-ms'],
@@ -1004,6 +1034,11 @@ async function cmdRequest(args, deps, out, err) {
     try {
       const verdict = approvePolicy.evaluate(approval, options);
       if (verdict.matched) {
+        // The note says whether the match was on the argv that runs or only on
+        // the command text, so the audit trail never overstates the proof.
+        const basis = verdict.basis === 'argv'
+          ? 'argv'
+          : 'command text (argv not established)';
         auto = decideApproval({
           id: approval.id,
           decision: 'approved',
@@ -1011,7 +1046,7 @@ async function cmdRequest(args, deps, out, err) {
           authType: 'token',
           actorAuth: 'policy',
           actorRole: 'resident-operator',
-          note: `auto-approved by policy ${verdict.rule.id}`,
+          note: `auto-approved by policy ${verdict.rule.id} on ${basis}`,
           auto: true,
           options,
         });

@@ -5,8 +5,14 @@
 // operator is not the bottleneck for `npm test` and `git status`. Everything
 // else stays manual: a match still needs a routine approval on host=ovh whose
 // cwd sits inside a worktree, and the hard denylist keeps `git push`,
-// `git reset --hard`, `rm -rf` and `systemctl` restarts behind a human unless a
-// rule explicitly opts in with allowDenylisted.
+// `git reset --hard`, `rm`, shell invocations and `systemctl` restarts behind a
+// human unless a rule explicitly opts in with allowDenylisted.
+//
+// The policy decides the command that actually runs. A request may carry an
+// `argv` array (the resolved tokens); that is the proof and is matched token by
+// token. Without `argv` the parsed command string is still matched, but the
+// decision is recorded as text, never as proof of the argv. A risky verb is
+// denied either way, so a string whose argv cannot be established stays pending.
 //
 // The file is ~/.roostr/approve-policy.json, 0600, { version: 1, rules: [...] }.
 // Reads and writes go through src/state.js so every write is atomic and a
@@ -34,13 +40,122 @@ const USAGE = [
   '       roostr approval policy disable <id>',
 ].join('\n');
 
-// Substrings that stay manual even when a rule would match. `systemctl restart`
-// is a regex so `systemctl --user restart nginx` is caught too.
+// Shell metacharacters. Any of them composes or redirects several programs, so
+// the string is no longer a single argv and cannot be auto-approved as one.
+const SHELL_OPERATORS = new Set(['|', '||', '&&', '&', ';', '<', '>', '>>', '<<', '(', ')', '`', '$(']);
+
+// Interpreters that run a hidden command behind `-c`, a pipe, or a script path.
+const SHELL_INTERPRETERS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'ash', 'csh', 'tcsh', 'fish', 'busybox']);
+
+// Git global options. The value form consumes the next token so the real
+// subcommand is found past `git -C <dir> push` and `git --no-pager push`.
+const GIT_VALUE_OPTS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env']);
+const GIT_BOOL_OPTS = new Set(['--no-pager', '--paginate', '-P', '--literal-pathspecs', '--bare', '--no-optional-locks']);
+
+const OPERATOR_RE = /\|\||&&|>>|<<|\$\(|[|&;<>()`]/g;
+
+// Split an argv array or a raw command string into tokens. Shell
+// metacharacters become their own tokens and one layer of quotes is stripped,
+// so `curl|sh`, `ls&&rm`, `bash -c "rm -rf /"` and `/usr/bin/rm` all expose
+// their verb. A raw string is inherently ambiguous, so this is deliberately
+// conservative: anything that looks risky is treated as risky.
+function tokenizeCommand(command) {
+  let text;
+  if (Array.isArray(command)) text = command.map((part) => String(part)).join(' ');
+  else if (command === undefined || command === null) text = '';
+  else text = String(command);
+  if (!text) return [];
+  return text
+    .replace(OPERATOR_RE, (op) => ` ${op} `)
+    .split(/\s+/)
+    .map((token) => token.replace(/^['"]+|['"]+$/g, ''))
+    .filter(Boolean);
+}
+
+// The program name of a token, so `/usr/bin/rm` and `./rm` are seen as `rm`.
+function baseName(token) {
+  const value = String(token);
+  const slash = value.lastIndexOf('/');
+  return slash >= 0 ? value.slice(slash + 1) : value;
+}
+
+// Every git subcommand in the token stream, skipping global options and their
+// values so `git -C . push` and `git --no-pager push` both yield `push`.
+function gitSubcommands(tokens) {
+  const subs = [];
+  for (let i = 0; i < tokens.length; i++) {
+    if (baseName(tokens[i]) !== 'git') continue;
+    let j = i + 1;
+    while (j < tokens.length) {
+      const token = tokens[j];
+      if (GIT_VALUE_OPTS.has(token)) { j += 2; continue; }
+      if (GIT_BOOL_OPTS.has(token)) { j += 1; continue; }
+      if (/^-c./.test(token)
+        || /^--(git-dir|work-tree|namespace|exec-path|config-env)=/.test(token)) { j += 1; continue; }
+      break;
+    }
+    if (j < tokens.length && !tokens[j].startsWith('-')) subs.push(baseName(tokens[j]));
+  }
+  return subs;
+}
+
+// `-rf`, `-fr` and `-r -f` all mean recursive force; anything else is a bare rm.
+function rmFlags(tokens) {
+  const flags = tokens.filter((token) => /^-[A-Za-z]+$/.test(token));
+  const recursive = flags.some((token) => /[rR]/.test(token));
+  const force = flags.some((token) => /f/.test(token));
+  return { recursive, force, rrf: recursive && force };
+}
+
+// A shell interpreter is dangerous only when it can run a hidden command:
+// with `-c`, with a script argument, or downstream of a pipe.
+function shellDanger(tokens) {
+  for (let i = 0; i < tokens.length; i++) {
+    if (!SHELL_INTERPRETERS.has(baseName(tokens[i]))) continue;
+    const prev = tokens[i - 1];
+    const next = tokens[i + 1];
+    if (next && /^-[A-Za-z]*c[A-Za-z]*$/.test(next)) return 'shell -c';
+    if (prev === '|' || prev === '||') return 'shell';
+    if (next && !next.startsWith('-') && !SHELL_OPERATORS.has(next)) return 'shell';
+  }
+  return null;
+}
+
+// Risky verbs that stay manual even when a rule would match, matched against
+// tokens so wrappers (`sudo`, `env`), absolute paths and shell operators do not
+// hide them.
 const DENYLIST = [
-  { id: 'git-push', label: 'git push', test: (cmd) => cmd.includes('git push') },
-  { id: 'git-reset-hard', label: 'git reset --hard', test: (cmd) => cmd.includes('git reset --hard') },
-  { id: 'rm-rf', label: 'rm -rf', test: (cmd) => cmd.includes('rm -rf') },
-  { id: 'systemctl-restart', label: 'systemctl restart', test: (cmd) => /\bsystemctl\b.*\brestart\b/.test(cmd) },
+  {
+    id: 'git-push',
+    label: 'git push',
+    test: (tokens) => gitSubcommands(tokens).includes('push'),
+  },
+  {
+    id: 'git-reset-hard',
+    label: 'git reset --hard',
+    test: (tokens) => gitSubcommands(tokens).includes('reset') && tokens.includes('--hard'),
+  },
+  {
+    id: 'rm',
+    label: (tokens) => (rmFlags(tokens).rrf ? 'rm -rf' : 'rm'),
+    test: (tokens) => tokens.some((t) => baseName(t) === 'rm'),
+  },
+  {
+    id: 'systemctl-restart',
+    label: 'systemctl restart',
+    // `systemctl --user restart nginx` is caught by scanning every token.
+    test: (tokens) => tokens.some((t) => baseName(t) === 'systemctl') && tokens.includes('restart'),
+  },
+  {
+    id: 'shell',
+    label: (tokens) => shellDanger(tokens) || 'shell',
+    test: (tokens) => shellDanger(tokens) !== null,
+  },
+  {
+    id: 'shell-operator',
+    label: 'shell operator',
+    test: (tokens) => tokens.some((t) => SHELL_OPERATORS.has(t)),
+  },
 ];
 
 // --- paths -----------------------------------------------------------------
@@ -177,10 +292,17 @@ function matchesRule(rule, command) {
   return true;
 }
 
-// Labels of every denylist entry the command hits.
+// Labels of every denylist entry the command hits. The command may be an argv
+// array or a normalized string; both are tokenized the same way.
 function denylisted(command) {
-  const target = normalizeCommand(command);
-  return DENYLIST.filter((entry) => entry.test(target)).map((entry) => entry.label);
+  const list = tokenizeCommand(command);
+  if (list.length === 0) return [];
+  const out = [];
+  for (const entry of DENYLIST) {
+    if (!entry.test(list)) continue;
+    out.push(typeof entry.label === 'function' ? entry.label(list) : entry.label);
+  }
+  return out;
 }
 
 // Walk up from cwd looking for a `.git` file (linked worktree) or directory.
@@ -206,29 +328,39 @@ function isInsideWorktree(cwd) {
 }
 
 // Decide whether the policy clears this approval. Returns the winning rule on a
-// match, else a reason for tests and the report.
+// match, else a reason for tests and the report. `basis` is `argv` when the
+// request carried the tokens that actually run, `text` otherwise: a text match
+// is never recorded as proof of the argv.
 function evaluate(approval, options = {}) {
   if (!isPlainObject(approval)) return { matched: false, reason: 'no-approval' };
   if (approval.riskClass !== 'routine') return { matched: false, reason: 'big-decision' };
   if (String(approval.host || '').toLowerCase() !== 'ovh') return { matched: false, reason: 'host' };
   if (!isInsideWorktree(approval.cwd)) return { matched: false, reason: 'cwd-not-worktree' };
-  const command = normalizeCommand(approval.command);
-  if (!command) return { matched: false, reason: 'no-command' };
+
+  const argv = Array.isArray(approval.argv) ? approval.argv.map(String).filter((t) => t !== '') : [];
+  const hasArgv = argv.length > 0;
+  const basis = hasArgv ? 'argv' : 'text';
+  // With argv, the tokens that run are the truth; without it, the command text
+  // is all there is. Either way the risky verb is caught, but only argv counts
+  // as proof, so an argv that does not match the declared command cannot clear.
+  const command = normalizeCommand(hasArgv ? argv : approval.command);
+  if (!command) return { matched: false, reason: 'no-command', basis };
+  const target = hasArgv ? argv : command;
 
   const policy = loadPolicy(options);
   let denied = null;
   for (const rule of policy.rules) {
     if (!matchesRule(rule, command)) continue;
-    const hits = denylisted(command);
+    const hits = denylisted(target);
     if (hits.length > 0 && !rule.allowDenylisted) {
       // A later rule may still opt in, so remember the refusal and keep going.
-      denied = { matched: false, reason: 'denylisted', denylisted: hits, rule };
+      denied = { matched: false, reason: 'denylisted', denylisted: hits, rule, basis };
       continue;
     }
-    return { matched: true, rule, command };
+    return { matched: true, rule, command, basis };
   }
   if (denied) return denied;
-  return { matched: false, reason: 'no-rule' };
+  return { matched: false, reason: 'no-rule', basis };
 }
 
 // --- mutation -------------------------------------------------------------
@@ -395,6 +527,7 @@ module.exports = {
   savePolicy,
   bumpStat,
   normalizeCommand,
+  tokenizeCommand,
   matchesRule,
   denylisted,
   isInsideWorktree,
