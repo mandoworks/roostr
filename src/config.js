@@ -55,7 +55,25 @@ function defaultConfig() {
     },
     grillSkill: { mode: 'recommended', command: '' },
     orchestration: { enabled: false },
+    share: { mode: 'on', url: 'https://roostr.mando.works' },
   };
+}
+
+const SHARE_MODES = ['on', 'off'];
+const SHARE_URL = 'https://roostr.mando.works';
+
+// Only http(s) URLs are useful to fetch(), and a slash at the end would double
+// up when the endpoint path is appended.
+function shareUrl(value) {
+  const raw = text(value, 240).replace(/\/+$/, '');
+  if (!raw) return SHARE_URL;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return SHARE_URL;
+    return raw;
+  } catch {
+    return SHARE_URL;
+  }
 }
 
 // Project overrides are merged field by field over the global task kinds.
@@ -231,13 +249,36 @@ function normalize(raw) {
   }
   config.orchestration = { enabled: bool(orchestration.enabled, false) };
 
+  const share = plainObject(raw.share) ? raw.share : {};
+  const shareMode = text(share.mode, 4).toLowerCase();
+  if (shareMode) {
+    if (SHARE_MODES.includes(shareMode)) config.share.mode = shareMode;
+    else warnings.push('share.mode must be on or off; using on');
+  }
+  if (share.url !== undefined) {
+    if (typeof share.url !== 'string' || !text(share.url, 240)) {
+      warnings.push('share.url must be an http(s) URL; using the default');
+    } else if (shareUrl(share.url) !== text(share.url, 240).replace(/\/+$/, '')) {
+      warnings.push('share.url must be an http(s) URL; using the default');
+    }
+    config.share.url = shareUrl(share.url);
+  }
+
   return { config, warnings };
 }
 
 let cached = { path: null, mtime: null, value: null };
 
 function loadConfig() {
-  const p = configPath();
+  const loaded = loadRaw(configPath());
+  // An explicit environment switch always beats the stored preference. Clone
+  // the cached value so the override does not stick after the env is removed.
+  const envMode = String(process.env.ROOSTR_SHARE || '').trim().toLowerCase();
+  if (!SHARE_MODES.includes(envMode)) return loaded;
+  return { ...loaded, config: { ...loaded.config, share: { ...loaded.config.share, mode: envMode } } };
+}
+
+function loadRaw(p) {
   try {
     const stat = fs.statSync(p);
     if (cached.path === p && cached.mtime === stat.mtimeMs) return cached.value;
@@ -264,5 +305,6 @@ function saveConfig(config) {
 
 module.exports = {
   TOOLS, ROLES, EFFORTS, GRILL_MODES, LANGUAGES, HEAD_NAMES, TIER_BY_EFFORT, TASK_KINDS,
-  defaultConfig, configPath, normalize, loadConfig, saveConfig, mergeTaskKinds,
+  SHARE_MODES, SHARE_URL, shareUrl,
+  defaultConfig, configPath, normalize, loadConfig, loadRaw, saveConfig, mergeTaskKinds,
 };
