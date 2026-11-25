@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
-# Nightly custom-format dump of the hosted database, permissioned, optionally
+# Custom-format dump of the hosted database, permissioned, optionally
 # encrypted, verified, pruned and optionally copied offsite.
+#
+# The timer runs it with the default reason "scheduled". Spawn events run it
+# with their own reason, for example "--reason orchestrator", and are debounced
+# so a spawn storm does not hammer pg_dump.
 #
 # Everything is driven by the environment file the systemd unit loads, so the
 # same settings reach the restore command:
@@ -16,6 +20,10 @@
 # A dump is written to a hidden temporary name and only moved into place after
 # it lists. A failed dump or a failed list check leaves the previous dumps
 # untouched. Retention runs last, and only after a good dump.
+#
+# Usage: backup-web.sh [--reason <tag>] [--force]
+#   --reason <tag>  event tag in the filename (default scheduled)
+#   --force         ignore the ten minute event debounce
 set -euo pipefail
 
 ENV_FILE="${ROOSTR_WEB_BACKUP_ENV:-/etc/roostr/web-backup.env}"
@@ -26,6 +34,26 @@ if [ -r "$ENV_FILE" ]; then
   set +a
 fi
 
+REASON="scheduled"
+FORCE=0
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --reason)
+      [ "$#" -ge 2 ] || { echo "error: --reason needs a tag" >&2; exit 2; }
+      REASON="$2"
+      shift 2
+      ;;
+    --reason=*) REASON="${1#*=}"; shift ;;
+    --force|-f) FORCE=1; shift ;;
+    -h|--help) echo "usage: backup-web.sh [--reason <tag>] [--force]"; exit 0 ;;
+    *) echo "error: unknown argument $1" >&2; exit 2 ;;
+  esac
+done
+
+# A reason is a filename fragment, so keep it to a portable slug.
+REASON="$(printf '%s' "$REASON" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_-]/-/g; s/^-*//; s/-*$//')"
+[ -n "$REASON" ] || REASON="scheduled"
+
 CONTAINER="${ROOSTR_WEB_DB_CONTAINER:-infisical-postgres-1}"
 DB="${ROOSTR_WEB_DB:-roostr_web}"
 DB_USER="${ROOSTR_WEB_DB_USER:-infisical}"
@@ -33,18 +61,35 @@ BACKUP_DIR="${ROOSTR_WEB_BACKUP_DIR:-$HOME/.roostr/web-backups}"
 KEEP_DAYS="${ROOSTR_WEB_BACKUP_KEEP_DAYS:-14}"
 AGE_KEY="${ROOSTR_WEB_BACKUP_AGE:-}"
 REMOTE="${ROOSTR_WEB_BACKUP_REMOTE:-}"
+MARKER="$BACKUP_DIR/.last-event"
+DEBOUNCE_MIN=10
 
 log() { printf '%s backup-web: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >&2; }
 die() { log "error: $*"; exit 1; }
 
-command -v docker > /dev/null 2>&1 || die "docker is not on PATH"
-command -v docker > /dev/null 2>&1 || die "docker is not on PATH"
+log "reason=$REASON"
+
+# A checkout on a Mac or without the hosted database has no container to dump.
+# That is not an error, it is simply nothing to do.
+command -v docker > /dev/null 2>&1 || { log "docker is not on PATH, skipping"; exit 0; }
+docker container inspect "$CONTAINER" > /dev/null 2>&1 \
+  || { log "container $CONTAINER is absent, skipping"; exit 0; }
+
 if [ -n "$AGE_KEY" ]; then
   command -v age > /dev/null 2>&1 || die "ROOSTR_WEB_BACKUP_AGE is set but age is not on PATH"
 fi
 
 mkdir -p "$BACKUP_DIR"
 chmod 700 "$BACKUP_DIR"
+
+# Events are debounced: one dump per ten minutes however many orchestrators are
+# created. The scheduled run always dumps. A marker older than the window, or
+# --force, runs it too.
+if [ "$REASON" != "scheduled" ] && [ "$FORCE" -ne 1 ] && [ -f "$MARKER" ] \
+  && [ -n "$(find "$MARKER" -mmin -"$DEBOUNCE_MIN" 2>/dev/null)" ]; then
+  log "skipped, an event backup ran less than ${DEBOUNCE_MIN}m ago"
+  exit 0
+fi
 
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 TMP=""
@@ -54,7 +99,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-TMP="$(mktemp "$BACKUP_DIR/.$DB-$STAMP-XXXXXX.dump")"
+TMP="$(mktemp "$BACKUP_DIR/.$DB-$STAMP-$REASON-XXXXXX.dump")"
 chmod 600 "$TMP"
 
 log "dumping $DB from $CONTAINER to a temporary file"
@@ -69,7 +114,7 @@ LISTING="$(docker exec -i "$CONTAINER" pg_restore --list < "$TMP" 2>&1)" || die 
 [ -n "$LISTING" ] || die "pg_restore --list returned nothing, previous dumps are untouched"
 
 if [ -n "$AGE_KEY" ]; then
-  FINAL="$BACKUP_DIR/$DB-$STAMP.dump.age"
+  FINAL="$BACKUP_DIR/$DB-$STAMP-$REASON.dump.age"
   log "encrypting to $FINAL with age"
   age --encrypt --recipient "$AGE_KEY" --output "$FINAL" "$TMP" \
     || die "age encryption failed, previous dumps are untouched"
@@ -77,17 +122,40 @@ if [ -n "$AGE_KEY" ]; then
   rm -f "$TMP"
   TMP=""
 else
-  FINAL="$BACKUP_DIR/$DB-$STAMP.dump"
+  FINAL="$BACKUP_DIR/$DB-$STAMP-$REASON.dump"
   log "ROOSTR_WEB_BACKUP_AGE is unset, writing an unencrypted dump"
   mv "$TMP" "$FINAL"
   TMP=""
   chmod 600 "$FINAL"
 fi
 
+# The marker records the last good dump, of any reason, and drives the debounce.
+printf '%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$MARKER"
+chmod 600 "$MARKER"
+
 log "pruning dumps older than $KEEP_DAYS days"
+# The newest event dump is the one a restore after an incident is most likely to
+# want, so retention keeps it even when it is past the window.
+NEWEST_EVENT=""
+for candidate in "$BACKUP_DIR/$DB-"*.dump "$BACKUP_DIR/$DB-"*.dump.age; do
+  [ -e "$candidate" ] || continue
+  base="$(basename "$candidate")"
+  core="${base#"$DB"-}"
+  core="${core%.age}"
+  core="${core%.dump}"
+  # Legacy untagged dumps are not an event; scheduled ones are not either.
+  case "$core" in
+    *-*) [ "${core#*-}" = "scheduled" ] && continue ;;
+    *) continue ;;
+  esac
+  if [ -z "$NEWEST_EVENT" ] || [ "$base" \> "$(basename "$NEWEST_EVENT")" ]; then
+    NEWEST_EVENT="$candidate"
+  fi
+done
 find "$BACKUP_DIR" -maxdepth 1 -type f \
   \( -name "$DB-*.dump" -o -name "$DB-*.dump.age" \) \
-  -mtime +"$KEEP_DAYS" -print -delete 2>/dev/null | sed 's/^/pruned /' >&2 || true
+  -mtime +"$KEEP_DAYS" ! -path "$NEWEST_EVENT" -print -delete 2>/dev/null \
+  | sed 's/^/pruned /' >&2 || true
 # A killed run can leave a hidden temporary dump behind. Anything that old is
 # not being written anymore.
 find "$BACKUP_DIR" -maxdepth 1 -type f -name ".$DB-*.dump" -mtime +1 -delete 2>/dev/null || true

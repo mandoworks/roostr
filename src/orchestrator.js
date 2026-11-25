@@ -4,6 +4,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { spawn } = require('child_process');
 const config = require('./config');
 const templates = require('./templates');
 const names = require('./names');
@@ -94,6 +95,34 @@ function roleArgs(role, kind) {
 function flagVal(argv, flag) {
   const i = argv.indexOf(flag);
   return i !== -1 && i + 1 < argv.length ? argv[i + 1] : null;
+}
+
+// A new orchestrator is the first thing worth a database snapshot: the crew is
+// about to change the world. The script debounces itself, so this stays a
+// fire-and-forget detached call and a missing docker or script is only a log
+// line on stderr.
+const BACKUP_SCRIPT = path.join(__dirname, '..', 'scripts', 'backup-web.sh');
+
+function triggerOrchestratorBackup(role, deps = {}) {
+  if (!onboard.isOrchestratorRole(role)) return null;
+  const spawnFn = deps.spawn || spawn;
+  const stderr = deps.stderr || process.stderr;
+  const script = deps.backupScript || BACKUP_SCRIPT;
+  const warn = (err) => {
+    try { stderr.write(`roostr spawn: backup trigger failed: ${err.message}\n`); } catch {}
+  };
+  try {
+    const child = spawnFn('bash', [script, '--reason', 'orchestrator'], {
+      detached: true,
+      stdio: 'ignore',
+    });
+    if (child && typeof child.on === 'function') child.on('error', warn);
+    if (child && typeof child.unref === 'function') child.unref();
+    return child;
+  } catch (err) {
+    warn(err);
+    return null;
+  }
 }
 
 function parseSpawnArgs(argv) {
@@ -231,6 +260,7 @@ async function executeSpawn(opts = {}, deps = {}) {
       tier: plan.tier,
     });
     const runId = (spawned && spawned.entry && spawned.entry.runId) || (spawned && spawned.runId) || null;
+    triggerOrchestratorBackup(plan.role, deps);
 
     return {
       success: true,
@@ -310,6 +340,8 @@ async function executeSpawn(opts = {}, deps = {}) {
     }
   }
 
+  triggerOrchestratorBackup(plan.role, deps);
+
   return {
     success: true,
     reused: false,
@@ -370,5 +402,5 @@ async function mainSpawn(argv, deps = {}) {
 module.exports = {
   TASK, ROLE, DEFAULT_HEAD_NAME, PLAN,
   projectSlug, nextName, shellPanes, projectName, prompt, resolveRole, roleArgs,
-  parseSpawnArgs, planSpawn, executeSpawn, mainSpawn,
+  parseSpawnArgs, planSpawn, executeSpawn, mainSpawn, triggerOrchestratorBackup,
 };
