@@ -1,3 +1,5 @@
+> **Superseded 2026-11-25.** The shipped surface is `web/server.js`; `/leaderboards` is a 301 to `/leaderboard`, and there is no static `roostr-web` repo or committed seed. See `web/README.md` for the real routes.
+
 # Roostr community leaderboards and agent/effort advisor
 
 Design for `https://roostr.mando.works/leaderboards` (public read path) and a lightweight Roostr board entry point that makes the read path discoverable without automatic imports. The feature turns sanitized Roostr arena outcome data into guidance for choosing `agent/tool + model + effort` by task kind.

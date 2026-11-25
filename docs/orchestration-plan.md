@@ -1,3 +1,5 @@
+> **Superseded 2026-11-25.** The shipped surface is `web/server.js`; `/leaderboards` is a 301 to `/leaderboard`, and there is no static `roostr-web` repo or committed seed. See `web/README.md` for the real routes.
+
 # Orchestration Plan: Roostr Standalone P2 (Unified `roostrd`, Web Approvals, Board Split & Herdr Decoupling)
 
 Five coordinated work packages in `$WORKSPACE/roostr` implementing the locked P2 architecture from `docs/roostr-standalone.md` and `docs/spawn-policy.md`.

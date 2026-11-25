@@ -845,6 +845,20 @@
     updateDetailHeader();
     renderSidebar();
 
+    // A tap on a phone must show that something happened: bring the detail card
+    // into view and put focus on its heading.
+    if (paneId && window.matchMedia && window.matchMedia('(max-width: 920px)').matches) {
+      const title = document.getElementById('detail-title');
+      const card = title && (title.closest('.detail-card') || title);
+      if (card) {
+        if (typeof card.scrollIntoView === 'function') card.scrollIntoView({ block: 'start', behavior: 'smooth' });
+        if (title) {
+          title.setAttribute('tabindex', '-1');
+          title.focus({ preventScroll: true });
+        }
+      }
+    }
+
     if (state.paneTimer) {
       clearInterval(state.paneTimer);
       state.paneTimer = null;
