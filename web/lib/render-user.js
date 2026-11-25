@@ -116,13 +116,13 @@ function breakdownPanel(breakdown) {
         '<table>',
         '<caption>Your runs by tool, model and effort</caption>',
         '<thead><tr>',
-        '<th scope="col">Tool</th>',
-        '<th scope="col">Model</th>',
-        '<th scope="col">Effort</th>',
-        '<th scope="col" class="num">Runs</th>',
-        '<th scope="col" class="num">Pass rate</th>',
-        '<th scope="col" class="num">Spend</th>',
-        '<th scope="col" class="num">Rework</th>',
+        '<th scope="col" aria-sort="none">Tool</th>',
+        '<th scope="col" aria-sort="none">Model</th>',
+        '<th scope="col" aria-sort="none">Effort</th>',
+        '<th scope="col" class="num" aria-sort="descending">Runs</th>',
+        '<th scope="col" class="num" aria-sort="none">Pass rate</th>',
+        '<th scope="col" class="num" aria-sort="none">Spend</th>',
+        '<th scope="col" class="num" aria-sort="none">Rework</th>',
         '</tr></thead>',
         '<tbody>',
         breakdown.map(breakdownRow).join(''),
@@ -149,10 +149,10 @@ function runRow(row) {
     ? `<span class="task-label">${escapeHtml(row.taskLabel)}</span>`
     : muted('(no label)');
   const anomaly = row.anomaly
-    ? '<span class="tag anomaly" title="duration or rework outside the normal range">anomaly</span>'
+    ? '<span class="tag anomaly" title="duration or rework outside the normal range">anomaly<span class="sr-only"> run</span></span>'
     : muted('none');
   const signed = row.signed
-    ? '<span class="tag signed" title="the key is claimed by an account">signed</span>'
+    ? '<span class="tag signed" title="the key is claimed by an account">signed<span class="sr-only"> by a claimed key</span></span>'
     : muted('unsigned');
   return [
     `<tr class="run${isPrivate ? ' is-private' : ''}">`,
@@ -195,22 +195,22 @@ function recentPanel(rows) {
       '<table>',
       '<caption>Your recent runs</caption>',
       '<thead><tr>',
-      '<th scope="col" class="num">Date</th>',
-      '<th scope="col">Tool</th>',
-      '<th scope="col">Host</th>',
-      '<th scope="col">Model</th>',
-      '<th scope="col">Effort</th>',
-      '<th scope="col">Kind</th>',
-      '<th scope="col">Task label</th>',
-      '<th scope="col">Outcome</th>',
-      '<th scope="col" class="num">Duration</th>',
-      '<th scope="col" class="num">Rework</th>',
-      '<th scope="col" class="num">Tokens</th>',
-      '<th scope="col" class="num">Cost</th>',
-      '<th scope="col">Anomaly</th>',
-      '<th scope="col">Signed</th>',
-      '<th scope="col">State</th>',
-      '<th scope="col">Change</th>',
+      '<th scope="col" class="num" aria-sort="descending">Date</th>',
+      '<th scope="col" aria-sort="none">Tool</th>',
+      '<th scope="col" aria-sort="none">Host</th>',
+      '<th scope="col" aria-sort="none">Model</th>',
+      '<th scope="col" aria-sort="none">Effort</th>',
+      '<th scope="col" aria-sort="none">Kind</th>',
+      '<th scope="col" aria-sort="none">Task label</th>',
+      '<th scope="col" aria-sort="none">Outcome</th>',
+      '<th scope="col" class="num" aria-sort="none">Duration</th>',
+      '<th scope="col" class="num" aria-sort="none">Rework</th>',
+      '<th scope="col" class="num" aria-sort="none">Tokens</th>',
+      '<th scope="col" class="num" aria-sort="none">Cost</th>',
+      '<th scope="col" aria-sort="none">Anomaly</th>',
+      '<th scope="col" aria-sort="none">Signed</th>',
+      '<th scope="col" aria-sort="none">State</th>',
+      '<th scope="col" aria-sort="none">Change</th>',
       '</tr></thead>',
       '<tbody>',
       rows.map(runRow).join(''),

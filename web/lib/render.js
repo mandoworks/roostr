@@ -39,6 +39,19 @@ function formatDay(value) {
   return Number.isFinite(d.getTime()) ? d.toISOString().slice(0, 10) : 'n/a';
 }
 
+// The default public order: pass rate high to low, then cost, then runs. The
+// table headers carry it as aria-sort so the order is announced, not implied.
+const DEFAULT_SORT = { column: 'passRate', direction: 'desc' };
+
+function ariaSort(sort, column) {
+  if (!sort || sort.column !== column) return 'none';
+  return sort.direction === 'asc' ? 'ascending' : 'descending';
+}
+
+function skipLink(label = 'Skip to content') {
+  return `<a class="skip-link" href="#main">${escapeHtml(label)}</a>`;
+}
+
 function option(value, label, selected) {
   return `<option value="${escapeHtml(value)}"${value === selected ? ' selected' : ''}>${escapeHtml(label)}</option>`;
 }
@@ -72,10 +85,10 @@ function githubHtml(logins) {
 
 function anomalyHtml(runs) {
   const n = Number(runs) || 0;
-  if (n < 1) return '<span class="anomaly none">0</span>';
+  if (n < 1) return '<span class="anomaly none">0<span class="sr-only"> anomalous runs</span></span>';
   return `<span class="anomaly" title="duration or rework outside the normal range">${escapeHtml(
     formatInt(n)
-  )}</span>`;
+  )}<span class="sr-only"> anomalous runs</span></span>`;
 }
 
 function rowHtml(row) {
@@ -114,23 +127,27 @@ function legendHtml() {
   ].join('');
 }
 
-function tableHtml(rows, caption) {
+function tableHtml(rows, caption, sort = DEFAULT_SORT) {
+  const th = (label, className, column) =>
+    `<th scope="col"${className ? ` class="${className}"` : ''} aria-sort="${ariaSort(sort, column)}">${escapeHtml(
+      label
+    )}</th>`;
   return [
     '<div class="scroll">',
     '<table>',
     `<caption>${escapeHtml(caption)}</caption>`,
     '<thead><tr>',
-    '<th scope="col" class="num">Rank</th>',
-    '<th scope="col">Model</th>',
-    '<th scope="col">Tool</th>',
-    '<th scope="col">Effort</th>',
-    '<th scope="col" class="num">Run count</th>',
-    '<th scope="col" class="num">Pass rate</th>',
-    '<th scope="col" class="num">Anomalies</th>',
-    '<th scope="col" class="num">Cost/pass</th>',
-    '<th scope="col" class="num">Signed share</th>',
-    '<th scope="col" class="num">Last run</th>',
-    '<th scope="col">Confidence</th>',
+    th('Rank', 'num', 'rank'),
+    th('Model', '', 'model'),
+    th('Tool', '', 'tool'),
+    th('Effort', '', 'effort'),
+    th('Run count', 'num', 'runs'),
+    th('Pass rate', 'num', 'passRate'),
+    th('Anomalies', 'num', 'anomalyRuns'),
+    th('Cost/pass', 'num', 'costPerPass'),
+    th('Signed share', 'num', 'verifiedShare'),
+    th('Last run', 'num', 'lastAt'),
+    th('Confidence', '', 'confidence'),
     '</tr></thead>',
     '<tbody>',
     rows.map(rowHtml).join(''),
@@ -164,18 +181,17 @@ function renderPage({
   provisional = [],
   filters = { effort: null, tool: null, minRuns: DEFAULT_MIN_RUNS },
   options = { efforts: [], tools: [] },
+  sort = DEFAULT_SORT,
   generatedAt = new Date().toISOString(),
 } = {}) {
   const filtered = Boolean(filters.effort || filters.tool || filters.minRuns !== DEFAULT_MIN_RUNS);
-  const body = rows.length
-    ? tableHtml(rows, 'Ranked runs')
-    : emptyHtml(filtered);
+  const body = rows.length ? tableHtml(rows, 'Ranked runs', sort) : emptyHtml(filtered);
   const provisionalBlock = provisional.length
     ? [
         '<section class="provisional" aria-labelledby="provisional-heading">',
         `<h2 id="provisional-heading">Provisional (under ${escapeHtml(DEFAULT_MIN_RUNS)} runs)</h2>`,
         '<p class="note">Shown for direction only. Too few runs to rank against the table.</p>',
-        tableHtml(provisional, 'Provisional runs'),
+        tableHtml(provisional, 'Provisional runs', sort),
         '</section>',
       ].join('')
     : '';
@@ -190,6 +206,7 @@ function renderPage({
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
+${skipLink()}
 <div class="wrap">
 <header class="masthead">
 <p class="eyebrow">Roostr</p>
@@ -207,7 +224,7 @@ ${filterSelect('tool', 'Tool', options.tools || [], filters.tool)}
 <button type="submit">Apply</button>
 <a class="reset" href="/user/">Reset</a>
 </form>
-<main>
+<main id="main" tabindex="-1">
 ${rows.length ? legendHtml() : ''}
 ${body}
 ${provisionalBlock}
@@ -220,10 +237,13 @@ ${footerHtml(generatedAt)}
 }
 
 module.exports = {
+  DEFAULT_SORT,
+  ariaSort,
   escapeHtml,
   formatInt,
   formatPercent,
   formatCost,
   formatDay,
+  skipLink,
   renderPage,
 };

@@ -9,6 +9,7 @@
 <script src="/user/settings.js" defer></script>
 </head>
 <body data-state="{{state}}">
+<a class="skip-link" href="#main">Skip to content</a>
 <div class="wrap">
 <header class="masthead">
 <p class="eyebrow">Roostr</p>
@@ -21,7 +22,7 @@
 <button type="button" class="ghost" data-action="logout"{{signedOut}}>Sign out</button>
 </p>
 </header>
-<main id="main">
+<main id="main" tabindex="-1">
 {{main}}
 </main>
 <footer class="foot">
