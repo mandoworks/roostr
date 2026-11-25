@@ -1,1 +1,545 @@
-{"version":1,"plan":"docs/orchestration-plan.md","tasks":[{"id":"pkg-p2-state-lock-and-hygiene","title":"Harden state.writeJson locking, generalize validWorkerId, and make verify.sh --public pass cleanly","kind":"tooling","brief":"docs/orchestration/tasks/pkg-p2-state-lock-and-hygiene.md","report":"docs/orchestration/reports/pkg-p2-state-lock-and-hygiene.md","status":"done","tool":"opencode","effort":"medium","model":"explabs/deepseek-v4.1-flash","fallbacks":["explabs/deepseek-v4.1-flash-uncensored-fast:free"],"owns":["src/state.js","src/report.js","verify.sh","docs/roostr-standalone.md","docs/spawn-policy.md","docs/orchestration-plan.md","dashboard/src/config.js","test/security.test.js","docs/orchestration/reports/pkg-p2-state-lock-and-hygiene.md"],"depends_on":[]},{"id":"pkg-p2-approvals-engine-and-web","title":"Build P2 approvals engine, 60s poll + zero-RAM hibernate/wakeup, Chicken-Grill bridge, and Web Approvals UI","kind":"feature","brief":"docs/orchestration/tasks/pkg-p2-approvals-engine-and-web.md","report":"docs/orchestration/reports/pkg-p2-approvals-engine-and-web.md","status":"done","tool":"opencode","effort":"high","model":"explabs/deepseek-v4.1-flash","fallbacks":["explabs/deepseek-v4.1-flash-uncensored-fast:free"],"owns":["src/approvals.js","test/approvals.test.js","dashboard/src/approvals-bridge.js","dashboard/src/app.js","dashboard/public/control/index.html","dashboard/public/control/app.js","dashboard/public/control/style.css","dashboard/test/app.test.js","docs/orchestration/reports/pkg-p2-approvals-engine-and-web.md"],"depends_on":[]},{"id":"pkg-p2-board-split-and-tui-viewer","title":"Split src/board.js into src/board/* modules and add collapsible log-tail + interactive TTY attach viewer","kind":"feature","brief":"docs/orchestration/tasks/pkg-p2-board-split-and-tui-viewer.md","report":"docs/orchestration/reports/pkg-p2-board-split-and-tui-viewer.md","status":"done","tool":"opencode","effort":"high","model":"explabs/deepseek-v4.1-flash","fallbacks":["explabs/deepseek-v4.1-flash-uncensored-fast:free"],"owns":["src/board.js","src/board/index.js","src/board/state.js","src/board/model.js","src/board/collect.js","src/board/render.js","src/board/views.js","src/board/viewer.js","test/board.test.js","docs/orchestration/reports/pkg-p2-board-split-and-tui-viewer.md"],"depends_on":[]},{"id":"pkg-p2-spawn-drawer-and-advisor","title":"Add TUI [S spawn] and Web + Spawn Worker drawers with empirical tool/model/effort selection","kind":"feature","brief":"docs/orchestration/tasks/pkg-p2-spawn-drawer-and-advisor.md","report":"docs/orchestration/reports/pkg-p2-spawn-drawer-and-advisor.md","status":"done","tool":"opencode","effort":"medium","model":"explabs/deepseek-v4.1-flash","fallbacks":["explabs/deepseek-v4.1-flash-uncensored-fast:free"],"owns":["src/board/views.js","dashboard/src/registry-bridge.js","dashboard/public/control/app.js","test/advisor-spawn.test.js","docs/orchestration/reports/pkg-p2-spawn-drawer-and-advisor.md"],"depends_on":["pkg-p2-approvals-engine-and-web","pkg-p2-board-split-and-tui-viewer"]},{"id":"pkg-p2-herdr-demotion-and-orchestrator","title":"Demote herdr.js to optional viewer, add roostrd control daemon, and wire roostr tasks dispatch","kind":"feature","brief":"docs/orchestration/tasks/pkg-p2-herdr-demotion-and-orchestrator.md","report":"docs/orchestration/reports/pkg-p2-herdr-demotion-and-orchestrator.md","status":"done","tool":"opencode","effort":"high","model":"explabs/deepseek-v4.1-flash","fallbacks":["explabs/deepseek-v4.1-flash-uncensored-fast:free"],"owns":["src/roostrd.js","src/herdr.js","src/viewers/herdr.js","src/daemon.js","src/tasks.js","bin/roostr","test/roostrd.test.js","docs/orchestration/reports/pkg-p2-herdr-demotion-and-orchestrator.md"],"depends_on":["pkg-p2-state-lock-and-hygiene","pkg-p2-approvals-engine-and-web","pkg-p2-board-split-and-tui-viewer"]},{"id":"pkg-p3-t3-backend-adapter","title":"Add a t3 backend adapter with provider, model and option capture","kind":"feature","brief":"docs/orchestration/tasks/pkg-p3-t3-backend-adapter.md","report":"docs/orchestration/reports/pkg-p3-t3-backend-adapter.md","status":"done","tool":"opencode","effort":"low","model":"explabs/deepseek-v4.1-flash-uncensored-fast:free","fallbacks":["explabs/deepseek-v4.1-flash"],"owns":["src/t3.js","src/runner.js","bin/roostr","test/t3.test.js","docs/orchestration/reports/pkg-p3-t3-backend-adapter.md"],"depends_on":[]},{"id":"pkg-p3-webhook-emitter","title":"Add the signed webhook emitter and daemon lifecycle hooks","kind":"feature","brief":"docs/orchestration/tasks/pkg-p3-webhook-emitter.md","report":"docs/orchestration/reports/pkg-p3-webhook-emitter.md","status":"done","tool":"opencode","effort":"low","model":"explabs/deepseek-v4.1-flash-uncensored-fast:free","fallbacks":["explabs/deepseek-v4.1-flash"],"owns":["src/webhooks.js","src/daemon.js","bin/roostr","test/webhooks.test.js","docs/orchestration/reports/pkg-p3-webhook-emitter.md"],"depends_on":[]},{"id":"pkg-p3-t3-picker-surface","title":"Expose t3 with its providers in the TUI and Web spawn pickers","kind":"feature","brief":"docs/orchestration/tasks/pkg-p3-t3-picker-surface.md","report":"docs/orchestration/reports/pkg-p3-t3-picker-surface.md","status":"done","tool":"opencode","effort":"low","model":"explabs/deepseek-v4.1-flash-uncensored-fast:free","fallbacks":["explabs/deepseek-v4.1-flash"],"owns":["dashboard/src/registry-bridge.js","dashboard/public/control/app.js","src/board/views.js","test/t3-picker.test.js","docs/orchestration/reports/pkg-p3-t3-picker-surface.md"],"depends_on":["pkg-p3-t3-backend-adapter"]},{"id":"pkg-p3-thread-retention","title":"Archive terminal t3 workers on an age threshold and hide them on the board","kind":"feature","brief":"docs/orchestration/tasks/pkg-p3-thread-retention.md","report":"docs/orchestration/reports/pkg-p3-thread-retention.md","status":"done","tool":"opencode","effort":"low","model":"explabs/deepseek-v4.1-flash-uncensored-fast:free","fallbacks":["explabs/deepseek-v4.1-flash"],"owns":["src/registry.js","src/board/collect.js","src/roostrd.js","test/retention.test.js","docs/orchestration/reports/pkg-p3-thread-retention.md"],"depends_on":["pkg-p3-t3-backend-adapter"]},{"id":"pkg-p3-t3-question-approvals","title":"Mirror T3 native thread questions into Roostr approvals","kind":"feature","brief":"docs/orchestration/tasks/pkg-p3-t3-question-approvals.md","report":"docs/orchestration/reports/pkg-p3-t3-question-approvals.md","status":"done","tool":"opencode","effort":"low","model":"explabs/deepseek-v4.1-flash-uncensored-fast:free","fallbacks":["explabs/deepseek-v4.1-flash"],"owns":["src/approvals.js","src/roostrd.js","test/t3-questions.test.js","docs/orchestration/reports/pkg-p3-t3-question-approvals.md"],"depends_on":["pkg-p3-t3-backend-adapter"]},{"id":"pkg-p3-model-routing-data","title":"Add model and effort stats aggregation and routing API","kind":"feature","brief":"docs/orchestration/tasks/pkg-p3-model-routing-data.md","report":"docs/orchestration/reports/pkg-p3-model-routing-data.md","status":"done","tool":"opencode","effort":"low","model":"explabs/deepseek-v4.1-flash-uncensored-fast:free","fallbacks":["explabs/deepseek-v4.1-flash"],"owns":["src/model-stats.js","dashboard/src/models-bridge.js","dashboard/src/app.js","test/model-stats.test.js","docs/orchestration/reports/pkg-p3-model-routing-data.md"],"depends_on":["pkg-p3-t3-backend-adapter"]},{"id":"pkg-p3-model-routing-ui","title":"Add the TUI Models tab and Web Models screen","kind":"feature","brief":"docs/orchestration/tasks/pkg-p3-model-routing-ui.md","report":"docs/orchestration/reports/pkg-p3-model-routing-ui.md","status":"done","tool":"opencode","effort":"low","model":"explabs/deepseek-v4.1-flash-uncensored-fast:free","fallbacks":["explabs/deepseek-v4.1-flash"],"owns":["src/board/views.js","src/board/index.js","dashboard/public/control/index.html","dashboard/public/control/app.js","dashboard/public/control/style.css","test/model-routing-ui.test.js","docs/orchestration/reports/pkg-p3-model-routing-ui.md"],"depends_on":["pkg-p3-t3-backend-adapter"]},{"id":"pkg-p3-approval-policy","title":"Add a deterministic routine auto-approval policy","kind":"feature","brief":"docs/orchestration/tasks/pkg-p3-approval-policy.md","report":"docs/orchestration/reports/pkg-p3-approval-policy.md","status":"done","tool":"opencode","effort":"low","model":"explabs/deepseek-v4.1-flash-uncensored-fast:free","fallbacks":["explabs/deepseek-v4.1-flash"],"owns":["src/approve-policy.js","src/approvals.js","bin/roostr","test/approval-policy.test.js","docs/orchestration/reports/pkg-p3-approval-policy.md"],"depends_on":["pkg-p2-approvals-engine-and-web"]},{"id":"pkg-p3-approval-suggestions","title":"Recommend allow rules from approval decisions","kind":"feature","brief":"docs/orchestration/tasks/pkg-p3-approval-suggestions.md","report":"docs/orchestration/reports/pkg-p3-approval-suggestions.md","status":"done","tool":"opencode","effort":"low","model":"explabs/deepseek-v4.1-flash-uncensored-fast:free","fallbacks":["explabs/deepseek-v4.1-flash"],"owns":["src/approval-suggestions.js","src/board/views.js","dashboard/src/approvals-bridge.js","dashboard/public/control/app.js","test/approval-suggestions.test.js","docs/orchestration/reports/pkg-p3-approval-suggestions.md"],"depends_on":["pkg-p3-approval-policy"]},{"id":"pkg-p3-grill-contract-fix","title":"Fix the approval to Chicken-Grill escalation contract","kind":"feature","brief":"docs/orchestration/tasks/pkg-p3-grill-contract-fix.md","report":"docs/orchestration/reports/pkg-p3-grill-contract-fix.md","status":"done","tool":"opencode","effort":"low","model":"explabs/deepseek-v4.1-flash-uncensored-fast:free","fallbacks":["explabs/deepseek-v4.1-flash"],"owns":["dashboard/src/approvals-bridge.js","dashboard/src/app.js","dashboard/test/approval-grill.test.js","docs/orchestration/reports/pkg-p3-grill-contract-fix.md"],"depends_on":["pkg-p2-approvals-engine-and-web"]},{"id":"pkg-p4-web-foundation","title":"Add the public leaderboard schema, ingest and page","kind":"feature","brief":"docs/orchestration/tasks/pkg-p4-web-foundation.md","report":"docs/orchestration/reports/pkg-p4-web-foundation.md","status":"done","tool":"opencode","effort":"low","model":"explabs/deepseek-v4.1-flash-uncensored-fast:free","fallbacks":["explabs/deepseek-v4.1-flash"],"owns":["web/schema.sql","web/server.js","web/lib/caps.js","web/lib/ingest.js","web/lib/leaderboard.js","web/lib/render.js","web/public/style.css","web/package.json","web/test/ingest.test.js","web/test/leaderboard.test.js","docs/orchestration/reports/pkg-p4-web-foundation.md"],"depends_on":["pkg-p3-model-routing-data"]},{"id":"pkg-p4-share-client","title":"Add opt-out signed run sharing from the local ledger","kind":"feature","brief":"docs/orchestration/tasks/pkg-p4-share-client.md","report":"docs/orchestration/reports/pkg-p4-share-client.md","status":"done","tool":"opencode","effort":"low","model":"explabs/deepseek-v4.1-flash-uncensored-fast:free","fallbacks":["explabs/deepseek-v4.1-flash"],"owns":["src/share.js","src/config.js","bin/roostr","test/share.test.js","docs/orchestration/reports/pkg-p4-share-client.md"],"depends_on":["pkg-p3-model-routing-data"]},{"id":"pkg-p4-web-auth-dashboard","title":"Add email magic-link plus passkey auth and the personal dashboard","kind":"feature","brief":"docs/orchestration/tasks/pkg-p4-web-auth-dashboard.md","report":"docs/orchestration/reports/pkg-p4-web-auth-dashboard.md","status":"done","tool":"opencode","effort":"medium","model":"explabs/deepseek-v4.1-flash-uncensored-fast:free","fallbacks":["explabs/deepseek-v4.1-flash"],"owns":["web/schema-v2.sql","web/lib/auth.js","web/lib/session.js","web/lib/mail.js","web/lib/user.js","web/server.js","web/public/user/settings.html","web/public/user/settings.js","web/public/user/settings.css","web/test/auth.test.js","web/test/user.test.js","docs/orchestration/reports/pkg-p4-web-auth-dashboard.md"],"depends_on":["pkg-p4-web-foundation"]},{"id":"pkg-p4-t3-remote-mac","title":"Run mac-marked t3 work on a linked Mac through SSH, queued when asleep","kind":"feature","brief":"docs/orchestration/tasks/pkg-p4-t3-remote-mac.md","report":"docs/orchestration/reports/pkg-p4-t3-remote-mac.md","status":"working","tool":"opencode","effort":"medium","model":"explabs/deepseek-v4.1-flash-uncensored-fast:free","fallbacks":["explabs/deepseek-v4.1-flash"],"owns":["src/t3remote.js","src/runner.js","src/t3.js","src/tasks.js","src/config.js","test/t3remote.test.js","docs/orchestration/reports/pkg-p4-t3-remote-mac.md"],"depends_on":["pkg-p3-t3-backend-adapter"]},{"id":"pkg-p4-web-truth-pass","title":"Add retention folding, anomaly display, signed-share badge and GitHub link","kind":"feature","brief":"docs/orchestration/tasks/pkg-p4-web-truth-pass.md","report":"docs/orchestration/reports/pkg-p4-web-truth-pass.md","status":"working","tool":"opencode","effort":"low","model":"explabs/deepseek-v4.1-flash-uncensored-fast:free","fallbacks":["explabs/deepseek-v4.1-flash"],"owns":["web/schema-v3.sql","web/lib/retention.js","web/lib/leaderboard.js","web/lib/render.js","web/lib/user.js","web/server.js","web/public/user/settings.html","web/public/user/settings.js","web/test/retention.test.js","web/test/truth.test.js","src/share.js","docs/orchestration/reports/pkg-p4-web-truth-pass.md"],"depends_on":["pkg-p4-web-auth-dashboard"]}]}
+{
+  "version": 1,
+  "plan": "docs/orchestration-plan.md",
+  "tasks": [
+    {
+      "id": "pkg-p2-state-lock-and-hygiene",
+      "title": "Harden state.writeJson locking, generalize validWorkerId, and make verify.sh --public pass cleanly",
+      "kind": "tooling",
+      "brief": "docs/orchestration/tasks/pkg-p2-state-lock-and-hygiene.md",
+      "report": "docs/orchestration/reports/pkg-p2-state-lock-and-hygiene.md",
+      "status": "done",
+      "tool": "opencode",
+      "effort": "medium",
+      "model": "explabs/deepseek-v4.1-flash",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash-uncensored-fast:free"
+      ],
+      "owns": [
+        "src/state.js",
+        "src/report.js",
+        "verify.sh",
+        "docs/roostr-standalone.md",
+        "docs/spawn-policy.md",
+        "docs/orchestration-plan.md",
+        "dashboard/src/config.js",
+        "test/security.test.js",
+        "docs/orchestration/reports/pkg-p2-state-lock-and-hygiene.md"
+      ],
+      "depends_on": []
+    },
+    {
+      "id": "pkg-p2-approvals-engine-and-web",
+      "title": "Build P2 approvals engine, 60s poll + zero-RAM hibernate/wakeup, Chicken-Grill bridge, and Web Approvals UI",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p2-approvals-engine-and-web.md",
+      "report": "docs/orchestration/reports/pkg-p2-approvals-engine-and-web.md",
+      "status": "done",
+      "tool": "opencode",
+      "effort": "high",
+      "model": "explabs/deepseek-v4.1-flash",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash-uncensored-fast:free"
+      ],
+      "owns": [
+        "src/approvals.js",
+        "test/approvals.test.js",
+        "dashboard/src/approvals-bridge.js",
+        "dashboard/src/app.js",
+        "dashboard/public/control/index.html",
+        "dashboard/public/control/app.js",
+        "dashboard/public/control/style.css",
+        "dashboard/test/app.test.js",
+        "docs/orchestration/reports/pkg-p2-approvals-engine-and-web.md"
+      ],
+      "depends_on": []
+    },
+    {
+      "id": "pkg-p2-board-split-and-tui-viewer",
+      "title": "Split src/board.js into src/board/* modules and add collapsible log-tail + interactive TTY attach viewer",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p2-board-split-and-tui-viewer.md",
+      "report": "docs/orchestration/reports/pkg-p2-board-split-and-tui-viewer.md",
+      "status": "done",
+      "tool": "opencode",
+      "effort": "high",
+      "model": "explabs/deepseek-v4.1-flash",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash-uncensored-fast:free"
+      ],
+      "owns": [
+        "src/board.js",
+        "src/board/index.js",
+        "src/board/state.js",
+        "src/board/model.js",
+        "src/board/collect.js",
+        "src/board/render.js",
+        "src/board/views.js",
+        "src/board/viewer.js",
+        "test/board.test.js",
+        "docs/orchestration/reports/pkg-p2-board-split-and-tui-viewer.md"
+      ],
+      "depends_on": []
+    },
+    {
+      "id": "pkg-p2-spawn-drawer-and-advisor",
+      "title": "Add TUI [S spawn] and Web + Spawn Worker drawers with empirical tool/model/effort selection",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p2-spawn-drawer-and-advisor.md",
+      "report": "docs/orchestration/reports/pkg-p2-spawn-drawer-and-advisor.md",
+      "status": "done",
+      "tool": "opencode",
+      "effort": "medium",
+      "model": "explabs/deepseek-v4.1-flash",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash-uncensored-fast:free"
+      ],
+      "owns": [
+        "src/board/views.js",
+        "dashboard/src/registry-bridge.js",
+        "dashboard/public/control/app.js",
+        "test/advisor-spawn.test.js",
+        "docs/orchestration/reports/pkg-p2-spawn-drawer-and-advisor.md"
+      ],
+      "depends_on": [
+        "pkg-p2-approvals-engine-and-web",
+        "pkg-p2-board-split-and-tui-viewer"
+      ]
+    },
+    {
+      "id": "pkg-p2-herdr-demotion-and-orchestrator",
+      "title": "Demote herdr.js to optional viewer, add roostrd control daemon, and wire roostr tasks dispatch",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p2-herdr-demotion-and-orchestrator.md",
+      "report": "docs/orchestration/reports/pkg-p2-herdr-demotion-and-orchestrator.md",
+      "status": "done",
+      "tool": "opencode",
+      "effort": "high",
+      "model": "explabs/deepseek-v4.1-flash",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash-uncensored-fast:free"
+      ],
+      "owns": [
+        "src/roostrd.js",
+        "src/herdr.js",
+        "src/viewers/herdr.js",
+        "src/daemon.js",
+        "src/tasks.js",
+        "bin/roostr",
+        "test/roostrd.test.js",
+        "docs/orchestration/reports/pkg-p2-herdr-demotion-and-orchestrator.md"
+      ],
+      "depends_on": [
+        "pkg-p2-state-lock-and-hygiene",
+        "pkg-p2-approvals-engine-and-web",
+        "pkg-p2-board-split-and-tui-viewer"
+      ]
+    },
+    {
+      "id": "pkg-p3-t3-backend-adapter",
+      "title": "Add a t3 backend adapter with provider, model and option capture",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p3-t3-backend-adapter.md",
+      "report": "docs/orchestration/reports/pkg-p3-t3-backend-adapter.md",
+      "status": "done",
+      "tool": "opencode",
+      "effort": "low",
+      "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash"
+      ],
+      "owns": [
+        "src/t3.js",
+        "src/runner.js",
+        "bin/roostr",
+        "test/t3.test.js",
+        "docs/orchestration/reports/pkg-p3-t3-backend-adapter.md"
+      ],
+      "depends_on": []
+    },
+    {
+      "id": "pkg-p3-webhook-emitter",
+      "title": "Add the signed webhook emitter and daemon lifecycle hooks",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p3-webhook-emitter.md",
+      "report": "docs/orchestration/reports/pkg-p3-webhook-emitter.md",
+      "status": "done",
+      "tool": "opencode",
+      "effort": "low",
+      "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash"
+      ],
+      "owns": [
+        "src/webhooks.js",
+        "src/daemon.js",
+        "bin/roostr",
+        "test/webhooks.test.js",
+        "docs/orchestration/reports/pkg-p3-webhook-emitter.md"
+      ],
+      "depends_on": []
+    },
+    {
+      "id": "pkg-p3-t3-picker-surface",
+      "title": "Expose t3 with its providers in the TUI and Web spawn pickers",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p3-t3-picker-surface.md",
+      "report": "docs/orchestration/reports/pkg-p3-t3-picker-surface.md",
+      "status": "done",
+      "tool": "opencode",
+      "effort": "low",
+      "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash"
+      ],
+      "owns": [
+        "dashboard/src/registry-bridge.js",
+        "dashboard/public/control/app.js",
+        "src/board/views.js",
+        "test/t3-picker.test.js",
+        "docs/orchestration/reports/pkg-p3-t3-picker-surface.md"
+      ],
+      "depends_on": [
+        "pkg-p3-t3-backend-adapter"
+      ]
+    },
+    {
+      "id": "pkg-p3-thread-retention",
+      "title": "Archive terminal t3 workers on an age threshold and hide them on the board",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p3-thread-retention.md",
+      "report": "docs/orchestration/reports/pkg-p3-thread-retention.md",
+      "status": "done",
+      "tool": "opencode",
+      "effort": "low",
+      "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash"
+      ],
+      "owns": [
+        "src/registry.js",
+        "src/board/collect.js",
+        "src/roostrd.js",
+        "test/retention.test.js",
+        "docs/orchestration/reports/pkg-p3-thread-retention.md"
+      ],
+      "depends_on": [
+        "pkg-p3-t3-backend-adapter"
+      ]
+    },
+    {
+      "id": "pkg-p3-t3-question-approvals",
+      "title": "Mirror T3 native thread questions into Roostr approvals",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p3-t3-question-approvals.md",
+      "report": "docs/orchestration/reports/pkg-p3-t3-question-approvals.md",
+      "status": "done",
+      "tool": "opencode",
+      "effort": "low",
+      "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash"
+      ],
+      "owns": [
+        "src/approvals.js",
+        "src/roostrd.js",
+        "test/t3-questions.test.js",
+        "docs/orchestration/reports/pkg-p3-t3-question-approvals.md"
+      ],
+      "depends_on": [
+        "pkg-p3-t3-backend-adapter"
+      ]
+    },
+    {
+      "id": "pkg-p3-model-routing-data",
+      "title": "Add model and effort stats aggregation and routing API",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p3-model-routing-data.md",
+      "report": "docs/orchestration/reports/pkg-p3-model-routing-data.md",
+      "status": "done",
+      "tool": "opencode",
+      "effort": "low",
+      "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash"
+      ],
+      "owns": [
+        "src/model-stats.js",
+        "dashboard/src/models-bridge.js",
+        "dashboard/src/app.js",
+        "test/model-stats.test.js",
+        "docs/orchestration/reports/pkg-p3-model-routing-data.md"
+      ],
+      "depends_on": [
+        "pkg-p3-t3-backend-adapter"
+      ]
+    },
+    {
+      "id": "pkg-p3-model-routing-ui",
+      "title": "Add the TUI Models tab and Web Models screen",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p3-model-routing-ui.md",
+      "report": "docs/orchestration/reports/pkg-p3-model-routing-ui.md",
+      "status": "done",
+      "tool": "opencode",
+      "effort": "low",
+      "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash"
+      ],
+      "owns": [
+        "src/board/views.js",
+        "src/board/index.js",
+        "dashboard/public/control/index.html",
+        "dashboard/public/control/app.js",
+        "dashboard/public/control/style.css",
+        "test/model-routing-ui.test.js",
+        "docs/orchestration/reports/pkg-p3-model-routing-ui.md"
+      ],
+      "depends_on": [
+        "pkg-p3-t3-backend-adapter"
+      ]
+    },
+    {
+      "id": "pkg-p3-approval-policy",
+      "title": "Add a deterministic routine auto-approval policy",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p3-approval-policy.md",
+      "report": "docs/orchestration/reports/pkg-p3-approval-policy.md",
+      "status": "done",
+      "tool": "opencode",
+      "effort": "low",
+      "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash"
+      ],
+      "owns": [
+        "src/approve-policy.js",
+        "src/approvals.js",
+        "bin/roostr",
+        "test/approval-policy.test.js",
+        "docs/orchestration/reports/pkg-p3-approval-policy.md"
+      ],
+      "depends_on": [
+        "pkg-p2-approvals-engine-and-web"
+      ]
+    },
+    {
+      "id": "pkg-p3-approval-suggestions",
+      "title": "Recommend allow rules from approval decisions",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p3-approval-suggestions.md",
+      "report": "docs/orchestration/reports/pkg-p3-approval-suggestions.md",
+      "status": "done",
+      "tool": "opencode",
+      "effort": "low",
+      "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash"
+      ],
+      "owns": [
+        "src/approval-suggestions.js",
+        "src/board/views.js",
+        "dashboard/src/approvals-bridge.js",
+        "dashboard/public/control/app.js",
+        "test/approval-suggestions.test.js",
+        "docs/orchestration/reports/pkg-p3-approval-suggestions.md"
+      ],
+      "depends_on": [
+        "pkg-p3-approval-policy"
+      ]
+    },
+    {
+      "id": "pkg-p3-grill-contract-fix",
+      "title": "Fix the approval to Chicken-Grill escalation contract",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p3-grill-contract-fix.md",
+      "report": "docs/orchestration/reports/pkg-p3-grill-contract-fix.md",
+      "status": "done",
+      "tool": "opencode",
+      "effort": "low",
+      "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash"
+      ],
+      "owns": [
+        "dashboard/src/approvals-bridge.js",
+        "dashboard/src/app.js",
+        "dashboard/test/approval-grill.test.js",
+        "docs/orchestration/reports/pkg-p3-grill-contract-fix.md"
+      ],
+      "depends_on": [
+        "pkg-p2-approvals-engine-and-web"
+      ]
+    },
+    {
+      "id": "pkg-p4-web-foundation",
+      "title": "Add the public leaderboard schema, ingest and page",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p4-web-foundation.md",
+      "report": "docs/orchestration/reports/pkg-p4-web-foundation.md",
+      "status": "done",
+      "tool": "opencode",
+      "effort": "low",
+      "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash"
+      ],
+      "owns": [
+        "web/schema.sql",
+        "web/server.js",
+        "web/lib/caps.js",
+        "web/lib/ingest.js",
+        "web/lib/leaderboard.js",
+        "web/lib/render.js",
+        "web/public/style.css",
+        "web/package.json",
+        "web/test/ingest.test.js",
+        "web/test/leaderboard.test.js",
+        "docs/orchestration/reports/pkg-p4-web-foundation.md"
+      ],
+      "depends_on": [
+        "pkg-p3-model-routing-data"
+      ]
+    },
+    {
+      "id": "pkg-p4-share-client",
+      "title": "Add opt-out signed run sharing from the local ledger",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p4-share-client.md",
+      "report": "docs/orchestration/reports/pkg-p4-share-client.md",
+      "status": "done",
+      "tool": "opencode",
+      "effort": "low",
+      "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash"
+      ],
+      "owns": [
+        "src/share.js",
+        "src/config.js",
+        "bin/roostr",
+        "test/share.test.js",
+        "docs/orchestration/reports/pkg-p4-share-client.md"
+      ],
+      "depends_on": [
+        "pkg-p3-model-routing-data"
+      ]
+    },
+    {
+      "id": "pkg-p4-web-auth-dashboard",
+      "title": "Add email magic-link plus passkey auth and the personal dashboard",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p4-web-auth-dashboard.md",
+      "report": "docs/orchestration/reports/pkg-p4-web-auth-dashboard.md",
+      "status": "done",
+      "tool": "opencode",
+      "effort": "medium",
+      "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash"
+      ],
+      "owns": [
+        "web/schema-v2.sql",
+        "web/lib/auth.js",
+        "web/lib/session.js",
+        "web/lib/mail.js",
+        "web/lib/user.js",
+        "web/server.js",
+        "web/public/user/settings.html",
+        "web/public/user/settings.js",
+        "web/public/user/settings.css",
+        "web/test/auth.test.js",
+        "web/test/user.test.js",
+        "docs/orchestration/reports/pkg-p4-web-auth-dashboard.md"
+      ],
+      "depends_on": [
+        "pkg-p4-web-foundation"
+      ]
+    },
+    {
+      "id": "pkg-p4-t3-remote-mac",
+      "title": "Run mac-marked t3 work on a linked Mac through SSH, queued when asleep",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p4-t3-remote-mac.md",
+      "report": "docs/orchestration/reports/pkg-p4-t3-remote-mac.md",
+      "status": "working",
+      "tool": "opencode",
+      "effort": "medium",
+      "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash"
+      ],
+      "owns": [
+        "src/t3remote.js",
+        "src/runner.js",
+        "src/t3.js",
+        "src/tasks.js",
+        "src/config.js",
+        "test/t3remote.test.js",
+        "docs/orchestration/reports/pkg-p4-t3-remote-mac.md"
+      ],
+      "depends_on": [
+        "pkg-p3-t3-backend-adapter"
+      ]
+    },
+    {
+      "id": "pkg-p4-web-truth-pass",
+      "title": "Add retention folding, anomaly display, signed-share badge and GitHub link",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p4-web-truth-pass.md",
+      "report": "docs/orchestration/reports/pkg-p4-web-truth-pass.md",
+      "status": "working",
+      "tool": "opencode",
+      "effort": "low",
+      "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash"
+      ],
+      "owns": [
+        "web/schema-v3.sql",
+        "web/lib/retention.js",
+        "web/lib/leaderboard.js",
+        "web/lib/render.js",
+        "web/lib/user.js",
+        "web/server.js",
+        "web/public/user/settings.html",
+        "web/public/user/settings.js",
+        "web/test/retention.test.js",
+        "web/test/truth.test.js",
+        "src/share.js",
+        "docs/orchestration/reports/pkg-p4-web-truth-pass.md"
+      ],
+      "depends_on": [
+        "pkg-p4-web-auth-dashboard"
+      ]
+    },
+    {
+      "id": "pkg-p4-user-board",
+      "title": "Add the signed-in personal board and move the public leaderboard",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p4-user-board.md",
+      "report": "docs/orchestration/reports/pkg-p4-user-board.md",
+      "status": "pending",
+      "tool": "opencode",
+      "effort": "medium",
+      "model": "explabs/deepseek-v4-flash-uncensored-fast:free",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash"
+      ],
+      "owns": [
+        "web/lib/user-board.js",
+        "web/lib/render-user.js",
+        "web/server.js",
+        "web/public/user/board.html",
+        "web/public/user/board.css",
+        "web/public/user/board.js",
+        "web/test/user-board.test.js",
+        "docs/orchestration/reports/pkg-p4-user-board.md"
+      ],
+      "depends_on": [
+        "pkg-p4-web-auth-dashboard"
+      ]
+    }
+  ]
+}
