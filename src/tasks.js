@@ -79,6 +79,8 @@ function validate(raw) {
     if (!report) errors.push(`${at}.report is required`);
     const status = text(t.status, 20) || 'pending';
     if (!STATUSES.includes(status)) errors.push(`${at}.status must be one of ${STATUSES.join(', ')}`);
+    const placement = text(t.placement, 10) || text(t.host, 10) || 'ovh';
+    if (!['ovh', 'mac'].includes(placement)) errors.push(`${at}.placement must be ovh or mac`);
     const tool = text(t.tool, 40);
     const effort = text(t.effort, 12);
     if (effort && !config.EFFORTS.includes(effort)) errors.push(`${at}.effort must be low, medium, high, xhigh or max`);
@@ -92,7 +94,7 @@ function validate(raw) {
     const dependsOn = stringList(dependsRaw, 20);
     if (dependsRaw !== undefined && dependsOn === null) errors.push(`${at}.depends_on must be an array`);
     if (id && title && kind && brief && report) {
-      tasks.push({ id, title, kind, brief, report, status, tool, effort, model, fallbacks: fallbacks || [], owns: owns || [], depends_on: dependsOn || [] });
+      tasks.push({ id, title, kind, brief, report, status, tool, effort, model, fallbacks: fallbacks || [], owns: owns || [], depends_on: dependsOn || [], placement });
     }
   }
   for (const t of tasks) {
@@ -281,6 +283,7 @@ function formatDispatch(r) {
     const pid = r.worker && r.worker.pid ? ` pid=${r.worker.pid}` : '';
     return `dispatched ${r.id} -> ${r.worktree}${pid}`;
   }
+  if (r.action === 'queued') return `queued ${r.id}: ${r.reason}`;
   return `failed ${r.id}: ${r.error}`;
 }
 
@@ -297,6 +300,9 @@ async function dispatch(argv = [], deps = {}) {
   const cwd = deps.cwd || process.cwd();
   const cmd = deps.execFile || execFileP;
   const spawnHeadless = deps.spawnHeadless || runner.spawnHeadless;
+  const remote = deps.t3Remote || require('./t3remote');
+  const cfg = deps.config || config.loadConfig().config;
+  const remoteSettings = remote.settings({ config: cfg });
 
   let raw;
   try {
@@ -318,9 +324,29 @@ async function dispatch(argv = [], deps = {}) {
   for (const t of ready) {
     const worktree = path.join(root, t.id);
     const branch = `crew/${t.id}`;
+    const placement = t.placement || 'ovh';
     if (dryRun) {
-      results.push({ id: t.id, action: 'would-dispatch', worktree, branch });
+      results.push({ id: t.id, action: 'would-dispatch', worktree, branch, placement });
       continue;
+    }
+    // A mac task never falls back to OVH. A missing host is a clear failure; a
+    // sleeping Mac keeps the task pending with a visible reason so a later
+    // dispatch retries it.
+    if (placement === 'mac') {
+      if (!remoteSettings.sshHost) {
+        results.push({
+          id: t.id,
+          action: 'failed',
+          worktree,
+          branch,
+          error: 'mac task needs an sshHost (set ROOSTR_T3_REMOTE_HOST or config t3Remote.sshHost)',
+        });
+        continue;
+      }
+      if (!(await remote.probe({ config: cfg }))) {
+        results.push({ id: t.id, action: 'queued', worktree, branch, reason: 'mac offline' });
+        continue;
+      }
     }
     let worker = null;
     let error = null;
@@ -338,16 +364,20 @@ async function dispatch(argv = [], deps = {}) {
           cwd: worktree,
           model: t.model || null,
           effort: t.effort || null,
+          placement,
+          placementReason: placement === 'mac' ? 'task is mac-marked' : null,
           owner: deps.owner || null,
           orchestrator: deps.orchestrator || 'head-honcho',
           registryFile: deps.registryFile,
           logsDir: deps.logsDir,
+          remote: placement === 'mac' ? remoteSettings : undefined,
         }, deps.spawnDeps || {});
         if (out && out.error) error = out.error;
         else worker = out;
       }
     } catch (e) {
       error = e.message;
+      if (process.env.T3REMOTE_DEBUG) console.error(e.stack);
     }
     if (error) {
       results.push({ id: t.id, action: 'failed', worktree, branch, error });
@@ -395,7 +425,11 @@ async function dispatch(argv = [], deps = {}) {
   }
 
   if (json) {
-    stdout.write(JSON.stringify({ dispatched: results.filter((r) => r.action === 'dispatched').length, results }, null, 2) + '\n');
+    stdout.write(JSON.stringify({
+      dispatched: results.filter((r) => r.action === 'dispatched').length,
+      queued: results.filter((r) => r.action === 'queued').length,
+      results,
+    }, null, 2) + '\n');
   } else if (results.length === 0) {
     stdout.write('no pending tasks are ready (nothing pending, or dependencies unfinished)\n');
   } else {

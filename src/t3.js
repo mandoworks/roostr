@@ -12,6 +12,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
+const t3remote = require('./t3remote');
 
 const PROBE_TIMEOUT_MS = 500;
 const MIN_VERSION = '0.1.12';
@@ -242,9 +243,9 @@ function buildSendArgs(threadId, task, opts = {}) {
   return args;
 }
 
-function runJson(bin, args, timeoutMs) {
+function runJson(bin, args, timeoutMs, execFn = execFile) {
   return new Promise((resolve) => {
-    execFile(bin, args, { timeout: timeoutMs }, (error, stdout) => {
+    execFn(bin, args, { timeout: timeoutMs }, (error, stdout) => {
       if (error) return resolve(null);
       try {
         resolve(JSON.parse(stdout));
@@ -255,13 +256,28 @@ function runJson(bin, args, timeoutMs) {
   });
 }
 
+// A remote thread has no local t3 state: the call itself goes through ssh and
+// the project path is mapped onto the Mac checkout first.
+function invocation(base, opts = {}) {
+  if (!opts.remote) return { bin: resolveBin(opts), args: base };
+  return t3remote.sshInvocation(base, opts.remote);
+}
+
+function projectPath(opts = {}) {
+  const cwd = String(opts.cwd || '.');
+  return opts.remote ? t3remote.mapCwd(cwd, opts.remote) : cwd;
+}
+
 // Find the thread whose title is the Roostr worker id. Titles are unique enough
 // because the id is, and this avoids parsing a JSON that a `--wait` run only
 // prints at the end.
 async function findThreadByTitle(title, opts = {}) {
   if (!title) return null;
-  const bin = resolveBin(opts);
-  const doc = await runJson(bin, ['thread', 'list', '--project', String(opts.cwd || '.'), '--json'], opts.timeoutMs || 2000);
+  const { bin, args } = invocation(
+    ['thread', 'list', '--project', projectPath(opts), '--json'],
+    opts,
+  );
+  const doc = await runJson(bin, args, opts.timeoutMs || 2000, opts.execFile);
   const rows = doc && Array.isArray(doc.threads) ? doc.threads : Array.isArray(doc) ? doc : [];
   for (const row of rows) {
     if (row && row.title === title) return { id: row.threadId || row.id || null, link: row.link || null };
@@ -272,8 +288,8 @@ async function findThreadByTitle(title, opts = {}) {
 // Current state of one thread, for refresh and reconciliation.
 async function threadStatus(threadId, opts = {}) {
   if (!threadId) return null;
-  const bin = resolveBin(opts);
-  const doc = await runJson(bin, ['thread', 'show', String(threadId), '--json'], opts.timeoutMs || 3000);
+  const { bin, args } = invocation(['thread', 'show', String(threadId), '--json'], opts);
+  const doc = await runJson(bin, args, opts.timeoutMs || 3000, opts.execFile);
   const thread = doc && doc.thread ? doc.thread : null;
   if (!thread) return null;
   return {

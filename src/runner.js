@@ -17,6 +17,7 @@ const stateDir = require('./state-dir');
 const fileState = require('./state');
 const ram = require('./ram');
 const t3 = require('./t3');
+const t3remote = require('./t3remote');
 
 const KINDS = ['opencode', 'kilo', 'claude', 'agy', 't3', 'custom'];
 const LOG_DIR_ENV = ['ROOSTR_STATE_DIR', 'CREW_BOARD_STATE_DIR'];
@@ -82,16 +83,21 @@ function buildRunnerCommand(kind, opts = {}) {
       if (model) args.push('--model', model);
       if (effort) args.push('--effort', effort);
       break;
-    case 't3':
+    case 't3': {
       // T3 owns the provider session; Roostr still owns the run, registry row
       // and ledger. A provider instance and its options are explicit. A stored
       // session is a thread id, so a resume is a send rather than a new thread.
-      bin = t3.resolveBin(opts);
-      if (session) {
-        args.push(...t3.buildSendArgs(session, task, { json: true }));
-      } else {
-        args.push(...t3.buildStartArgs({
-          cwd: opts.cwd,
+      // A mac placement keeps the same argv but runs it through ssh on the Mac
+      // and maps the project path onto that checkout.
+      const remote = opts.placement === 'mac';
+      if (remote && !(opts.remote && opts.remote.sshHost)) {
+        throw new Error('mac t3 remote needs sshHost (set ROOSTR_T3_REMOTE_HOST or config t3Remote.sshHost)');
+      }
+      const cwd = remote ? t3remote.mapCwd(opts.cwd, opts.remote) : opts.cwd;
+      const threadArgs = session
+        ? t3.buildSendArgs(session, task, { json: true })
+        : t3.buildStartArgs({
+          cwd,
           task,
           title: opts.id,
           provider: opts.t3Provider,
@@ -100,9 +106,12 @@ function buildRunnerCommand(kind, opts = {}) {
           worktree: opts.worktree,
           branch: opts.branch,
           json: true,
-        }));
-      }
+        });
+      if (remote) return t3remote.sshInvocation(threadArgs, opts.remote);
+      bin = t3.resolveBin(opts);
+      args.push(...threadArgs);
       break;
+    }
     case 'custom':
       // A testing and custom-worker escape hatch: the caller already knows the
       // exact argv it wants (for example `node -e <script>`).
@@ -227,6 +236,21 @@ async function spawnHeadless(opts = {}, deps = {}) {
   const when = now.toISOString();
   const id = opts.id && ID_RE.test(String(opts.id)) ? String(opts.id) : newRunId(kind);
 
+  // A mac t3 run has no local thread: the worker is the ssh process and the row
+  // carries the remote host and the mapped project path. Everything else is
+  // unchanged OVH behaviour.
+  let remote = null;
+  let rowCwd = opts.cwd || process.cwd();
+  let spawnCwd = opts.cwd || process.cwd();
+  if (placement === 'mac' && kind === 't3') {
+    remote = opts.remote && opts.remote.sshHost ? opts.remote : t3remote.settings(opts);
+    if (!remote.sshHost) {
+      return { error: 't3 remote needs sshHost (set ROOSTR_T3_REMOTE_HOST or config t3Remote.sshHost)' };
+    }
+    rowCwd = t3remote.mapCwd(spawnCwd, remote);
+    opts = { ...opts, remote };
+  }
+
   let built;
   try {
     built = buildRunnerCommand(kind, opts);
@@ -264,7 +288,7 @@ async function spawnHeadless(opts = {}, deps = {}) {
   let child;
   try {
     child = spawnFn(spawnBin, spawnArgs, {
-      cwd: opts.cwd || process.cwd(),
+      cwd: spawnCwd,
       detached: true,
       stdio: ['ignore', logFd, logFd],
       shell: false,
@@ -306,7 +330,11 @@ async function spawnHeadless(opts = {}, deps = {}) {
   if (kind === 't3' && !opts.session) {
     for (let attempt = 0; attempt < 8 && !threadId; attempt++) {
       if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 250));
-      const found = await t3.findThreadByTitle(id, { cwd: opts.cwd });
+      const found = await t3.findThreadByTitle(id, {
+        cwd: opts.cwd,
+        remote: remote || undefined,
+        execFile: deps.execFile,
+      });
       if (found && found.id) {
         threadId = found.id;
         threadLink = found.link;
@@ -325,13 +353,15 @@ async function spawnHeadless(opts = {}, deps = {}) {
     kind: kind || 'custom',
     pid: child.pid,
     command,
-    cwd: opts.cwd || process.cwd(),
+    cwd: rowCwd,
     rssKb,
     state: 'working',
     mode: 'headless',
     logFile,
     placement,
     placementReason: opts.placementReason || null,
+    remoteHost: remote ? remote.sshHost : null,
+    localCwd: remote ? spawnCwd : null,
     model: opts.model || null,
     effort: opts.effort || null,
     t3Provider: opts.t3Provider || null,
@@ -407,10 +437,14 @@ async function refreshHeadless(options = {}) {
 
     // A t3 worker's truth is the thread, not the local CLI pid: killing the CLI
     // detaches and the server-side turn keeps going. Status is authoritative.
+    // A mac row has no local state, so both lookups go back through ssh.
     if (w.kind === 't3') {
+      const remoteOpts = w.remoteHost
+        ? { remote: t3remote.settings({ t3Remote: { sshHost: w.remoteHost } }) }
+        : {};
       let threadId = w.session;
       if (!threadId) {
-        const found = await t3.findThreadByTitle(w.id, { cwd: w.cwd });
+        const found = await t3.findThreadByTitle(w.id, { cwd: w.cwd, ...remoteOpts });
         if (found && found.id) {
           threadId = found.id;
           w.session = found.id;
@@ -418,7 +452,7 @@ async function refreshHeadless(options = {}) {
         }
       }
       if (threadId) {
-        const st = await t3.threadStatus(threadId);
+        const st = await t3.threadStatus(threadId, remoteOpts);
         if (st) {
           if (st.link && !w.threadLink) w.threadLink = st.link;
           const mapped = st.blocked
@@ -654,11 +688,36 @@ async function main(argv = [], options = {}) {
       return 2;
     }
   }
-  if (o.kind === 't3' && !(await t3.isAvailable(options))) {
-    err.write('roostr run: t3 is not available (install T3 Code or set T3_BIN_PATH)\n');
-    return 2;
-  }
-  if (o.kind === 't3') {
+  // Mac work runs the remote t3, so the local binary is not the prerequisite.
+  // The link is: a missing host is a clear failure and an offline Mac is
+  // reported verbatim. A local run behaves exactly as before.
+  if (o.kind === 't3' && o.placement === 'mac') {
+    const remoteSettings = t3remote.settings(options);
+    if (!remoteSettings.sshHost) {
+      err.write('roostr run: t3 remote needs sshHost (set ROOSTR_T3_REMOTE_HOST or config t3Remote.sshHost)\n');
+      return 2;
+    }
+    const detail = await t3remote.probeDetail({ ...options, t3Remote: remoteSettings });
+    if (!detail.online) {
+      err.write(`roostr run: mac offline${detail.stderr ? `: ${detail.stderr}` : ''}\n`);
+      return 2;
+    }
+    const remote = await t3remote.preflight({ ...options, t3Remote: remoteSettings });
+    if (!remote.ok) {
+      err.write(`roostr run: remote t3: ${remote.stderr || 'preflight failed'}\n`);
+      return 2;
+    }
+    const sup = await t3.supported({ t3Version: remote.stdout });
+    if (!sup.ok) {
+      err.write(`roostr run: remote t3 ${sup.version} is older than the supported ${sup.min}; run t3 update on the Mac\n`);
+      return 2;
+    }
+    o.remote = remoteSettings;
+  } else if (o.kind === 't3') {
+    if (!(await t3.isAvailable(options))) {
+      err.write('roostr run: t3 is not available (install T3 Code or set T3_BIN_PATH)\n');
+      return 2;
+    }
     const sup = await t3.supported(options);
     if (!sup.ok) {
       err.write(`roostr run: t3 ${sup.version} is older than the supported ${sup.min}; run t3 update\n`);
