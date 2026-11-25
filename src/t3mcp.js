@@ -25,13 +25,18 @@ const DEFAULT_POLL_MS = 1000;
 const MIN_POLL_MS = 25;
 const MAX_BODY_CHARS = 400;
 
+// The names are the server's own, captured from `tools/list` on 0.1.12. There is
+// no `t3_thread_stop`: a stop is an interrupt with `stop: true`.
 const TOOLS = {
   launch: 't3_thread_launch',
   wait: 't3_thread_wait',
   read: 't3_thread_read',
   send: 't3_thread_send',
-  stop: 't3_thread_stop',
+  stop: 't3_thread_interrupt',
   list: 't3_thread_list',
+  projects: 't3_project_list',
+  projectCreate: 't3_project_create',
+  pending: 't3_pending_request',
 };
 
 const DONE_STATES = new Set(['done', 'complete', 'completed', 'settled', 'finished']);
@@ -292,17 +297,27 @@ function isTerminal(status) {
   return status === 'done' || status === 'failed' || status === 'stopped';
 }
 
+// A linked environment renders its link as a markdown `[title](t3-thread://...)`,
+// the local server as a plain https URL. Store the bare target either way.
+function bareLink(value) {
+  if (value == null) return null;
+  const text = String(value);
+  const markdown = /\[[^\]]*\]\(([^)]+)\)/.exec(text);
+  if (markdown) return markdown[1];
+  return text;
+}
+
 function threadRow(row) {
   const source = row && row.thread && typeof row.thread === 'object' ? row.thread : row;
   const blocked = Boolean(source && source.blocked)
     || Boolean(source && source.blockedOnThreadWait)
     || Number(source && source.pendingRequestCount) > 0
-    || source && source.status === 'waiting-approval';
+    || (source && (source.status === 'waiting-approval' || source.status === 'waiting'));
   return {
     id: threadIdOf(row),
     title: source && source.title != null ? String(source.title) : null,
     status: normalizeStatus(source && source.status),
-    link: source && source.link ? String(source.link) : null,
+    link: bareLink(source && source.link),
     blocked,
   };
 }
@@ -314,40 +329,165 @@ function listFrom(result) {
   return [];
 }
 
+function pageFrom(result, key) {
+  if (!result || typeof result !== 'object') return [];
+  return Array.isArray(result[key]) ? result[key] : [];
+}
+
 async function list(options = {}) {
-  const result = await callTool(TOOLS.list, {}, options);
+  // An empty argument list is a server error: the client must name a project or
+  // ask for every project explicitly.
+  const args = {};
+  if (options.projectId) args.projectId = String(options.projectId);
+  else args.allProjects = true;
+  if (options.titleContains) args.titleContains = String(options.titleContains);
+  const limit = Number(options.limit);
+  if (Number.isFinite(limit) && limit > 0) args.limit = Math.floor(limit);
+  const result = await callTool(TOOLS.list, args, options);
   return listFrom(result).map(threadRow);
+}
+
+// Every project, following the cursor a few pages. Used only to turn a path into
+// the project id a launch needs.
+async function projects(options = {}) {
+  const out = [];
+  let cursor = null;
+  for (let page = 0; page < 5; page++) {
+    const args = { limit: 200 };
+    if (cursor != null) args.cursor = cursor;
+    const result = await callTool(TOOLS.projects, args, options);
+    const rows = pageFrom(result, 'projects');
+    out.push(...rows);
+    if (!rows.length || !result || result.nextCursor == null) break;
+    cursor = result.nextCursor;
+  }
+  return out;
+}
+
+function normalizedPath(value) {
+  return String(value == null ? '' : value).replace(/\\/g, '/').replace(/\/+$/, '');
+}
+
+// The project id for a checkout path. An unregistered path is created once; a
+// client without full access gets the server's own refusal text back.
+async function projectIdFor(path, options = {}) {
+  const target = normalizedPath(path);
+  if (!target) return null;
+  for (const row of await projects(options)) {
+    if (row && normalizedPath(row.workspaceRoot) === target) return String(row.id);
+  }
+  const title = target.split('/').filter(Boolean).pop() || 'project';
+  const created = await callTool(TOOLS.projectCreate, { title, workspaceRoot: target }, options);
+  const id = created && (created.id || (created.project && created.project.id));
+  if (!id) throw new McpError(`no project for ${target} and it could not be created`, { code: 'no-project' });
+  return String(id);
+}
+
+async function findByTitle(title, options = {}) {
+  if (!title) return null;
+  const rows = await list({ ...options, titleContains: String(title), limit: 50 });
+  const row = rows.find((r) => r && r.title === String(title));
+  return row ? { id: row.id, link: row.link } : null;
+}
+
+// One thread's raw read payload. Status comes from here rather than a full list:
+// it is the same call and it names the thread directly.
+async function readThread(threadId, options = {}) {
+  if (!threadId) return null;
+  const result = await callTool(TOOLS.read, {
+    threadId: String(threadId),
+    limit: 1,
+    runLimit: 1,
+  }, options);
+  if (!result || typeof result !== 'object') return null;
+  return result;
 }
 
 async function status(threadId, options = {}) {
   if (!threadId) return null;
-  const rows = await list(options);
-  const row = rows.find((r) => r.id === String(threadId));
-  return row || null;
+  try {
+    const result = await readThread(threadId, options);
+    if (result && result.thread) return threadRow(result);
+  } catch (e) {
+    // A refused read still deserves the list fallback; a transport failure does
+    // not, and keeping it as the only call keeps a fallback to one attempt.
+    if (e && (e.code === 'network' || e.code === 'http')) throw e;
+  }
+  const rows = await list({ ...options, limit: 200 });
+  return rows.find((r) => r.id === String(threadId)) || null;
+}
+
+// `option` entries are `id=value` argv strings; the tool takes objects.
+function modelSelection(opts = {}) {
+  const out = {};
+  if (opts.provider) out.instanceId = String(opts.provider);
+  if (opts.model) out.model = String(opts.model);
+  if (Array.isArray(opts.option) && opts.option.length) {
+    out.options = opts.option.map((entry) => {
+      const text = String(entry);
+      const at = text.indexOf('=');
+      return at > 0 ? { id: text.slice(0, at), value: text.slice(at + 1) } : { id: text };
+    });
+  }
+  return out;
+}
+
+function workspaceStrategy(opts = {}) {
+  if (opts.worktree) return { type: 'existing_worktree', worktreePath: String(opts.worktree) };
+  if (opts.branch) return { type: 'worktree', branch: String(opts.branch), startFromOrigin: true };
+  return null;
 }
 
 async function launch(opts = {}, options = {}) {
+  const projectId = opts.projectId ? String(opts.projectId) : await projectIdFor(opts.project, options);
   const args = {
-    project: opts.project,
-    title: opts.title,
-    provider: opts.provider,
-    model: opts.model,
-    task: opts.task,
-    option: Array.isArray(opts.option) && opts.option.length ? opts.option : undefined,
-    worktree: opts.worktree,
-    branch: opts.branch,
+    projectId,
+    title: opts.title == null ? 'roostr' : String(opts.title),
+    message: opts.task == null ? undefined : String(opts.task),
+    modelSelection: modelSelection(opts),
+    runtimeMode: opts.runtimeMode,
+    workspaceStrategy: workspaceStrategy(opts),
   };
   const result = await callTool(TOOLS.launch, args, options);
   const threadId = threadIdOf(result);
   if (!threadId) throw new McpError('launch returned no thread id', { code: 'no-thread' });
   const row = result && result.thread && typeof result.thread === 'object' ? result.thread : result;
-  return { threadId, link: row && row.link ? String(row.link) : null, raw: result };
+  return {
+    threadId,
+    link: bareLink(row && row.link),
+    linkRuntime: true,
+    raw: result,
+  };
+}
+
+function itemLine(item) {
+  if (!item || typeof item !== 'object') return '';
+  const text = item.text != null ? String(item.text) : item.title != null ? String(item.title) : '';
+  if (!text) return item.type ? `[${item.type}]` : '';
+  const who = item.type === 'user_message' ? 'user'
+    : item.type === 'assistant_message' ? 'assistant'
+      : String(item.type || 'item');
+  return `${who}: ${text}`;
 }
 
 async function read(threadId, options = {}) {
   if (!threadId) return '';
-  const result = await callTool(TOOLS.read, { threadId: String(threadId), lines: options.lines }, options);
+  const requested = Number(options.lines);
+  const limit = Number.isFinite(requested) && requested > 0 ? Math.min(100, Math.floor(requested)) : 100;
+  const result = await callTool(TOOLS.read, {
+    threadId: String(threadId),
+    limit,
+    view: options.view || 'messages',
+  }, options);
   if (typeof result === 'string') return result;
+  if (result && Array.isArray(result.items)) {
+    return result.items
+      .slice()
+      .sort((a, b) => (Number(a && a.position) || 0) - (Number(b && b.position) || 0))
+      .map(itemLine)
+      .filter(Boolean)
+      .join('\n');
+  }
   if (result && typeof result.text === 'string') return result.text;
   if (result && typeof result.output === 'string') return result.output;
   return '';
@@ -355,16 +495,20 @@ async function read(threadId, options = {}) {
 
 async function send(threadId, task, options = {}) {
   if (!threadId) throw new McpError('a thread id is required', { code: 'no-thread' });
-  const result = await callTool(TOOLS.send, {
+  const args = {
     threadId: String(threadId),
-    task: task == null ? '' : String(task),
-  }, options);
+    message: task == null ? '' : String(task),
+    // Queue, never steer: a thread blocked on a permission prompt refuses a
+    // steer ("answer it or send session/cancel"), while a queued turn is kept.
+    mode: options.mode ? String(options.mode) : 'queue',
+  };
+  const result = await callTool(TOOLS.send, args, options);
   return result;
 }
 
 async function stop(threadId, options = {}) {
   if (!threadId) throw new McpError('a thread id is required', { code: 'no-thread' });
-  return callTool(TOOLS.stop, { threadId: String(threadId) }, options);
+  return callTool(TOOLS.stop, { threadId: String(threadId), stop: true, reason: options.reason }, options);
 }
 
 function sleep(ms) {
@@ -372,7 +516,11 @@ function sleep(ms) {
 }
 
 // Poll until a terminal status, a blocked thread, or the deadline. The same
-// vocabulary as threadStatus, so the caller maps it exactly as before.
+// vocabulary as threadStatus, so the caller maps it exactly as before. Between
+// status reads the server's own `t3_thread_wait` carries the quiet time, so a
+// slow turn costs one long call instead of a list per second.
+const WAIT_SLICE_MS = 15000;
+
 async function wait(threadId, options = {}) {
   if (!threadId) throw new McpError('a thread id is required', { code: 'no-thread' });
   const deadline = Date.now() + clamp(options.timeoutMs, DEFAULT_WAIT_MS);
@@ -389,6 +537,9 @@ async function wait(threadId, options = {}) {
     const row = await status(threadId, options);
     if (row) {
       last = row;
+      // A terminal answer beats a stale blocked flag: a failed thread must not be
+      // reported as still waiting for an approval.
+      if (row.status === 'failed' || row.status === 'stopped') return row;
       if (row.blocked) return { ...row, blocked: true };
       if (isTerminal(row.status)) return row;
     }
@@ -401,7 +552,17 @@ async function wait(threadId, options = {}) {
         timedOut: true,
       };
     }
-    await sleep(Math.min(pollMs, Math.max(0, deadline - Date.now())));
+    const slice = Math.max(0, Math.min(Math.max(pollMs, WAIT_SLICE_MS), deadline - Date.now()));
+    if (slice > MIN_POLL_MS) {
+      try {
+        await callTool(TOOLS.wait, { threadId: String(threadId), timeoutMs: slice }, options);
+      } catch {
+        // The wait tool is an optimisation; the status read above is the truth.
+        await sleep(Math.min(slice, pollMs));
+      }
+    } else {
+      await sleep(slice);
+    }
   }
 }
 
@@ -435,15 +596,18 @@ function threadInvocation(payload = {}) {
 async function runWorker(payload = {}) {
   const options = payload.options || {};
   const threadId = payload.threadId;
-  let printed = 0;
+  let printed = '';
   let final = null;
   const tick = async () => {
     if (!threadId) return;
     try {
       const text = await read(threadId, { ...options, lines: 200 });
       if (text) {
-        process.stdout.write(`${text}${text.endsWith('\n') ? '' : '\n'}`);
-        printed += text.length;
+        // Print only what is new. The head rotates once the thread is longer
+        // than one read, in which case the whole tail is printed again.
+        const delta = printed && text.startsWith(printed) ? text.slice(printed.length) : text;
+        if (delta) process.stdout.write(`${delta}${delta.endsWith('\n') ? '' : '\n'}`);
+        printed = text;
       }
     } catch {
       // A read blip must not end the wait.
@@ -480,6 +644,12 @@ module.exports = {
   normalizeStatus,
   threadRow,
   list,
+  projects,
+  projectIdFor,
+  findByTitle,
+  readThread,
+  modelSelection,
+  workspaceStrategy,
   status,
   launch,
   read,

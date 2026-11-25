@@ -256,8 +256,9 @@ async function sweepT3Workers({
 // ---- t3 native questions -> approvals --------------------------------------
 
 // Find the one pending approval that already mirrors this worker or thread.
-// The id on the worker wins, then any pending approval for the worker id, then
-// any pending approval carrying the same thread id.
+// The id on the worker wins, then any pending approval carrying the same thread
+// id, then any pending approval for the worker id. The thread id is the durable
+// join: a row that lost `pendingApprovalId` still dedupes.
 function findPendingApprovalFor(api, w, approvalsOptions) {
   const load = api && api.loadApprovals;
   if (typeof load !== 'function' || !w) return null;
@@ -267,11 +268,15 @@ function findPendingApprovalFor(api, w, approvalsOptions) {
   } catch {
     return null;
   }
-  return list.find((a) => a && a.status === 'pending' && (
-    a.id === w.pendingApprovalId
-    || a.agentId === w.id
-    || (w.session && a.context && a.context.threadId === w.session)
-  )) || null;
+  const byId = w.pendingApprovalId
+    ? list.find((a) => a && a.status === 'pending' && a.id === w.pendingApprovalId)
+    : null;
+  if (byId) return byId;
+  const byThread = w.session
+    ? list.find((a) => a && a.status === 'pending' && a.context && a.context.threadId === w.session)
+    : null;
+  if (byThread) return byThread;
+  return list.find((a) => a && a.status === 'pending' && a.agentId === w.id) || null;
 }
 
 // Mirror a blocked T3 native question into exactly one Roostr approval, and
@@ -345,22 +350,30 @@ async function sweepT3Questions({
           rssKb: 0,
         }, { now });
         created.push({ id: w.id, approvalId: approval.id });
-      } else if (w.pendingApprovalId) {
-        const markAnswered = approvalsApi && approvalsApi.markApprovalAnswered;
-        if (typeof markAnswered !== 'function') continue;
-        const current = approvalsApi.getApproval
-          ? approvalsApi.getApproval(w.pendingApprovalId, approvalsOptions)
-          : null;
-        if (current && current.status === 'pending') {
-          markAnswered(w.pendingApprovalId, { decidedBy: 't3', now }, approvalsOptions);
-          answered.push({ id: w.id, approvalId: w.pendingApprovalId });
+      } else {
+        // The thread unblocked. Close whatever mirror still points at it, even
+        // when the row lost its own `pendingApprovalId`: the thread id in the
+        // approval context is the join key, and a second sweep must never leave
+        // a stale question behind for a worker that is running again.
+        const mirror = findPendingApprovalFor(approvalsApi, w, approvalsOptions);
+        const wantsReset = Boolean(w.pendingApprovalId)
+          || w.state === 'waiting-approval'
+          || w.hibernated === true;
+        if (mirror) {
+          const markAnswered = approvalsApi && approvalsApi.markApprovalAnswered;
+          if (typeof markAnswered === 'function') {
+            markAnswered(mirror.id, { decidedBy: 't3', now }, approvalsOptions);
+            answered.push({ id: w.id, approvalId: mirror.id });
+          }
         }
-        patch(w.id, {
-          pendingApprovalId: null,
-          state: t3State(st.status, false),
-          hibernated: false,
-          rssKb: undefined,
-        }, { now });
+        if (mirror || wantsReset) {
+          patch(w.id, {
+            pendingApprovalId: null,
+            state: t3State(st.status, false),
+            hibernated: false,
+            rssKb: undefined,
+          }, { now });
+        }
       }
     } catch {
       // Never fail a tick on one approval.
