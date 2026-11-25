@@ -8,12 +8,12 @@
       "kind": "tooling",
       "brief": "docs/orchestration/tasks/pkg-p2-state-lock-and-hygiene.md",
       "report": "docs/orchestration/reports/pkg-p2-state-lock-and-hygiene.md",
-      "status": "pending",
-      "tool": "agy",
+      "status": "done",
+      "tool": "opencode",
       "effort": "medium",
-      "model": "gemini-4-hydrogen-medium",
+      "model": "explabs/deepseek-v4.1-flash",
       "fallbacks": [
-        "gemini-4-hydrogen-low"
+        "explabs/deepseek-v4.1-flash-uncensored-fast:free"
       ],
       "owns": [
         "src/state.js",
@@ -34,12 +34,12 @@
       "kind": "feature",
       "brief": "docs/orchestration/tasks/pkg-p2-approvals-engine-and-web.md",
       "report": "docs/orchestration/reports/pkg-p2-approvals-engine-and-web.md",
-      "status": "pending",
-      "tool": "agy",
+      "status": "done",
+      "tool": "opencode",
       "effort": "high",
-      "model": "gemini-4-hydrogen-medium",
+      "model": "explabs/deepseek-v4.1-flash",
       "fallbacks": [
-        "claude-sonnet-4-5"
+        "explabs/deepseek-v4.1-flash-uncensored-fast:free"
       ],
       "owns": [
         "src/approvals.js",
@@ -60,12 +60,12 @@
       "kind": "feature",
       "brief": "docs/orchestration/tasks/pkg-p2-board-split-and-tui-viewer.md",
       "report": "docs/orchestration/reports/pkg-p2-board-split-and-tui-viewer.md",
-      "status": "pending",
-      "tool": "agy",
+      "status": "done",
+      "tool": "opencode",
       "effort": "high",
-      "model": "gemini-4-hydrogen-medium",
+      "model": "explabs/deepseek-v4.1-flash",
       "fallbacks": [
-        "claude-sonnet-4-5"
+        "explabs/deepseek-v4.1-flash-uncensored-fast:free"
       ],
       "owns": [
         "src/board.js",
@@ -87,12 +87,12 @@
       "kind": "feature",
       "brief": "docs/orchestration/tasks/pkg-p2-spawn-drawer-and-advisor.md",
       "report": "docs/orchestration/reports/pkg-p2-spawn-drawer-and-advisor.md",
-      "status": "pending",
-      "tool": "agy",
+      "status": "done",
+      "tool": "opencode",
       "effort": "medium",
-      "model": "gemini-4-hydrogen-medium",
+      "model": "explabs/deepseek-v4.1-flash",
       "fallbacks": [
-        "gemini-4-hydrogen-low"
+        "explabs/deepseek-v4.1-flash-uncensored-fast:free"
       ],
       "owns": [
         "src/board/views.js",
@@ -112,12 +112,12 @@
       "kind": "feature",
       "brief": "docs/orchestration/tasks/pkg-p2-herdr-demotion-and-orchestrator.md",
       "report": "docs/orchestration/reports/pkg-p2-herdr-demotion-and-orchestrator.md",
-      "status": "pending",
-      "tool": "agy",
+      "status": "done",
+      "tool": "opencode",
       "effort": "high",
-      "model": "gemini-4-hydrogen-medium",
+      "model": "explabs/deepseek-v4.1-flash",
       "fallbacks": [
-        "claude-sonnet-4-5"
+        "explabs/deepseek-v4.1-flash-uncensored-fast:free"
       ],
       "owns": [
         "src/roostrd.js",
