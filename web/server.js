@@ -21,9 +21,12 @@ const userBoard = require('./lib/user-board');
 const auth = require('./lib/auth');
 const session = require('./lib/session');
 const user = require('./lib/user');
+const limits = require('./lib/limits');
+const responseCache = require('./lib/cache');
 
 const HOST = process.env.ROOSTR_WEB_HOST || '127.0.0.1';
 const PORT = Number(process.env.ROOSTR_WEB_PORT) || 8970;
+const POOL_MAX = 4;
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const JSON_BODY_BYTES = 16 * 1024;
 
@@ -874,19 +877,16 @@ function createServer({
   verifier,
   mailer,
   now = () => Date.now(),
+  limiter: injectedLimiter,
+  cache: injectedCache,
 }) {
   const secret = sessionSecret || session.secretFrom();
   const verifyRegistration = (verifier && verifier.verifyRegistration) || undefined;
   const verifyLogin = (verifier && verifier.verifyLogin) || undefined;
+  const limiter = injectedLimiter || limits.createLimiter({ now });
+  const cache = injectedCache || responseCache.createCache({ now });
 
-  return http.createServer(async (req, res) => {
-    let url;
-    try {
-      url = new URL(req.url, 'http://127.0.0.1');
-    } catch {
-      return sendText(res, 400, 'bad request');
-    }
-
+  async function route(req, res, url) {
     const origin = auth.originFrom(req);
     const isGet = req.method === 'GET' || req.method === 'HEAD';
 
@@ -1050,7 +1050,7 @@ function createServer({
         const result = await auth.startEmail({
           store,
           email: parsed.body.email,
-          ip: clientIp(req),
+          ip: limits.clientIp(req),
           origin,
           nowMs: now(),
           mailer,
@@ -1351,7 +1351,90 @@ function createServer({
       if (!res.headersSent) return sendJson(res, 500, { error: 'internal error' });
       res.end();
     }
+  }
+
+  return http.createServer(async (req, res) => {
+    let url;
+    try {
+      url = new URL(req.url, 'http://127.0.0.1');
+    } catch {
+      return sendText(res, 400, 'bad request');
+    }
+
+    const nowMs = now();
+    const ip = limits.clientIp(req);
+
+    let verdict;
+    if (req.method === 'POST' && url.pathname === '/api/contribute') {
+      // The write endpoint carries its own key. A malformed key still falls
+      // back to the IP bucket; the envelope check rejects it downstream.
+      const keyId = String(req.headers['x-roostr-key'] || '').trim().toLowerCase();
+      const caller = isUuidV4(keyId) ? `key:${keyId}` : `ip:${ip}`;
+      verdict = limiter.consume(caller, limits.CONTRIBUTE, nowMs);
+    } else if (session.cookiesOf(req)[session.SESSION_COOKIE]) {
+      let signedIn = null;
+      try {
+        signedIn = await auth.sessionUser(req, store, secret, nowMs);
+      } catch {
+        signedIn = null;
+      }
+      verdict = signedIn
+        ? limiter.consume(`user:${signedIn.id}`, limits.USER, nowMs)
+        : limiter.consume(`ip:${ip}`, limits.ANON, nowMs);
+    } else {
+      verdict = limiter.consume(`ip:${ip}`, limits.ANON, nowMs);
+    }
+
+    if (!verdict.ok) {
+      return sendJson(
+        res,
+        429,
+        { error: 'rate limited', retryAfter: verdict.retryAfter },
+        { 'Retry-After': String(verdict.retryAfter) }
+      );
+    }
+
+    const key = cacheKeyFor(req.method, url);
+    const capture = key ? responseCache.createCapture() : null;
+    const target = capture || res;
+
+    if (key) {
+      const hit = cache.read(key);
+      if (hit.state === 'fresh') return responseCache.replay(res, req.method, hit.entry);
+      if (hit.state === 'stale') {
+        responseCache.replay(res, req.method, hit.entry);
+        refresh(key, req, url).catch((err) => {
+          process.stderr.write(`roostr-web: cache refresh failed: ${err && err.message ? err.message : err}\n`);
+        });
+        return;
+      }
+    }
+
+    await route(req, target, url);
+
+    if (capture) {
+      const snapshot = capture.snapshot();
+      if (capture.statusCode === 200) cache.write(key, snapshot);
+      responseCache.replay(res, req.method, snapshot);
+    }
   });
+
+  async function refresh(key, req, url) {
+    const capture = responseCache.createCapture();
+    await route(req, capture, url);
+    if (capture.statusCode === 200) cache.write(key, capture.snapshot());
+  }
+}
+
+// Only the public aggregate pages are stored. The path plus query is the key,
+// so two filters never share an entry.
+function cacheKeyFor(method, url) {
+  if (method !== 'GET') return null;
+  const pathname = url.pathname;
+  if (pathname === '/leaderboard' || pathname === '/api/leaderboard') return `${pathname}${url.search}`;
+  if (pathname === '/api/patterns' || pathname === '/api/patterns/insights') return `${pathname}${url.search}`;
+  if (modelPage.parseModelPath(pathname)) return `${pathname}${url.search}`;
+  return null;
 }
 
 async function startSession(store, res, userId, secret, nowMs) {
@@ -1359,12 +1442,6 @@ async function startSession(store, res, userId, secret, nowMs) {
   await store.createSession({ id, userId, expiresAt: new Date(nowMs + session.SESSION_TTL_MS) });
   addCookie(res, session.sessionCookie(secret, id));
   return id;
-}
-
-function clientIp(req) {
-  const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
-  if (forwarded) return forwarded;
-  return req.socket && req.socket.remoteAddress ? req.socket.remoteAddress : 'unknown';
 }
 
 function dbUrlFrom(env = process.env) {
@@ -1391,7 +1468,17 @@ function start() {
   if (!process.env.ROOSTR_WEB_SESSION_SECRET) {
     process.stderr.write('roostr-web: ROOSTR_WEB_SESSION_SECRET unset, sessions end on restart\n');
   }
-  const pool = new Pool({ connectionString: url, max: 4, connectionTimeoutMillis: 5000 });
+  if (
+    HOST !== '127.0.0.1' &&
+    !process.env.ROOSTR_WEB_PUBLIC_HOST &&
+    !process.env.ROOSTR_WEB_RP_ID &&
+    !process.env.ROOSTR_WEB_ORIGIN
+  ) {
+    process.stderr.write(
+      'roostr-web: ROOSTR_WEB_PUBLIC_HOST unset, link origin and passkey RP follow the request Host\n'
+    );
+  }
+  const pool = new Pool({ connectionString: url, max: POOL_MAX, connectionTimeoutMillis: 5000 });
   const store = createStore(pool);
   const server = createServer({ store });
   server.listen(PORT, HOST, () => {
@@ -1431,8 +1518,10 @@ if (require.main === module) start();
 module.exports = {
   HOST,
   PORT,
+  POOL_MAX,
   CSP,
   createServer,
+  cacheKeyFor,
   createStore,
   dbUrlFrom,
   aggregateQuery,

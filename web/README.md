@@ -9,8 +9,26 @@ Read-only model leaderboard at `/leaderboard`, the pattern buckets at
 
 ```bash
 npm ci --prefix web
-ROOSTR_WEB_DB_URL_FILE=... ROOSTR_WEB_HOST=127.0.0.1 node web/server.js
+ROOSTR_WEB_DB_URL_FILE=... ROOSTR_WEB_HOST=127.0.0.1 ROOSTR_WEB_PUBLIC_HOST=roostr.example node web/server.js
 ```
+
+`ROOSTR_WEB_PUBLIC_HOST` is the one public host name: the mailed link origin
+and the WebAuthn RP ID both come from it, so a request `Host` cannot pick the
+auth origin. It is required in practice behind the proxy; without it the origin
+falls back to the request and the box logs a warning at boot.
+
+## Limits and cache
+
+- Anonymous reads: 120 per minute per IP, burst 40. The IP is the first
+  `x-forwarded-for` hop, then the socket.
+- Signed-in requests: 300 per minute per user.
+- `POST /api/contribute`: 30 per minute per key, on top of the 500 rows per key
+  per UTC day.
+- A refusal is `429` with `Retry-After` seconds and a JSON error.
+- The leaderboard, its JSON, model pages, patterns and insights cache for 15
+  seconds plus 30 seconds of stale-while-revalidate, keyed by path and query.
+  Auth and user pages are never cached; static assets keep their own max-age.
+- Buckets live in memory and idle entries are swept after 15 minutes.
 
 ## Deployment (OVH)
 

@@ -264,7 +264,7 @@ test('the patterns endpoint filters, ranks and reports coverage', async () => {
   try {
     const res = await get(port, '/api/patterns?kind=feature&effort=low&tool=opencode&minRuns=50');
     assert.equal(res.status, 200);
-    assert.equal(res.headers.get('cache-control'), 'no-store');
+    assert.equal(res.headers.get('cache-control'), 'public, max-age=15, stale-while-revalidate=30');
     const body = JSON.parse(res.text);
     assert.deepEqual(body.filters, { kind: 'feature', effort: 'low', tool: 'opencode', minRuns: 50 });
     assert.equal(store.seen[0].kind, 'feature');
