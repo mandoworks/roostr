@@ -146,6 +146,7 @@ async function verifyRegistration({
       expectedChallenge: held.challenge,
       expectedOrigin: origin,
       expectedRPID: rpID,
+      requireUserVerification: false,
     });
   } catch (e) {
     return { ok: false, reason: `verification: ${e && e.message ? e.message : 'unknown'}` };
@@ -217,9 +218,10 @@ async function verifyLogin({
         counter: Number(passkey.counter || 0),
         transports: passkey.transports || undefined,
       },
+      requireUserVerification: false,
     });
-  } catch {
-    return { ok: false, reason: 'verification' };
+  } catch (e) {
+    return { ok: false, reason: `verification: ${e && e.message ? e.message : 'unknown'}` };
   }
   if (!result || !result.verified) return { ok: false, reason: 'verification' };
   const counter = result.authenticationInfo && Number.isFinite(Number(result.authenticationInfo.newCounter))
