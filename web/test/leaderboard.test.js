@@ -111,7 +111,8 @@ test('the page carries every column and the beta banner', () => {
     'Run count',
     'Pass rate',
     'Cost/pass',
-    'Verified share',
+    'Signed share',
+    'Anomalies',
     'Last run',
     'Confidence',
   ]) {

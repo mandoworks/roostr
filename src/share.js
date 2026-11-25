@@ -309,7 +309,7 @@ const USAGE = [
   'usage: roostr share status [--json]',
   '       roostr share enable | disable',
   '       roostr share private <run-id> | unprivate <run-id>',
-  '       roostr share sync [--dry-run] [--limit N] [--json]',
+  '       roostr share sync [--dry-run] [--limit N] [--json] [--if-enabled]',
   '       roostr share export [--json]',
   '',
   'Shared by default, globally opt-outable, one run at a time private.',
@@ -321,9 +321,13 @@ function flagValue(args, name) {
   return i >= 0 && i + 1 < args.length ? args[i + 1] : null;
 }
 
-function effectiveMode(loaded) {
-  const fromEnv = String(process.env.ROOSTR_SHARE || '').trim().toLowerCase();
+function effectiveModeFor(env, loaded) {
+  const fromEnv = String(env.ROOSTR_SHARE || '').trim().toLowerCase();
   return config.SHARE_MODES.includes(fromEnv) ? fromEnv : loaded.config.share.mode;
+}
+
+function effectiveMode(loaded) {
+  return effectiveModeFor(process.env, loaded);
 }
 
 function statusPayload(opts = {}) {
@@ -442,6 +446,14 @@ async function main(argv = [], deps = {}) {
     }
 
     if (sub === 'sync') {
+      // A timer passes --if-enabled: off or nothing pending means a silent
+      // exit 0, with no output and no state write.
+      if (args.includes('--if-enabled')) {
+        const loaded = opts.config || config.loadRaw(config.configPath());
+        if (effectiveModeFor(opts.env || process.env, loaded) === 'off') return 0;
+        const stored = readState(opts.stateFile || shareStatePath());
+        if (pendingEnvelopes({ ...opts, config: loaded, state: stored }).length === 0) return 0;
+      }
       const run = await sync({ ...opts, dryRun: args.includes('--dry-run'), limit: flagValue(args, '--limit') });
       const payload = {
         mode: run.mode,
@@ -499,5 +511,7 @@ module.exports = {
   statusPayload,
   setPrivate,
   setMode,
+  effectiveMode,
+  effectiveModeFor,
   main,
 };

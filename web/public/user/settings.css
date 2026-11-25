@@ -231,6 +231,19 @@ button:disabled {
   color: var(--bad);
 }
 
+.linked {
+  font-size: 0.9rem;
+}
+
+.linked a {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  background: var(--banner);
+  border: 1px solid var(--banner-line);
+  border-radius: 999px;
+  padding: 0.05rem 0.5rem;
+  text-decoration: none;
+}
+
 .run button {
   font-size: 0.82rem;
   padding: 0.35rem 0.65rem;

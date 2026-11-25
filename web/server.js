@@ -10,6 +10,7 @@ const http = require('http');
 const path = require('path');
 const { ingest, MAX_BODY_BYTES, isUuidV4 } = require('./lib/ingest');
 const { rank, parseFilters } = require('./lib/leaderboard');
+const retention = require('./lib/retention');
 const { renderPage, escapeHtml, formatDay } = require('./lib/render');
 const auth = require('./lib/auth');
 const session = require('./lib/session');
@@ -125,20 +126,45 @@ function csrfOk(req, origin) {
 
 const AGGREGATE_SQL = `
   select
+    pc.tool,
+    pc.model,
+    pc.effort,
+    count(*)::int as runs,
+    count(*) filter (where pc.outcome = 'pass' and pc.rework = 0)::int as first_try_pass,
+    count(*) filter (where pc.anomaly)::int as anomaly_runs,
+    count(pc.cost_usd)::int as cost_runs,
+    coalesce(sum(pc.cost_usd), 0) as total_cost_usd,
+    count(*) filter (where pc.verified)::int as verified_runs,
+    max(pc.at) as last_at,
+    coalesce(g.logins, '{}') as github_logins
+  from public_contributions pc
+  left join lateral (
+    select array_agg(distinct u.github_login) as logins
+    from user_keys uk
+    join users u on u.id = uk.user_id
+    where uk.key_id = pc.key_id and u.github_login is not null
+  ) g on true
+`;
+
+// Fold rows keep the same counter names the live group uses, so the arithmetic
+// in leaderboard.combineWithFolds does not have to special-case them.
+const FOLD_AGGREGATE_SQL = `
+  select
     tool,
     model,
     effort,
-    count(*)::int as runs,
-    count(*) filter (where outcome = 'pass' and rework = 0)::int as first_try_pass,
-    count(*) filter (where anomaly)::int as anomaly_runs,
-    count(cost_usd)::int as cost_runs,
-    coalesce(sum(cost_usd), 0) as total_cost_usd,
-    count(*) filter (where verified)::int as verified_runs,
-    max(at) as last_at
-  from public_contributions
+    runs,
+    first_try_pass,
+    anomaly_runs,
+    cost_runs,
+    cost_sum as total_cost_usd,
+    verified_runs,
+    github_logins,
+    last_at
+  from model_folds
 `;
 
-function aggregateQuery(filters) {
+function aggregateQuery(filters, { folds = false } = {}) {
   const where = [];
   const params = [];
   if (filters.effort) {
@@ -150,7 +176,11 @@ function aggregateQuery(filters) {
     where.push(`tool = $${params.length}`);
   }
   const clause = where.length ? `where ${where.join(' and ')}` : '';
-  return { text: `${AGGREGATE_SQL} ${clause} group by tool, model, effort`, params };
+  if (folds) return { text: `${FOLD_AGGREGATE_SQL} ${clause}`, params };
+  return {
+    text: `${AGGREGATE_SQL} ${clause} group by pc.tool, pc.model, pc.effort, g.logins`,
+    params,
+  };
 }
 
 // Everything a leaderboard page and an account page need. One injected object
@@ -217,6 +247,18 @@ function createStore(pool) {
       const { text, params } = aggregateQuery(filters);
       const { rows } = await pool.query(text, params);
       return rows;
+    },
+    async folds(filters) {
+      const { text, params } = aggregateQuery(filters, { folds: true });
+      const { rows } = await pool.query(text, params);
+      return rows;
+    },
+    async lastFoldAt() {
+      const { rows } = await pool.query('select last_fold_at from retention_state where id = 1');
+      return rows[0] ? rows[0].last_fold_at : null;
+    },
+    async foldOlderThan({ nowMs, days }) {
+      return retention.foldOnce({ connect: () => pool.connect(), nowMs, days });
     },
     async filterOptions() {
       const [efforts, tools] = await Promise.all([
@@ -365,15 +407,20 @@ function createStore(pool) {
     async setDisplayName(userId, name) {
       await pool.query('update users set display_name = $2 where id = $1', [userId, name]);
     },
+    async setGithubLogin(userId, login) {
+      await pool.query('update users set github_login = $2 where id = $1', [userId, login]);
+    },
   };
 }
 
 function pageFromStore(store, filters) {
-  return store.leaderboard(filters).then(async (raw) => {
-    const { rows, provisional } = rank(raw, { minRuns: filters.minRuns });
-    const options = store.filterOptions ? await store.filterOptions() : { efforts: [], tools: [] };
-    return renderPage({ rows, provisional, filters, options, generatedAt: new Date().toISOString() });
-  });
+  return Promise.all([store.leaderboard(filters), store.folds ? store.folds(filters) : []]).then(
+    async ([raw, folds]) => {
+      const { rows, provisional } = rank(raw, { minRuns: filters.minRuns, folds });
+      const options = store.filterOptions ? await store.filterOptions() : { efforts: [], tools: [] };
+      return renderPage({ rows, provisional, filters, options, generatedAt: new Date().toISOString() });
+    }
+  );
 }
 
 function panel(title, body) {
@@ -461,6 +508,25 @@ function dashboardMain(userRow, rows) {
         '<button type="submit">Save</button>',
         '</div>',
         '</form>',
+        statusLine(),
+      ].join('')
+    ),
+    panel(
+      'GitHub',
+      [
+        '<p>Optional. A link back from the leaderboard rows that come from a verified key. Basic shape only; nothing is fetched from GitHub.</p>',
+        userRow.github_login
+          ? `<p class="linked">Linked <a href="https://github.com/${escapeHtml(userRow.github_login)}" rel="noopener noreferrer nofollow">@${escapeHtml(userRow.github_login)}</a></p>`
+          : '<p class="linked">Not linked.</p>',
+        '<form data-form="github">',
+        '<div class="form-row">',
+        `<label class="field" for="github-login">GitHub login<input id="github-login" name="githubLogin" type="text" maxlength="39" spellcheck="false" autocomplete="off" value="${escapeHtml(
+          userRow.github_login || ''
+        )}"></label>`,
+        '<button type="submit">Save</button>',
+        '</div>',
+        '</form>',
+        '<p class="hint">Empty the field and save to unlink.</p>',
         statusLine(),
       ].join('')
     ),
@@ -553,8 +619,11 @@ function createServer({
 
       if (req.method === 'GET' && url.pathname === '/api/leaderboard') {
         const filters = parseFilters(url.searchParams);
-        const raw = await store.leaderboard(filters);
-        return sendJson(res, 200, { filters, ...rank(raw, { minRuns: filters.minRuns }) });
+        const [raw, folds] = await Promise.all([
+          store.leaderboard(filters),
+          store.folds ? store.folds(filters) : [],
+        ]);
+        return sendJson(res, 200, { filters, ...rank(raw, { minRuns: filters.minRuns, folds }) });
       }
 
       if (req.method === 'GET' && url.pathname === '/api/healthz') {
@@ -801,6 +870,16 @@ function createServer({
         return sendJson(res, 200, result.body);
       }
 
+      if (req.method === 'POST' && url.pathname === '/api/user/github') {
+        const signedIn = await auth.sessionUser(req, store, secret, now());
+        if (!signedIn) return sendJson(res, 401, { error: 'sign in first' });
+        const parsed = await readJson(req);
+        if (!parsed.ok) return sendJson(res, parsed.status, { error: parsed.reason });
+        const result = await user.setGithub(store, signedIn.id, parsed.body.githubLogin);
+        if (!result.ok) return sendJson(res, result.status, { error: result.reason });
+        return sendJson(res, 200, result.body);
+      }
+
       // ---- assets ----
 
       if (url.pathname === '/style.css') {
@@ -840,6 +919,7 @@ function createServer({
         '/api/export',
         '/api/user/delete',
         '/api/user/display-name',
+        '/api/user/github',
         '/style.css',
         '/auth/verify',
       ];
@@ -892,11 +972,34 @@ function start() {
     process.stderr.write('roostr-web: ROOSTR_WEB_SESSION_SECRET unset, sessions end on restart\n');
   }
   const pool = new Pool({ connectionString: url, max: 4, connectionTimeoutMillis: 5000 });
-  const server = createServer({ store: createStore(pool) });
+  const store = createStore(pool);
+  const server = createServer({ store });
   server.listen(PORT, HOST, () => {
     process.stdout.write(`roostr-web listening on http://${HOST}:${PORT}\n`);
   });
+
+  // Daily retention fold, at startup when the last one is older than 24h and
+  // then on a 24h timer. The guard lives in retention.runDailyFold.
+  let folding = false;
+  const foldNow = async () => {
+    if (folding) return;
+    folding = true;
+    try {
+      const result = await retention.runDailyFold(store, { days: retention.retentionDays() });
+      if (result.ran && result.folded > 0) {
+        process.stdout.write(`roostr-web: folded ${result.folded} rows older than ${result.cutoff}\n`);
+      } else if (result.error) {
+        process.stderr.write(`roostr-web: retention fold failed: ${result.error}\n`);
+      }
+    } finally {
+      folding = false;
+    }
+  };
+  foldNow();
+  const foldTimer = setInterval(foldNow, retention.FOLD_INTERVAL_MS);
+  if (typeof foldTimer.unref === 'function') foldTimer.unref();
   const stop = () => {
+    clearInterval(foldTimer);
     server.close(() => pool.end().then(() => process.exit(0)));
   };
   process.on('SIGTERM', stop);

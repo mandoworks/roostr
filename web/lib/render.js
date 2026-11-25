@@ -55,20 +55,54 @@ function filterSelect(name, label, values, selected) {
   ].join('');
 }
 
+function githubHtml(logins) {
+  if (!Array.isArray(logins) || logins.length === 0) return '';
+  return [
+    ' ',
+    ...logins.map(
+      (login) =>
+        `<a class="github" href="https://github.com/${escapeHtml(login)}" rel="noopener noreferrer nofollow">@${escapeHtml(
+          login
+        )}</a>`
+    ),
+  ].join(' ');
+}
+
+function anomalyHtml(runs) {
+  const n = Number(runs) || 0;
+  if (n < 1) return '<span class="anomaly none">0</span>';
+  return `<span class="anomaly" title="duration or rework outside the normal range">${escapeHtml(
+    formatInt(n)
+  )}</span>`;
+}
+
 function rowHtml(row) {
   return [
     '<tr>',
     `<td data-label="Rank" class="num rank">${row.rank === undefined ? '' : escapeHtml(row.rank)}</td>`,
-    `<td data-label="Model" class="model"><span class="handle">${escapeHtml(row.model)}</span></td>`,
+    `<td data-label="Model" class="model"><span class="handle">${escapeHtml(row.model)}</span>${githubHtml(row.githubLogins)}</td>`,
     `<td data-label="Tool">${escapeHtml(row.tool)}</td>`,
     `<td data-label="Effort"><span class="tag">${escapeHtml(row.effort)}</span></td>`,
     `<td data-label="Run count" class="num">${escapeHtml(formatInt(row.runs))}</td>`,
     `<td data-label="Pass rate" class="num">${escapeHtml(formatPercent(row.passRate))}</td>`,
+    `<td data-label="Anomalies" class="num">${anomalyHtml(row.anomalyRuns)}</td>`,
     `<td data-label="Cost/pass" class="num">${escapeHtml(formatCost(row.costPerPass))}</td>`,
-    `<td data-label="Verified share" class="num">${escapeHtml(formatPercent(row.verifiedShare))}</td>`,
+    `<td data-label="Signed share" class="num">${escapeHtml(formatPercent(row.verifiedShare))}</td>`,
     `<td data-label="Last run" class="num">${escapeHtml(formatDay(row.lastAt))}</td>`,
     `<td data-label="Confidence"><span class="confidence confidence-${escapeHtml(row.confidence)}">${escapeHtml(row.confidence)}</span></td>`,
     '</tr>',
+  ].join('');
+}
+
+function legendHtml() {
+  return [
+    '<p class="legend">',
+    '<strong>First-try pass</strong> counts a run as passed only when it passed with no rework. ',
+    'A row under the minimum run count is <strong>provisional</strong> and always follows the table. ',
+    '<strong>Signed share</strong> is the share of the row\'s runs from a key that is verified; it is per key, not per person, and a shared install counts several people on one key. ',
+    'An <strong>anomaly</strong> is a run whose duration or rework is outside the normal range; it still counts in the row. ',
+    'Rows are split by <strong>effort</strong>, so one model can appear more than once.',
+    '</p>',
   ].join('');
 }
 
@@ -84,8 +118,9 @@ function tableHtml(rows, caption) {
     '<th scope="col">Effort</th>',
     '<th scope="col" class="num">Run count</th>',
     '<th scope="col" class="num">Pass rate</th>',
+    '<th scope="col" class="num">Anomalies</th>',
     '<th scope="col" class="num">Cost/pass</th>',
-    '<th scope="col" class="num">Verified share</th>',
+    '<th scope="col" class="num">Signed share</th>',
     '<th scope="col" class="num">Last run</th>',
     '<th scope="col">Confidence</th>',
     '</tr></thead>',
@@ -165,6 +200,7 @@ ${filterSelect('tool', 'Tool', options.tools || [], filters.tool)}
 <a class="reset" href="/user/">Reset</a>
 </form>
 <main>
+${rows.length ? legendHtml() : ''}
 ${body}
 ${provisionalBlock}
 </main>
