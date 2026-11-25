@@ -17,7 +17,7 @@ The operator has moved to the T3 desktop app and wants Roostr to drive that surf
 
 ### L1. Environment on OVH, Mac app paired to it
 
-Decision: OVH runs the environment; the Mac desktop app pairs to it over the tailnet. Roostr keeps dispatching locally and every thread appears in the app.
+Decision: OVH runs the environment; the Mac desktop app pairs to it over the Tailscale. Roostr keeps dispatching locally and every thread appears in the app.
 
 Rejected: a Mac environment ties overnight work to a sleeping laptop and needs a remote transport before anything works. Both environments side by side doubles the topology before either has proven pairing.
 
