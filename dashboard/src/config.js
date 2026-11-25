@@ -44,6 +44,9 @@ function loadConfig(env = process.env) {
     cookieName: 'roostr_session',
     rateLimitMax: 20,
     rateLimitWindowMs: 10000,
+    allowedRoots: env.ROOSTR_SPAWN_ROOTS
+      ? env.ROOSTR_SPAWN_ROOTS.split(':').map((v) => v.trim()).filter(Boolean)
+      : [roostrRepoDir],
   };
 }
 

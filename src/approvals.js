@@ -295,7 +295,11 @@ function assertAuthority(item, { authType, actor, actorRole, actorHostScope }) {
     throw err;
   }
   const normalizedActor = String(actor || '').toLowerCase();
-  const isResidentOperator = normalizedActor === 'hermita' || String(actorRole || '') === 'resident-operator';
+  // The role wins when a caller states one (the dashboard always does), so a
+  // token labelled "hermita" is not automatically resident. Without a role, the
+  // legacy CLI name still works.
+  const isResidentOperator = String(actorRole || '') === 'resident-operator'
+    || (actorRole == null && normalizedActor === 'hermita');
   if (item.host !== 'ovh') {
     const err = new Error(`routine approvals on host=${item.host} require human passkey session`);
     err.statusCode = 403;

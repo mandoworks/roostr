@@ -30,7 +30,10 @@ function startServer(env = process.env) {
     statusPath: config.statusPath,
   });
 
-  const handler = createApp({ config, store, auth, herdr, rateLimiter, audit, names });
+  const handler = createApp({
+    config, store, auth, herdr, rateLimiter, audit, names,
+    registryDeps: { allowedRoots: config.allowedRoots },
+  });
   const server = http.createServer(handler);
 
   server.listen(config.port, config.host, () => {

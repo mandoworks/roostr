@@ -307,6 +307,16 @@ function buildWorkerRecord(body, existing, nowIso) {
   if (!t3Options.ok) return { ok: false, error: t3Options.error };
   record.t3Options = t3Options.value;
 
+  // Fields set by the daemon, not a heartbeat's allowlist. Preserve them unless
+  // the caller explicitly sends them, so a status POST cannot wipe hibernation,
+  // a pending approval, a thread link or a reap stamp.
+  for (const key of ['archived', 'archivedAt', 'hibernated', 'pendingApprovalId', 'threadLink', 'reapedAt', 'exitCode', 'usage', 'costUsd']) {
+    if (body[key] !== undefined) record[key] = body[key];
+    else record[key] = existing ? existing[key] : undefined;
+  }
+  record.archived = record.archived === true;
+  record.hibernated = record.hibernated === true;
+
   // There is no private key to carry; rebuild in a stable field order.
   for (const [key] of STRING_FIELDS) {
     if (record[key] === undefined) record[key] = null;
@@ -1230,6 +1240,7 @@ module.exports = {
   hashToken,
   authenticateToken,
   authenticateTokenInfo,
+  buildWorkerRecord,
   registerWorker,
   updateWorkerStatus,
   listWorkers,

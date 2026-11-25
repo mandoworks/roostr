@@ -1783,7 +1783,7 @@ describe('dashboard herdr client and HTTP app', () => {
       const hash = crypto.createHash('sha256').update(rawToken, 'utf8').digest('hex');
       fs.writeFileSync(
         path.join(h.config.roostrStateDir, 'tokens.json'),
-        JSON.stringify({ schema: 1, tokens: [{ label: 'hermita', hash, createdAt: new Date().toISOString() }] })
+        JSON.stringify({ schema: 1, tokens: [{ label: 'hermita', hash, role: 'resident-operator', hostScope: 'ovh', createdAt: new Date().toISOString() }] })
       );
       const csrf = { 'x-roostr-csrf': '1', origin: h.config.origin };
 

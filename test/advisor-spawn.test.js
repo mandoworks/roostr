@@ -387,3 +387,22 @@ describe('spawn HTTP API', () => {
     }
   });
 });
+
+describe('worker record merge', () => {
+  it('a heartbeat keeps daemon-owned fields instead of wiping them', () => {
+    const existing = {
+      id: 'w', state: 'waiting-approval', hibernated: true,
+      pendingApprovalId: 'apr_1', threadLink: 'https://x', archived: true,
+      archivedAt: '2026-01-01T00:00:00.000Z', reapedAt: null, exitCode: null,
+      usage: { totalTokens: 3 }, costUsd: 0.5,
+    };
+    const built = bridge.buildWorkerRecord({ id: 'w' }, existing, '2026-02-01T00:00:00.000Z');
+    assert.equal(built.ok, true, built.error);
+    assert.equal(built.value.hibernated, true);
+    assert.equal(built.value.pendingApprovalId, 'apr_1');
+    assert.equal(built.value.threadLink, 'https://x');
+    assert.equal(built.value.archived, true);
+    assert.deepEqual(built.value.usage, { totalTokens: 3 });
+    assert.equal(built.value.costUsd, 0.5);
+  });
+});
