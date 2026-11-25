@@ -232,15 +232,15 @@ Severity P1. `buildTaskPrompt(t, worktree, attached)` is called with the local w
 (`src/tasks.js:416`) and emits `Skills: read ${s.path}` from the index
 (`src/tasks.js:218`), while only `cwd` is mapped, at spawn time (`src/tasks.js:419`,
 `src/runner.js:251`). So the Mac receives
-`You are in /home/ubuntu/workspace/roostr/.worktrees/t1` and
-`Skills: read /home/ubuntu/.roostr/skills/<name>/<hash>/SKILL.md`, neither of which
+`You are in ~/workspace/roostr/.worktrees/t1` and
+`Skills: read ~/.roostr/skills/<name>/<hash>/SKILL.md`, neither of which
 exists there, while `t3 thread start` itself is given the mapped path.
 Consequence: mac workers `cd`-fail or read a stale local copy, and the skill
 compliance detector (`src/runner.js:454-467`) marks every attached skill unread.
 Fix: map `worktree` and each skill `path` through `t3remote.mapCwd`, and require a
 skills map entry for mac placement (or refuse to attach skills without one).
 Check: a mac task with one attached skill, assert the rendered prompt contains only
-`/mnt/mac/...` paths and no `/home/ubuntu/...`; `dryRun` on a mac task should print the
+`/mnt/mac/...` paths and no `~/...`; `dryRun` on a mac task should print the
 mapped pointer.
 
 **WF-09. A changed supporting file is invisible: the hash covers only `SKILL.md`, and a re-import short-circuits to the verified revision.**
