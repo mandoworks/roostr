@@ -297,6 +297,7 @@ function runLive(opts) {
   let approvals = null; // approvalState while the [A approvals] tab is open
   let pendingApprovals = 0; // pending items, so the tab appears when the queue is not empty
   let spawn = null;     // spawnState while the [S spawn] drawer is open
+  let skillsDrawer = null; // skillState while the [K skills] drawer is open
 
   const shownProvider = () => {
     const all = _views.providers(model && model.limits);
@@ -324,6 +325,7 @@ function runLive(opts) {
       trust: Boolean(model && model.untrusted && model.untrusted.length),
       approvals: Boolean(approvals) || pendingApprovals > 0,
       spawn: true,
+      skills: true,
       notice: notice || null,
       update: updating
         ? (updating.state === 'done' ? `✓ v${updating.version} installed · reopen` : `⬆ installing v${updating.version}…`)
@@ -343,7 +345,7 @@ function runLive(opts) {
     const prov = shownProvider();
     let frame = _render.render(model, {
       width: out.columns || 100, height: out.rows || 0, error, view: opts.view, menu: menu(), selected, edit, hits, folded,
-      provider: prov, subview: prov ? shownSubview(prov) : null, help, detail, today, metric, backups, logView, setup, headPicker, options, orchestrate, approvals, spawn,
+      provider: prov, subview: prov ? shownSubview(prov) : null, help, detail, today, metric, backups, logView, setup, headPicker, options, orchestrate, approvals, spawn, skills: skillsDrawer,
     });
     // The collapsible log-tail split is composited over the bottom of the frame.
     if (logTail) {
@@ -511,6 +513,16 @@ function runLive(opts) {
   // work package (or an inline prompt).
   const toggleSpawn = () => {
     spawn = spawn ? null : _views.spawnState({ config: currentConfig() });
+    draw();
+  };
+  // K: the skills drawer, library and review queue. Import stays in the CLI.
+  const toggleSkills = () => {
+    if (skillsDrawer) {
+      skillsDrawer = null;
+    } else {
+      skillsDrawer = _views.skillState();
+      _views.refreshSkillState(skillsDrawer);
+    }
     draw();
   };
   const launchSpawn = () => {
@@ -1069,6 +1081,13 @@ function runLive(opts) {
       draw();
       return;
     }
+    if (skillsDrawer) {
+      if (k === '\x03') return quit();
+      const r = _views.skillKey(skillsDrawer, k, { actor: 'local-tui', copy: copyToClipboard });
+      if (r && r.close) skillsDrawer = null;
+      draw();
+      return;
+    }
     if (spawn) {
       if (k === '\x03') return quit();
       const r = _views.spawnKey(spawn, k);
@@ -1163,6 +1182,7 @@ function runLive(opts) {
     else if (k === 'R') act('backups');
     else if (k === 'o') act('options');
     else if (k === 'S') toggleSpawn();
+    else if (k === 'K') toggleSkills();
     else if (k === 'G') act('setup');
     else if (k === 'O' || k === 'T') act('orchestrate');
     else if (k === 'C') act('recover');
@@ -1175,7 +1195,7 @@ function runLive(opts) {
       draw();
       return;
     }
-    if (h && ['orchestrate', 'today', 'log', 'backups', 'respawn', 'options', 'help', 'approvals', 'spawn'].includes(h.action)) {
+    if (h && ['orchestrate', 'today', 'log', 'backups', 'respawn', 'options', 'help', 'approvals', 'spawn', 'skills'].includes(h.action)) {
       if (h.action === 'orchestrate') {
         if (orchestrate) orchestrate = null;
         else act('orchestrate');
@@ -1200,7 +1220,15 @@ function runLive(opts) {
       } else if (h.action === 'spawn') {
         if (spawn) spawn = null;
         else act('spawn');
+      } else if (h.action === 'skills') {
+        toggleSkills();
       }
+      draw();
+      return;
+    }
+    if (skillsDrawer && h) {
+      if (h.action === 'skill-row') skillsDrawer.sel = h.index;
+      else if (h.action === 'skills') skillsDrawer = null;
       draw();
       return;
     }

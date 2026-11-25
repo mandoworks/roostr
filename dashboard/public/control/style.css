@@ -1166,9 +1166,85 @@ body.page-sessions #registry-details,
 body.page-sessions #approvals-details,
 body.page-sessions #models-details,
 body.page-sessions #audit-details,
+body.page-skills #main-layout,
+body.page-skills #orchestration-details,
+body.page-skills #registry-details,
+body.page-skills #approvals-details,
+body.page-skills #sessions-details,
+body.page-skills #models-details,
+body.page-skills #audit-details,
 body.page-monitor #models-details,
-body.page-monitor #sessions-details {
+body.page-monitor #sessions-details,
+body.page-monitor #skills-details,
+body.page-approvals #skills-details,
+body.page-models #skills-details,
+body.page-sessions #skills-details {
   display: none;
+}
+
+/* ------------------------------------------------------------------ skills */
+
+.skills-banner {
+  margin: 10px 0;
+  padding: 8px 10px;
+  border: 1px solid #2c3440;
+  border-left: 3px solid #7c5cff;
+  border-radius: 6px;
+  color: #9aa7b5;
+  font-size: 0.85rem;
+  line-height: 1.45;
+}
+
+.skills-toolbar input {
+  min-width: 180px;
+}
+
+.skill-card {
+  border: 1px solid #2c3440;
+  border-radius: 6px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+}
+
+.skill-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.skill-hash {
+  font-family: monospace;
+  font-size: 0.8rem;
+}
+
+.skill-meta {
+  margin: 4px 0;
+  font-size: 0.82rem;
+  word-break: break-all;
+}
+
+.skill-checks,
+.skill-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 6px 0;
+}
+
+.skill-note {
+  min-width: 160px;
+}
+
+.skill-check-label {
+  font-size: 0.8rem;
+}
+
+.skill-detail {
+  max-height: 260px;
+  overflow: auto;
+  white-space: pre-wrap;
 }
 
 /* ---------------------------------------------------------------- sessions */

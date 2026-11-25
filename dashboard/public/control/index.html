@@ -16,6 +16,7 @@
         <button type="button" class="page-pill" data-page="approvals" aria-pressed="false">Approvals</button>
         <button type="button" class="page-pill" data-page="sessions" aria-pressed="false">Sessions</button>
         <button type="button" class="page-pill" data-page="models" aria-pressed="false">Models</button>
+        <button type="button" class="page-pill" data-page="skills" aria-pressed="false">Skills</button>
       </nav>
       <a class="back-link" href="/agents/">Agents Site</a>
       <a class="back-link" href="/agents/names.html">Names</a>
@@ -332,6 +333,29 @@
     </div>
     <div id="models-content" class="orchestration-content">
       <span class="muted">Expand to load the model evidence.</span>
+    </div>
+  </details>
+
+  <details id="skills-details" class="card audit-details skills-card">
+    <summary>Skills Library <span id="skills-count" class="badge">0</span></summary>
+    <div class="skills-banner" role="note">
+      Imports are copied and hashed. A new revision stays unverified, and the index keeps the last verified one until a human passkey verifies the change.
+      Every verify needs a fresh passkey. Attaching is limited to 3 skills per task.
+    </div>
+    <form id="skills-import-form" class="orch-toolbar skills-toolbar">
+      <input id="skills-import-path" type="text" maxlength="2000" placeholder="Local path or https git URL" aria-label="Skill path or URL">
+      <input id="skills-import-subdir" type="text" maxlength="400" placeholder="Subdirectory (optional)" aria-label="Repository subdirectory">
+      <button id="skills-import-btn" type="submit" class="small primary">Import</button>
+      <button id="skills-refresh-btn" type="button" class="small">Refresh</button>
+      <button id="skills-bulk-btn" type="button" class="small">Verify ticked</button>
+      <span id="skills-status" class="muted" role="status" aria-live="polite"></span>
+    </form>
+    <div id="skills-content" class="orchestration-content">
+      <span class="muted">Expand to load the skill library.</span>
+    </div>
+    <div class="registry-log-wrap">
+      <div class="orch-section-title">Dry run: exact pointer lines for a task</div>
+      <pre id="skills-dry-run" class="worker-log-preview">Select dry run on a skill row.</pre>
     </div>
   </details>
 

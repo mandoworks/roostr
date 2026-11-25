@@ -63,6 +63,8 @@
     pageView: 'monitor',
     modelsData: null,
     modelsError: null,
+    skillsData: null,
+    skillsMarked: new Set(),
     modelsRowErrors: {},
     modelsMinRuns: 0,
     modelsSort: { key: 'runs', dir: 'desc' },
@@ -2361,8 +2363,8 @@
   }
 
   function setPageView(view) {
-    state.pageView = ['monitor', 'approvals', 'sessions', 'models'].includes(view) ? view : 'monitor';
-    document.body.classList.remove('page-monitor', 'page-approvals', 'page-sessions', 'page-models');
+    state.pageView = ['monitor', 'approvals', 'sessions', 'models', 'skills'].includes(view) ? view : 'monitor';
+    document.body.classList.remove('page-monitor', 'page-approvals', 'page-sessions', 'page-models', 'page-skills');
     document.body.classList.add(`page-${state.pageView}`);
     document.querySelectorAll('#page-tabs [data-page]').forEach((btn) => {
       const active = btn.getAttribute('data-page') === state.pageView;
@@ -2381,6 +2383,10 @@
       const card = document.getElementById('approvals-details');
       if (card) card.open = true;
       refreshApprovals();
+    } else if (state.pageView === 'skills') {
+      const card = document.getElementById('skills-details');
+      if (card) card.open = true;
+      refreshSkills();
     }
   }
 
@@ -2946,6 +2952,277 @@
     } catch {
       // Error banner handled by apiFetch.
     }
+  }
+
+  // ---------------------------------------------------------------- skills
+
+  function b64uToBytes(b64u) {
+    const pad = (4 - (b64u.length % 4)) % 4;
+    const b64 = b64u.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat(pad);
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  function bytesToB64u(buf) {
+    const bytes = new Uint8Array(buf);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+
+  // A fresh passkey assertion. The server trades it for a 2 minute step-up
+  // token that a verify call must present, so the session alone is not enough.
+  async function requestStepUp() {
+    if (!navigator.credentials || !window.PublicKeyCredential) {
+      throw new Error('passkeys are unavailable in this browser (HTTPS required)');
+    }
+    const start = await apiFetch('/agents/api/skills/step-up/options', { method: 'POST', body: '{}' });
+    const opts = start.options;
+    const publicKey = Object.assign({}, opts, {
+      challenge: b64uToBytes(opts.challenge),
+      allowCredentials: (opts.allowCredentials || []).map((c) => Object.assign({}, c, { id: b64uToBytes(c.id) })),
+    });
+    const cred = await navigator.credentials.get({ publicKey });
+    if (!cred) throw new Error('passkey prompt cancelled');
+    const response = {
+      id: cred.id,
+      rawId: bytesToB64u(cred.rawId),
+      type: cred.type,
+      clientExtensionResults: cred.getClientExtensionResults(),
+      response: {
+        clientDataJSON: bytesToB64u(cred.response.clientDataJSON),
+        authenticatorData: bytesToB64u(cred.response.authenticatorData),
+        signature: bytesToB64u(cred.response.signature),
+        userHandle: cred.response.userHandle ? bytesToB64u(cred.response.userHandle) : undefined,
+      },
+    };
+    const verified = await apiFetch('/agents/api/skills/step-up/verify', {
+      method: 'POST',
+      body: JSON.stringify({ challengeId: start.challengeId, response }),
+    });
+    return verified.stepUpToken;
+  }
+
+  function skillsStatus(text) {
+    const el = document.getElementById('skills-status');
+    if (el) el.textContent = text;
+  }
+
+  async function verifySkillItems(items, note) {
+    if (!items.length) {
+      showError('tick a pending revision or verify a single one', 'warn');
+      return;
+    }
+    try {
+      const stepUpToken = await requestStepUp();
+      await apiFetch('/agents/api/skills/verify', {
+        method: 'POST',
+        body: JSON.stringify({ items, note: note || '', stepUpToken }),
+      });
+      state.skillsMarked.clear();
+      skillsStatus(`verified ${items.length} revision${items.length === 1 ? '' : 's'}`);
+      await refreshSkills();
+    } catch (err) {
+      showError(err.message || 'verify failed', 'error');
+    }
+  }
+
+  async function postSkill(path, payload) {
+    try {
+      await apiFetch(`/agents/api/skills/${path}`, { method: 'POST', body: JSON.stringify(payload || {}) });
+      await refreshSkills();
+    } catch {
+      // The banner is handled by apiFetch.
+    }
+  }
+
+  function skillButton(label, cls, fn) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `small ${cls || ''}`.trim();
+    btn.textContent = label;
+    btn.addEventListener('click', fn);
+    return btn;
+  }
+
+  function buildSkillCard(skill, tasks) {
+    const card = document.createElement('div');
+    card.className = 'skill-card';
+    const head = document.createElement('div');
+    head.className = 'skill-head';
+    const pending = skill.latest && skill.latest.state === 'unverified';
+    if (pending) {
+      const tick = document.createElement('input');
+      tick.type = 'checkbox';
+      tick.setAttribute('aria-label', `Tick ${skill.name} for bulk verify`);
+      tick.checked = state.skillsMarked.has(skill.name);
+      tick.addEventListener('change', () => {
+        if (tick.checked) state.skillsMarked.add(skill.name);
+        else state.skillsMarked.delete(skill.name);
+      });
+      head.appendChild(tick);
+    }
+    const name = document.createElement('strong');
+    name.textContent = skill.name;
+    head.appendChild(name);
+    head.appendChild(badge(skill.state, skill.state === 'verified' ? 'provider-ok' : skill.state === 'disabled' ? 'model-disabled' : 'provider-warn'));
+    if (skill.trustedSource) head.appendChild(badge('trusted source', 'provider-ok'));
+    const hash = document.createElement('span');
+    hash.className = 'muted skill-hash';
+    hash.textContent = skill.latest ? skill.latest.hash.slice(0, 12) : '-';
+    head.appendChild(hash);
+    card.appendChild(head);
+
+    const meta = document.createElement('div');
+    meta.className = 'muted skill-meta';
+    meta.textContent = `${skill.source} · ${skill.latest ? skill.latest.bytes : 0} bytes${skill.usedBy.length ? ` · used by ${skill.usedBy.join(', ')}` : ''}`;
+    card.appendChild(meta);
+
+    const checks = document.createElement('div');
+    checks.className = 'skill-checks';
+    for (const c of (skill.latest && skill.latest.checks) || []) {
+      checks.appendChild(badge(`${c.id}: ${c.ok ? 'ok' : 'fail'}`, c.ok ? 'provider-ok' : 'provider-down'));
+    }
+    card.appendChild(checks);
+
+    const actions = document.createElement('div');
+    actions.className = 'skill-actions';
+    actions.appendChild(skillButton('Diff / Detail', '', () => toggleSkillDetail(card, skill)));
+    const pointer = (skill.active && skill.active.path) || (skill.latest && skill.latest.path);
+    actions.appendChild(skillButton('Copy pointer', '', () => copyPointer(pointer)));
+    if (pending) {
+      const note = document.createElement('input');
+      note.className = 'skill-note';
+      note.maxLength = 280;
+      note.placeholder = 'Review note (optional)';
+      actions.appendChild(note);
+      actions.appendChild(skillButton('Verify passkey', 'primary', () => verifySkillItems([{ name: skill.name, hash: skill.latest.hash }], note.value)));
+    }
+    actions.appendChild(skillButton(skill.state === 'disabled' ? 'Enable' : 'Disable', skill.state === 'disabled' ? '' : 'danger', () => postSkill(skill.state === 'disabled' ? 'enable' : 'disable', { name: skill.name })));
+    actions.appendChild(skillButton(skill.trustedSource ? 'Untrust source' : 'Trust source', '', () => postSkill('trust', { source: skill.source, trusted: !skill.trustedSource })));
+    card.appendChild(actions);
+
+    if (tasks.length) {
+      const attach = document.createElement('div');
+      attach.className = 'skill-actions';
+      const select = document.createElement('select');
+      const empty = document.createElement('option');
+      empty.value = '';
+      empty.textContent = 'Attach to pending task...';
+      select.appendChild(empty);
+      for (const t of tasks) {
+        const opt = document.createElement('option');
+        opt.value = t.id;
+        opt.textContent = `${t.id} ${t.title || ''}`.slice(0, 90);
+        select.appendChild(opt);
+      }
+      attach.appendChild(select);
+      const unverified = checkboxPair('allow unverified');
+      attach.appendChild(unverified.label);
+      attach.appendChild(skillButton('Attach', '', () => {
+        if (!select.value) {
+          showError('pick a task to attach', 'warn');
+          return;
+        }
+        postSkill('attach', { name: skill.name, taskId: select.value, allowUnverified: unverified.input.checked });
+      }));
+      attach.appendChild(skillButton('Dry run', '', () => dryRunSkill(select.value)));
+      card.appendChild(attach);
+    }
+    return card;
+  }
+
+  function checkboxPair(labelText) {
+    const label = document.createElement('label');
+    label.className = 'muted skill-check-label';
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    label.appendChild(input);
+    label.appendChild(document.createTextNode(` ${labelText}`));
+    return { label, input };
+  }
+
+  async function toggleSkillDetail(card, skill) {
+    const existing = card.querySelector('.skill-detail');
+    if (existing) {
+      existing.remove();
+      return;
+    }
+    const detail = document.createElement('pre');
+    detail.className = 'skill-detail worker-log-preview';
+    detail.textContent = 'Loading diff...';
+    card.appendChild(detail);
+    try {
+      const params = new URLSearchParams({ name: skill.name, hash: skill.latest ? skill.latest.hash : '' });
+      const data = await apiFetch(`/agents/api/skills/diff?${params.toString()}`);
+      detail.textContent = data.diff || '(identical to the previous revision)';
+    } catch {
+      detail.textContent = 'diff unavailable';
+    }
+  }
+
+  async function copyPointer(path) {
+    if (!path) return;
+    try {
+      await navigator.clipboard.writeText(path);
+      skillsStatus(`copied ${path}`);
+    } catch {
+      skillsStatus(path);
+    }
+  }
+
+  async function dryRunSkill(taskId) {
+    const out = document.getElementById('skills-dry-run');
+    if (!out) return;
+    if (!taskId) {
+      out.textContent = 'Pick a task in the select above first.';
+      return;
+    }
+    try {
+      const data = await apiFetch(`/agents/api/skills/dry-run?taskId=${encodeURIComponent(taskId)}`);
+      const lines = data.lines || [];
+      out.textContent = lines.length
+        ? `${lines.join('\n')}${(data.unverified || []).length ? `\n\nunverified: ${data.unverified.join(', ')}` : ''}`
+        : 'no skills attached to this task';
+    } catch {
+      out.textContent = 'dry run unavailable';
+    }
+  }
+
+  function renderSkills() {
+    const content = document.getElementById('skills-content');
+    const countEl = document.getElementById('skills-count');
+    if (!content) return;
+    content.textContent = '';
+    const data = state.skillsData;
+    if (!data) {
+      if (countEl) countEl.textContent = '0';
+      const empty = document.createElement('span');
+      empty.className = 'muted';
+      empty.textContent = 'Skill library unavailable.';
+      content.appendChild(empty);
+      return;
+    }
+    const skills = Array.isArray(data.skills) ? data.skills : [];
+    const tasks = Array.isArray(data.tasks) ? data.tasks : [];
+    const pending = skills.reduce((n, s) => n + (s.latest && s.latest.state === 'unverified' ? 1 : 0), 0);
+    if (countEl) countEl.textContent = String(pending);
+    if (!skills.length) {
+      const empty = document.createElement('span');
+      empty.className = 'muted';
+      empty.textContent = 'The library is empty. Import a local skill directory or an https git URL.';
+      content.appendChild(empty);
+      return;
+    }
+    for (const s of skills) content.appendChild(buildSkillCard(s, tasks));
+  }
+
+  async function refreshSkills() {
+    const data = await optionalGet('/agents/api/skills');
+    state.skillsData = data || null;
+    renderSkills();
   }
 
   async function refreshApprovals() {
@@ -3633,6 +3910,51 @@
       approvalsRefreshBtn.addEventListener('click', refreshApprovals);
     }
 
+    const skillsDetails = document.getElementById('skills-details');
+    if (skillsDetails) {
+      skillsDetails.addEventListener('toggle', () => {
+        if (skillsDetails.open) refreshSkills();
+      });
+    }
+    const skillsRefreshBtn = document.getElementById('skills-refresh-btn');
+    if (skillsRefreshBtn) skillsRefreshBtn.addEventListener('click', refreshSkills);
+    const skillsBulkBtn = document.getElementById('skills-bulk-btn');
+    if (skillsBulkBtn) {
+      skillsBulkBtn.addEventListener('click', () => {
+        const items = (Array.isArray(state.skillsData && state.skillsData.skills) ? state.skillsData.skills : [])
+          .filter((s) => state.skillsMarked.has(s.name) && s.latest && s.latest.state === 'unverified')
+          .map((s) => ({ name: s.name, hash: s.latest.hash }));
+        verifySkillItems(items, 'bulk verification');
+      });
+    }
+    const skillsImportForm = document.getElementById('skills-import-form');
+    if (skillsImportForm) {
+      skillsImportForm.addEventListener('submit', async (evt) => {
+        evt.preventDefault();
+        const pathEl = document.getElementById('skills-import-path');
+        const subdirEl = document.getElementById('skills-import-subdir');
+        const btn = document.getElementById('skills-import-btn');
+        const path = pathEl ? pathEl.value.trim() : '';
+        if (!path) return;
+        if (btn) btn.disabled = true;
+        skillsStatus('importing...');
+        try {
+          const out = await apiFetch('/agents/api/skills/import', {
+            method: 'POST',
+            body: JSON.stringify({ path, subdir: subdirEl ? subdirEl.value.trim() : '' }),
+          });
+          skillsStatus(`imported ${out.name} ${out.hash.slice(0, 10)} (${out.state})`);
+          if (pathEl) pathEl.value = '';
+          if (subdirEl) subdirEl.value = '';
+          await refreshSkills();
+        } catch {
+          // The banner is handled by apiFetch.
+        } finally {
+          if (btn) btn.disabled = false;
+        }
+      });
+    }
+
     const sessionsDetails = document.getElementById('sessions-details');
     if (sessionsDetails) {
       sessionsDetails.addEventListener('toggle', () => {
@@ -3706,6 +4028,7 @@
     refreshRegistry();
     refreshApprovals();
     refreshActiveSessions();
+    refreshSkills();
     state.snapshotTimer = setInterval(() => {
       refreshState();
       refreshSessions();
@@ -3713,6 +4036,7 @@
       refreshRegistry();
       refreshApprovals();
       if (state.pageView === 'sessions') refreshActiveSessions();
+      if (state.pageView === 'skills') refreshSkills();
     }, STATE_POLL_MS);
   });
 

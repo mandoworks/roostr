@@ -12,6 +12,7 @@ function signSession(claims, secret, opts = {}) {
   const nowMs = typeof opts.now === 'number' ? opts.now : Date.now();
   const ttlMs = typeof opts.ttlMs === 'number' ? opts.ttlMs : DEFAULT_SESSION_TTL_MS;
   const payload = {
+    ...(opts.extra || {}),
     sub: claims.sub || 'pio',
     credId: claims.credId || '',
     label: claims.label || 'Passkey',

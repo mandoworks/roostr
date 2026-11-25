@@ -444,6 +444,7 @@ function helpLines(menu, sources, width = 100) {
     ]],
     more: ['MORE', [
       ['S', 'spawn: pick tool, model, effort, host and launch headless'],
+      ['K', 'skills: review queue, verify, disable, diff, copy pointer'],
       ...(menu && menu.orchestration ? [
         ['O / T', 'orchestrate: plan, tasks, advisor, analytics, models, setup'],
         ['G', 'setup: tools and preferred models'],
@@ -465,7 +466,7 @@ function helpLines(menu, sources, width = 100) {
       ['L', 'log: reopen a recent session after its tab closed'],
       ['o', 'options: tokscale, compaction, settings'],
       ['?', 'this help'],
-      ['esc', 'close details, today, log, backups, approvals or options'],
+      ['esc', 'close details, today, log, backups, approvals, skills or options'],
       ['q', 'quit'],
     ]],
   };
@@ -2854,4 +2855,162 @@ function spawnLaunch(st, deps = {}) {
 }
 
 
-Object.assign(module.exports, { AGENT_COLOUR, EIGHTHS, EFFORT_BY_TIER, GRILL_MODES, KIND_EFFORTS, LOG_KINDS, MODEL_COLUMNS, MODEL_GAP, MODEL_LIMIT, MODEL_NAME_MAX, MODEL_ROUTE_MIN_RUNS, MODEL_ROUTE_SORTS, ORCHESTRATE_TABS, ORCH_WINDOWS, ROLE_EFFORTS, SETUP_ROWS, SPAWN_DIRECT_TOOLS, SPAWN_EFFORTS, SPAWN_FIELDS, SPAWN_HOSTS, SPAWN_T3_FIELDS, SPAWN_TOOLS, TASK_KIND_ROWS, agentPaint, apportion, approvalAction, approvalLines, approvalState, approvalSuggestionAction, approvalsFile, backupAgo, backupLines, cloneConfig, collectModels, configRouteRows, cycleValue, daemonLines, detailBox, disabledCandidates, discoverPlanDirs, findTokscale, fmtReset, headLines, helpLines, hourChart, isKnownTaskKind, loadApprovals, loadPendingSpawnTasks, loadPlanTasks, logAgo, logViewLines, modelCells, modelLayout, modelPaint, modelRouteCost, modelRouteKey, modelRouteLastUsed, modelRouteLines, modelRoutePins, modelRouteRationale, modelRouteRows, modelRouteState, modelRouteTargets, modelRouteVisible, modelShareLines, modelStatLine, modelTableLines, optionsLines, orchestrateKey, orchestrateLines, orchestrateState, paceCell, paceLine, providerOf, providers, rebuildSummaryInPlace, refreshBackups, resolveRepoRoot, routeNormalize, saveTaskOverride, setupApplyEdit, setupCycle, setupEnter, setupKey, setupLines, setupReady, setupSpace, setupState, shortDir, sourcesOf, spawnBadge, spawnCycleField, spawnCycleValue, spawnFieldLabel, spawnFields, spawnKey, spawnLaunch, spawnLines, spawnModelChoices, spawnModelsByTool, spawnState, spawnTaskFile, spawnValues, summaryModelStats, summaryRouteRows, t3EffortOptions, t3IsAvailable, t3ProviderChoices, taskKindOf, todayLines, tokensOf, workspaceRows });
+// --------------------------------------------------------------- skills drawer
+// The `[K skills]` drawer: the review queue and the library, with the same
+// actions as the Web view except import. Verify in the local TUI records
+// actor `local-tui`; the Web path is the passkey one.
+
+function skillState(seed = {}) {
+  const lib = seed.library || require('../skill-library').defaultLibrary;
+  return {
+    library: lib,
+    sel: 0,
+    marked: new Set(),
+    detail: null,
+    status: null,
+    tasks: seed.tasks || lib.pendingTasks(),
+    taskIndex: 0,
+    items: [],
+  };
+}
+
+function refreshSkillState(st) {
+  const lib = st.library;
+  const used = lib.usedBy();
+  st.items = lib.list().map((s) => ({
+    name: s.name,
+    state: s.state,
+    source: s.source,
+    trusted: Boolean(s.trustedSource),
+    latestHash: s.latest ? s.latest.hash : null,
+    latestState: s.latest ? s.latest.state : null,
+    activePath: s.active ? s.active.path : null,
+    latestPath: s.latest ? s.latest.path : null,
+    usedBy: used[s.name] || [],
+  }));
+  if (st.sel >= st.items.length) st.sel = Math.max(0, st.items.length - 1);
+  for (const name of [...st.marked]) if (!st.items.some((i) => i.name === name)) st.marked.delete(name);
+  return st;
+}
+
+function skillLines(st, width) {
+  const lines = [];
+  const hits = [];
+  lines.push(bold(C.cyan('Skills Library')) + C.dim('  space tick · v verify · a all pending · d disable · x diff · c copy · t task · b attach · p dry-run · u trust · r refresh · esc close'));
+  if (st.status) lines.push(C.amber(`  ${ui.clean(String(st.status))}`));
+  const task = st.tasks[st.taskIndex];
+  lines.push(`  ${C.dim('attach task')} ${C.text(task ? `${task.id} (${st.taskIndex + 1}/${st.tasks.length})` : 'none pending')}`);
+  if (!st.items.length) lines.push(C.dim('  the library is empty'));
+  const shown = st.items;
+  for (let i = 0; i < shown.length; i += 1) {
+    const item = shown[i];
+    const cursor = i === st.sel ? C.cyan('▶ ') : '  ';
+    const tick = st.marked.has(item.name) ? '[x] ' : '[ ] ';
+    const statePaint = item.state === 'verified' ? C.green : item.state === 'disabled' ? C.dim : C.amber;
+    const hash = item.latestHash ? item.latestHash.slice(0, 8) : '-';
+    const trusted = item.trusted ? C.cyan(' trusted') : '';
+    const used = item.usedBy.length ? C.dim(` used:${item.usedBy.slice(0, 2).join(',')}`) : '';
+    lines.push(`${cursor}${C.dim(tick)}${statePaint(item.state.padEnd(10))} ${C.text(item.name)} ${C.dim(hash)}${trusted}${used}`);
+    hits.push({ action: 'skill-row', index: i, y: lines.length - 1, x0: 0, x1: Math.max(0, width - 1) });
+  }
+  if (st.detail) {
+    lines.push(C.dim('─ diff against the previous revision'));
+    for (const line of st.detail.lines.slice(0, 18)) {
+      const painted = line.startsWith('+') ? C.green(line) : line.startsWith('-') ? C.red(line) : C.text(line);
+      lines.push(ui.clip(`  ${painted}`, width));
+    }
+  }
+  return { lines, hits };
+}
+
+// The next verify target: every ticked pending skill, else the selected one.
+function skillTargets(st, allPending = false) {
+  if (allPending) {
+    return st.items
+      .filter((i) => i.latestState === 'unverified' && i.state !== 'disabled')
+      .map((i) => ({ name: i.name, hash: i.latestHash }));
+  }
+  if (st.marked.size) {
+    return st.items
+      .filter((i) => st.marked.has(i.name) && i.latestState === 'unverified')
+      .map((i) => ({ name: i.name, hash: i.latestHash }));
+  }
+  const item = st.items[st.sel];
+  return item && item.latestState === 'unverified' ? [{ name: item.name, hash: item.latestHash }] : [];
+}
+
+function skillKey(st, key, deps = {}) {
+  if (key === '\x1b' || key === 'q' || key === 'K') return { close: true };
+  if (key === '\x1b[A' || key === 'k') { st.sel = Math.max(0, st.sel - 1); st.detail = null; return null; }
+  if (key === '\x1b[B' || key === 'j') { st.sel = Math.min(Math.max(0, st.items.length - 1), st.sel + 1); st.detail = null; return null; }
+  if (key === 'r') { refreshSkillState(st); return null; }
+  if (key === ' ' && st.items[st.sel]) {
+    const name = st.items[st.sel].name;
+    if (st.marked.has(name)) st.marked.delete(name); else st.marked.add(name);
+    return null;
+  }
+  if (key === 't' && st.tasks.length) { st.taskIndex = (st.taskIndex + 1) % st.tasks.length; return null; }
+  if (key === 'v' || key === 'a') {
+    const targets = skillTargets(st, key === 'a');
+    if (!targets.length) { st.status = 'nothing pending to verify'; return null; }
+    const r = st.library.verifyBulk(targets.map((t) => t.name), { actor: deps.actor || 'local-tui', note: 'verified in local TUI' });
+    st.status = `${r.verified.length} verified${r.errors.length ? `, ${r.errors.length} failed` : ''}`;
+    st.marked.clear();
+    refreshSkillState(st);
+    return null;
+  }
+  const item = st.items[st.sel];
+  if (!item) return null;
+  if (key === 'd') {
+    try {
+      if (item.state === 'disabled') st.library.enable(item.name);
+      else st.library.disable(item.name);
+      st.status = `${item.name} ${item.state === 'disabled' ? 'enabled' : 'disabled'}`;
+    } catch (e) { st.status = e.message; }
+    refreshSkillState(st);
+    return null;
+  }
+  if (key === 'x' || key === '\r' || key === '\n') {
+    if (st.detail && st.detail.name === item.name) { st.detail = null; return null; }
+    try {
+      st.detail = { name: item.name, lines: st.library.diff(item.name, item.latestHash).split('\n') };
+    } catch (e) { st.status = e.message; }
+    return null;
+  }
+  if (key === 'c') {
+    const target = item.activePath || item.latestPath;
+    if (!target) { st.status = 'no revision to copy'; return null; }
+    if (deps.copy) deps.copy(target);
+    st.status = `copied ${target}`;
+    return null;
+  }
+  if (key === 'b') {
+    const task = st.tasks[st.taskIndex];
+    if (!task) { st.status = 'no pending task'; return null; }
+    try {
+      st.library.attach(item.name, task.id, { allowUnverified: item.latestState !== 'verified' });
+      st.status = `attached ${item.name} to ${task.id}`;
+    } catch (e) { st.status = e.message; }
+    refreshSkillState(st);
+    return null;
+  }
+  if (key === 'p') {
+    const task = st.tasks[st.taskIndex];
+    if (!task) { st.status = 'no pending task'; return null; }
+    try {
+      const out = st.library.dryRun(task.id);
+      st.status = `${out.lines.join(' | ') || 'no skills attached'}${out.unverified.length ? ` (unverified: ${out.unverified.join(', ')})` : ''}`;
+    } catch (e) { st.status = e.message; }
+    return null;
+  }
+  if (key === 'u') {
+    try { st.library.trust(item.source); st.status = `trusted ${item.source}`; }
+    catch (e) { st.status = e.message; }
+    refreshSkillState(st);
+    return null;
+  }
+  return null;
+}
+
+
+Object.assign(module.exports, { AGENT_COLOUR, EIGHTHS, EFFORT_BY_TIER, GRILL_MODES, KIND_EFFORTS, LOG_KINDS, MODEL_COLUMNS, MODEL_GAP, MODEL_LIMIT, MODEL_NAME_MAX, MODEL_ROUTE_MIN_RUNS, MODEL_ROUTE_SORTS, ORCHESTRATE_TABS, ORCH_WINDOWS, ROLE_EFFORTS, SETUP_ROWS, SPAWN_DIRECT_TOOLS, SPAWN_EFFORTS, SPAWN_FIELDS, SPAWN_HOSTS, SPAWN_T3_FIELDS, SPAWN_TOOLS, TASK_KIND_ROWS, agentPaint, apportion, approvalAction, approvalLines, approvalState, approvalSuggestionAction, approvalsFile, backupAgo, backupLines, cloneConfig, collectModels, configRouteRows, cycleValue, daemonLines, detailBox, disabledCandidates, discoverPlanDirs, findTokscale, fmtReset, headLines, helpLines, hourChart, isKnownTaskKind, loadApprovals, loadPendingSpawnTasks, loadPlanTasks, logAgo, logViewLines, modelCells, modelLayout, modelPaint, modelRouteCost, modelRouteKey, modelRouteLastUsed, modelRouteLines, modelRoutePins, modelRouteRationale, modelRouteRows, modelRouteState, modelRouteTargets, modelRouteVisible, modelShareLines, modelStatLine, modelTableLines, optionsLines, orchestrateKey, orchestrateLines, orchestrateState, paceCell, paceLine, providerOf, providers, rebuildSummaryInPlace, refreshBackups, refreshSkillState, resolveRepoRoot, routeNormalize, saveTaskOverride, setupApplyEdit, setupCycle, setupEnter, setupKey, setupLines, setupReady, setupSpace, setupState, shortDir, skillKey, skillLines, skillState, skillTargets, sourcesOf, spawnBadge, spawnCycleField, spawnCycleValue, spawnFieldLabel, spawnFields, spawnKey, spawnLaunch, spawnLines, spawnModelChoices, spawnModelsByTool, spawnState, spawnTaskFile, spawnValues, summaryModelStats, summaryRouteRows, t3EffortOptions, t3IsAvailable, t3ProviderChoices, taskKindOf, todayLines, tokensOf, workspaceRows });
