@@ -456,6 +456,63 @@
       "depends_on": [
         "pkg-p4-web-foundation"
       ]
+    },
+    {
+      "id": "pkg-p4-t3-remote-mac",
+      "title": "Run mac-marked t3 work on a linked Mac through SSH, queued when asleep",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p4-t3-remote-mac.md",
+      "report": "docs/orchestration/reports/pkg-p4-t3-remote-mac.md",
+      "status": "pending",
+      "tool": "opencode",
+      "effort": "medium",
+      "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash"
+      ],
+      "owns": [
+        "src/t3remote.js",
+        "src/runner.js",
+        "src/t3.js",
+        "src/tasks.js",
+        "src/config.js",
+        "test/t3remote.test.js",
+        "docs/orchestration/reports/pkg-p4-t3-remote-mac.md"
+      ],
+      "depends_on": [
+        "pkg-p3-t3-backend-adapter"
+      ]
+    },
+    {
+      "id": "pkg-p4-web-truth-pass",
+      "title": "Add retention folding, anomaly display, signed-share badge and GitHub link",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p4-web-truth-pass.md",
+      "report": "docs/orchestration/reports/pkg-p4-web-truth-pass.md",
+      "status": "pending",
+      "tool": "opencode",
+      "effort": "low",
+      "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash"
+      ],
+      "owns": [
+        "web/schema-v3.sql",
+        "web/lib/retention.js",
+        "web/lib/leaderboard.js",
+        "web/lib/render.js",
+        "web/lib/user.js",
+        "web/server.js",
+        "web/public/user/settings.html",
+        "web/public/user/settings.js",
+        "web/test/retention.test.js",
+        "web/test/truth.test.js",
+        "src/share.js",
+        "docs/orchestration/reports/pkg-p4-web-truth-pass.md"
+      ],
+      "depends_on": [
+        "pkg-p4-web-auth-dashboard"
+      ]
     }
   ]
 }
