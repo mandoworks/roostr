@@ -265,9 +265,12 @@ async function collect(opts, mem) {
       return dirs.some((d) => cwd === d || cwd.startsWith(d.endsWith('/') ? d : `${d}/`));
     });
   }
+  const loadedConfig = config.loadConfig();
   const model = _model.buildModel({
     snap, agents, screens, reports, events, rss, crewFor, mem, now, budget: opts.budget, trust, tagScope: opts.tagScope,
     registry: registryRows, hostMem: readHostMem(), herdrOnline, sort: opts.sort, showArchived: Boolean(opts.showArchived),
+    headName: loadedConfig.config.headName, headNames: config.HEAD_NAMES.map((h) => h.name),
+    taskTitles: _model.loadTaskTitles([process.cwd(), opts.planDir]),
   });
   if (opts.live) {
     for (const a of agents) {
@@ -298,7 +301,6 @@ async function collect(opts, mem) {
       }
     }
   }
-  const loadedConfig = config.loadConfig();
   model.snapshot = snap;
   model.home = home;
   model.scopeLabel = ws ? model.workspaces.get(ws) || ws : 'all';

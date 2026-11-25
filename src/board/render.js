@@ -46,22 +46,24 @@ function editedLabel(r, task) {
 // ------------------------------------------------------------------ render
 
 
-// Table columns in display order. In a narrow terminal the state column first
-// drops its word (keeping glyph and time), then columns give way in `drop`
-// order (lowest first). Tag, owner, state, and the task line always stay.
+// Table columns in display order: state, owner, short id, model/effort, RAM,
+// cost, then the optional numbers. A narrow terminal first drops the state
+// word (keeping glyph and age), then columns give way in `drop` order, lowest
+// first: tag, ctx, tokens, cost, id, model, effort, ram. State and owner never
+// drop; the task line under the row carries the rest.
 const COLUMNS = [
-  { key: 'tag', head: '' },
+  { key: 'state', head: 'state' },
   { key: 'name', head: 'owner', max: 28 },
   // The worker id, for commands (`roostr report`, `herdr pane read`): a
   // renamed row no longer shows it anywhere else.
-  { key: 'id', head: 'worker', drop: 2 },
-  { key: 'agent', head: 'model', max: 20, drop: 1 },
-  { key: 'effort', head: 'eff', drop: 0.8 },
-  { key: 'state', head: 'state' },
-  { key: 'ctx', head: 'ctx', right: true, drop: 5 },
-  { key: 'tokens', head: 'tokens', right: true, drop: 3 },
+  { key: 'id', head: 'worker', drop: 5 },
+  { key: 'agent', head: 'model', max: 20, drop: 6 },
+  { key: 'effort', head: 'eff', drop: 7 },
+  { key: 'ram', head: 'ram', right: true, drop: 8 },
   { key: 'cost', head: 'cost', right: true, drop: 4 },
-  { key: 'ram', head: 'ram', right: true, drop: 0.5 },
+  { key: 'ctx', head: 'ctx', right: true, drop: 2 },
+  { key: 'tokens', head: 'tokens', right: true, drop: 3 },
+  { key: 'tag', head: '', drop: 1 },
 ];
 
 // In "line" view the task line keeps at least this many cells before columns
@@ -108,6 +110,40 @@ function tabBadge(r) {
 }
 
 
+// A synthetic head-honcho node has no worker row of its own; give it just
+// enough of one to flow through the shared cell code.
+function orchestratorPseudo(node, now) {
+  return {
+    paneId: node.id, name: node.name, displayName: node.name, isNamed: true, label: null,
+    role: node.role || 'orchestrator', parentId: null, about: null, task: null, taskSrc: 'unknown',
+    kind: 'orchestrator', model: { v: null, src: 'unknown' }, effort: null, status: 'working',
+    statusFor: 0, statusExact: true, ctx: { v: null, src: 'unknown' }, tokens: { v: null, src: 'unknown' },
+    cost: { v: null, src: 'unknown' }, ram: { v: null, src: 'unknown' }, budget: null, tab: null,
+    tabNumber: 1, tag: null, displayAgent: null, labelName: null, badges: [], archived: false,
+    surge: false, surgeMarker: null, mode: 'headless', source: 'reported', session: null,
+    cwd: null, logFile: null, threadLink: null, pid: null, command: null, hibernated: false, now,
+  };
+}
+
+
+function treeEntries(model, treeOpen) {
+  // Hand-built models in tests have no tree; fall back to the flat rows so a
+  // selected index still means something.
+  if (!Array.isArray(model.orchestrators)) {
+    return (model.rows || []).map((row, index) => ({ row, depth: 0, index, open: true, node: null }));
+  }
+  return _model.visibleTree(model, treeOpen).map((e) => ({
+    ...e,
+    row: e.row || orchestratorPseudo(e.node, model.now),
+  }));
+}
+
+function entryRow(model, treeOpen, index) {
+  const entry = treeEntries(model, treeOpen)[index];
+  return entry ? entry.row : null;
+}
+
+
 function rowCells(r, shortState) {
   const paintStatus = _state.STATUS_PAINT[r.status] || C.dim;
   const time = r.statusExact ? _model.fmtDuration(r.statusFor) : `≥${_model.fmtDuration(r.statusFor)}`;
@@ -127,8 +163,9 @@ function rowCells(r, shortState) {
   return {
     tag: { text: r.tag || '', paint: (s) => s },
     name: {
-      // The human name, then the role in a dim suffix when it is set.
-      text: `${r.role ? `${r.name} · ${r.role}` : r.name}${sourceTag}${skillsTag}`,
+      // The human name, then the role in a dim suffix when it is set. A
+      // reported owner is who the worker belongs to, so it wins the head.
+      text: `${`${r.owner || r.name}${r.role ? ` · ${r.role}` : ''}`}${sourceTag}${skillsTag}`,
       paint: (s) => {
         const i = s.indexOf(_state.SEP);
         const head = i >= 0 ? s.slice(0, i) : s;
@@ -304,12 +341,12 @@ function menuBar(arg1, arg2, arg3, arg4, arg5, arg6) {
     ['scope', `scope: ${menu.scope}`],
     ['edit', 'edit task'],
     ['log', 'L log'],
-    ['backups', 'R backups'],
+    ['backups', 'B backups'],
     ['respawn', 'X respawn'],
     ['options', 'o options'],
   ];
   if (menu.approvals) {
-    items.push(['approvals', 'A approvals']);
+    items.splice(5, 0, ['approvals', 'A approvals']);
   }
   if (menu.spawn) {
     items.push(['spawn', 'S spawn']);
@@ -350,7 +387,7 @@ function menuBar(arg1, arg2, arg3, arg4, arg5, arg6) {
   const orchKeys = menu.orchestration ? ' O C' : '';
   const hint = menu.notice
     ? bold(C.green(` ✓ ${menu.notice}`))
-    : ` click to select · double click focus · ↑↓ ↵ f e t v w s R L X o d K${orchKeys}${pKeys}${menu.trust ? ' a' : ''}${menu.update ? ' u' : ''} ? q`;
+    : ` ↑↓ ↵ · right click menu · f e t v w s R/B L X o d K${orchKeys}${pKeys}${menu.trust ? ' a' : ''}${menu.update ? ' u' : ''} ? q`;
   if (x + ui.strWidth(hint) <= width) line += (menu.notice ? hint : C.dim(hint));
   return { line, hits };
 }
@@ -509,6 +546,7 @@ function render(model, {
   width = 100, height = 0, error = null, load = os.loadavg(), view = 'auto', menu = null, selected = -1, edit = null, hits = null,
   folded = new Set(), provider = null, subview = null, help = false, detail = false, today = false, metric = 'tokens',
   backups = null, logView = null, setup = null, headPicker = null, options = false, orchestrate = null, approvals = null, spawn = null, skills = null,
+  treeOpen = null, contextMenu = null,
 } = {}) {
   const lines = [];
   const regions = [];
@@ -522,17 +560,28 @@ function render(model, {
   const idle = statusOf('idle');
   const blocked = statusOf('blocked');
   const done = statusOf('done');
-  const z1 = bold((wsList.length === 1 ? wsPaint(wsList[0]) : C.accent)(ui.clean(crewTitle(model))));
-  let z2 = `${C.green(`● ${working} working`)} · ${C.amber(`○ ${idle} idle`)}`;
-  if (blocked > 0) z2 += ` · ${bold(C.red(`◼ ${blocked} blocked`))}`;
-  if (done > 0) z2 += ` · ${C.cyan(`✓ ${done} done`)}`;
+  const orchCount = (model.orchestrators || []).length;
+  const crewName = ui.clean(crewTitle(model));
+  const tight = width < 110;
+  const z1 = bold(C.accent(tight
+    ? `${orchCount} orch · ${model.rows.length} workers`
+    : `${orchCount} orchestrator${orchCount === 1 ? '' : 's'} · ${model.rows.length} worker${model.rows.length === 1 ? '' : 's'}`))
+    + (crewName && !tight ? C.dim(`   ${crewName}`) : '');
+  const tiny = width < 90;
+  let z2 = tiny
+    ? `${C.green(`● ${working}`)} · ${C.amber(`○ ${idle}`)}${blocked > 0 ? ` · ${bold(C.red(`◼ ${blocked}`))}` : ''}${done > 0 ? ` · ${C.cyan(`✓ ${done}`)}` : ''}`
+    : `${C.green(`● ${working} working`)} · ${C.amber(`○ ${idle} idle`)}`;
+  if (!tiny) {
+    if (blocked > 0) z2 += ` · ${bold(C.red(`◼ ${blocked} blocked`))}`;
+    if (done > 0) z2 += ` · ${C.cyan(`✓ ${done} done`)}`;
+  }
   const ts0 = model.tokscale;
   let z3 = ts0 ? C.text(`today ${_model.fmtCost(ts0.total)}`) : '';
   const hm = model.hostMem;
   if (hm && (Number.isFinite(hm.physFreeKb) || Number.isFinite(hm.swapUsedKb))) {
     const phys = Number.isFinite(hm.physFreeKb) ? `${_model.fmtRam(hm.physFreeKb)} free` : '?';
     const swap = Number.isFinite(hm.swapUsedKb) ? `${_model.fmtRam(hm.swapUsedKb)} used` : '?';
-    z3 += (z3 ? '   ' : '') + C.text(`PhysMem ${phys} · swap ${swap}`);
+    z3 += (z3 ? '   ' : '') + C.text(`mem ${phys} · swap ${swap}`);
   }
   let maxPace = 0;
   for (const l of (model.limits || [])) {
@@ -574,7 +623,7 @@ function render(model, {
     text: `roostr ${VERSION_LABEL} on this device${offered ? ` · v${offered} available, press u` : ' · run scripts/update.sh to match another device'}`,
   });
   if (menu) {
-    const activeDrawer = orchestrate ? 'orchestrate' : (skills ? 'skills' : (today ? 'today' : (logView ? 'log' : (backups ? 'backups' : (options ? 'options' : (spawn ? 'spawn' : (help ? 'help' : null)))))));
+    const activeDrawer = contextMenu ? 'context' : (orchestrate ? 'orchestrate' : (skills ? 'skills' : (today ? 'today' : (logView ? 'log' : (backups ? 'backups' : (options ? 'options' : (spawn ? 'spawn' : (help ? 'help' : null))))))));
     const bar = menuBar(menu, width, activeDrawer);
     for (const h of bar.hits) regions.push({ ...h, y: lines.length });
     lines.push(bar.line);
@@ -708,24 +757,21 @@ function render(model, {
     });
     if (model.rows.length === 0) lines.push(C.dim('  no workers'));
   } else {
-    const { cols, cells, taskW } = fitColumns(model.rows, width, view);
+    const entries = treeEntries(model, treeOpen);
+    const { cols, cells, taskW } = fitColumns(entries.map((e) => e.row), width, view);
     const indent = 3;
     const head = cols.map((c) => (c.right ? ui.padStart(c.head, c.w) : ui.padEnd(c.head, c.w))).join(' ');
     lines.push(C.dim(view === 'wrap' || ui.strWidth(head) + 10 > width ? head : `${head} task line`));
 
-    const multiWs = new Set(model.rows.map((r) => r.workspace)).size > 1;
-    let lastWs = null;
-    model.rows.forEach((r, i) => {
-      if (multiWs && r.workspace !== lastWs) {
-        regions.push({ action: 'fold', workspace: r.workspace, y: lines.length, x0: 0, x1: width - 1 });
-        lines.push(wsHeader(r.workspace, model.rows.filter((x) => x.workspace === r.workspace), folded.has(r.workspace), wsPaint(r.workspace)));
-        lastWs = r.workspace;
-      }
-      if (multiWs && folded.has(r.workspace)) return;
-      const line = cols.map((c) => ui.cell(cells[i][c.key].text, c.w, cells[i][c.key].paint, c.right)).join(' ');
-      const below = view === 'wrap' || (view === 'auto' && taskWidth(r) > taskW);
+    entries.forEach((e) => {
+      const r = e.row;
+      const i = e.index;
+      const isOrch = e.depth === 0;
+      const mark = isOrch ? `${e.open ? '▾' : '▸'} ` : `${' '.repeat(indent)}└ `;
+      const colStart = ui.strWidth(mark);
+      const line = mark + cols.map((c) => ui.cell(cells[i][c.key].text, c.w, cells[i][c.key].paint, c.right)).join(' ');
       const bg = i === selected ? BG.selected : r.status === 'blocked' ? BG.alarm : null;
-      let colX = 0;
+      let colX = colStart;
       for (const c of cols) {
         if (c.key === 'id' && colX < width) {
           regions.push({ action: 'copy-id', paneId: r.paneId, index: i, y: lines.length, x0: Math.max(0, colX - 1), x1: Math.min(width - 1, colX + c.w) });
@@ -741,6 +787,27 @@ function render(model, {
         }
         colX += c.w + 1;
       }
+      if (isOrch) {
+        regions.push({ action: 'fold-tree', treeId: e.node.id, index: i, y: lines.length, x0: 0, x1: width - 1 });
+        const bad = _model.blockedChildren(e.node).length;
+        const summaryCell = bad
+          ? C.text(`${e.node.children.length} workers `) + bold(C.red(`· ${bad} blocked/failed`))
+          : C.dim(_model.orchestratorSummary(e.node));
+        const seg = (key) => {
+          const col = cols.find((c) => c.key === key);
+          if (!col) return '';
+          const cell = cells[i][key];
+          return ui.cell(cell.text, col.w, cell.paint, col.right);
+        };
+        let orchLine = `${mark}${seg('state')} ${seg('name')}  ${summaryCell}`;
+        for (const key of ['agent', 'effort', 'ram', 'cost']) {
+          const next = seg(key);
+          if (next && ui.strWidth(orchLine) + ui.strWidth(next) + 1 <= width) orchLine += ` ${next}`;
+        }
+        lines.push(bgLine(ui.clip(orchLine, width), bg, width));
+        return;
+      }
+      const below = view !== 'line' || taskWidth(r) > taskW;
       if (!below && colX < width) {
         regions.push({ action: 'edit', paneId: r.paneId, index: i, y: lines.length, x0: colX, x1: width - 1 });
       }
@@ -748,12 +815,22 @@ function render(model, {
       if (below) {
         lines.push(bgLine(ui.clip(line, width), bg, width));
         regions.push({ action: 'edit', paneId: r.paneId, index: i, y: lines.length, x0: 0, x1: width - 1 });
-        lines.push(bgLine(ui.clip(' '.repeat(indent) + taskCell(r, width - indent), width), bg, width));
+        lines.push(bgLine(ui.clip(' '.repeat(indent) + taskCell({ ...r, task: r.taskLabel }, width - indent), width), bg, width));
+        if (r.taskPath) {
+          lines.push(bgLine(ui.clip(' '.repeat(indent) + C.dim(ui.truncate(r.taskPath, Math.max(10, width - indent))), width), bg, width));
+        }
       } else {
-        lines.push(bgLine(ui.clip(`${line} ${taskCell(r, taskW)}`, width), bg, width));
+        lines.push(bgLine(ui.clip(`${line} ${taskCell({ ...r, task: r.taskLabel }, taskW)}`, width), bg, width));
       }
     });
-    if (model.rows.length === 0) lines.push(C.dim('  no workers'));
+    if (entries.length === 0) lines.push(C.dim('  no workers running · S spawn'));
+  }
+
+  if (contextMenu) {
+    lines.push(C.dim('─'.repeat(width)));
+    const cm = _views.contextMenuLines(contextMenu, model, width, contextMenu.row || entryRow(model, treeOpen, contextMenu.index));
+    for (const h of cm.hits || []) regions.push({ ...h, y: lines.length + h.y });
+    lines.push(...cm.lines);
   }
 
   const count = (s) => model.rows.filter((r) => r.status === s).length;
@@ -788,13 +865,14 @@ function render(model, {
   else if (setup) foot = C.dim('↑↓ row · space effort/toggle · ←→ tool · enter model · f fallbacks · esc cancel');
   else if (headPicker) foot = C.dim('↑↓ pick · enter confirm · y start · esc close');
   if (edit) {
-    const r = model.rows[selected];
+    const r = entryRow(model, treeOpen, selected);
     const prompt = `task for ${r ? r.name : '?'}: `;
     const keys = '  ↵ save · esc cancel';
     const room = Math.max(4, width - prompt.length - keys.length - 1);
     const text = ui.strWidth(edit.text) > room ? `…${edit.text.slice(-(room - 1))}` : edit.text;
     foot = bold(C.gold(prompt)) + C.text(text) + C.gold('█') + C.dim(keys);
   }
+  if (contextMenu) foot = C.dim('menu: o viewer · t tail · r resume · y id · a approvals · k kill · esc close');
 
   const all = _views.providers(model.limits);
   const shown = provider === 'off' ? 'off' : (all.includes(provider) ? provider : all[0]);
@@ -825,7 +903,7 @@ function render(model, {
         const nextSubPaint = nextSubHint ? C.dim(nextSubHint) : '';
         return ui.clip(line + nextProvPaint + nextSubPaint, width);
       });
-  const box = detail && !help && !today && !backups && !logView && !options && !orchestrate && model.rows[selected] ? _views.detailBox(model.rows[selected], width, model.tokscale, menu && menu.notice, model.now) : null;
+  const box = detail && !help && !today && !backups && !logView && !options && !orchestrate && !contextMenu && entryRow(model, treeOpen, selected) ? _views.detailBox(entryRow(model, treeOpen, selected), width, model.tokscale, menu && menu.notice, model.now) : null;
   const body = lines.map((l) => ui.clip(l, width));
   const footer = ui.clip(foot, width);
 
@@ -976,4 +1054,4 @@ function render(model, {
 
 
 
-Object.assign(module.exports, { BG, COLUMNS, CTX_PAINT, EFFORT, MIN_TASK, SURGE_TOOLTIP, TAG_MODES, VERSION_LABEL, VIEWS, agentCell, badgeTexts, banner, bgLine, clock, costCell, crewTitle, ctxCell, ctxState, ctxTooltip, editChunk, editedLabel, effortCell, estimatedCost, fitColumns, limitsLine, menuBar, render, rowCells, tabBadge, taskCell, taskWidth, wsHeader });
+Object.assign(module.exports, { BG, COLUMNS, CTX_PAINT, EFFORT, MIN_TASK, SURGE_TOOLTIP, TAG_MODES, VERSION_LABEL, VIEWS, agentCell, badgeTexts, banner, bgLine, clock, costCell, crewTitle, ctxCell, ctxState, ctxTooltip, editChunk, editedLabel, effortCell, estimatedCost, fitColumns, limitsLine, menuBar, render, rowCells, tabBadge, taskCell, taskWidth, treeEntries, wsHeader });

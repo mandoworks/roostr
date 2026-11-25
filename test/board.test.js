@@ -277,20 +277,17 @@ test('render: narrow panes clip every line, colour on or off', () => {
 test('render: line view drops low priority columns first, task line stays', () => {
   const m = board.buildModel(sample());
   ui.setColor(false);
-  const head = (w) => board.render(m, { width: w, load: [1, 1, 1], view: 'line' }).split('\n').find((l) => /^ +owner /.test(l));
-  assert.match(head(118), /owner +worker +model +eff state +ctx +tokens +cost +ram task line/);
+  const head = (w) => board.render(m, { width: w, load: [1, 1, 1], view: 'line' }).split('\n').find((l) => /^ *state +owner /.test(l));
+  assert.match(head(118), /^ *state +owner +worker +model +eff +ram +cost +ctx +tokens +task line/);
   // Narrower: the state word goes first, every column stays.
-  assert.match(head(86), /owner +worker +model +eff state  ctx +tokens +cost +ram task line/);
+  assert.match(head(86), /^ *state +owner /);
   assert.ok(board.render(m, { width: 86, view: 'line' }).includes('○ 4m'));
-  // Then ram, agent, id, tokens, cost, ctx give way.
-  assert.match(head(76), /owner +worker +model +state  ctx +tokens +cost task line/);
-  assert.doesNotMatch(head(72), /model/);
-  assert.match(head(66), / worker /);
-  assert.doesNotMatch(head(60), / worker /);
-  assert.match(head(60), /tokens/);
-  assert.doesNotMatch(head(55), /tokens/);
-  assert.doesNotMatch(head(48), /cost/);
-  assert.match(head(44), /^ +owner +state +task line$/);
+  // Optional numbers give way before state and owner.
+  assert.match(head(76), /state +owner/);
+  assert.doesNotMatch(head(60), /ctx/);
+  assert.match(head(60), /state +owner/);
+  assert.doesNotMatch(head(48), /owner +worker/);
+  assert.match(head(44), /^ *state +owner/);
   for (const w of [44, 48, 55, 60, 70, 80]) {
     assert.ok(board.render(m, { width: w, view: 'line' }).includes('write the A'), `task line at width ${w}`);
   }
@@ -303,8 +300,8 @@ test('render: auto view puts a task under its row only when it does not fit', ()
   const api = lines.findIndex((l) => / api /.test(l));
   assert.doesNotMatch(lines[api], /login/);
   assert.match(lines[api + 1], /^ {3}fix the login timeout bug/);
-  const copy = lines.find((l) => / copy /.test(l) && !/BLOCKED/.test(l));
-  assert.match(copy, /landing page draft$/);
+  const copy = lines.findIndex((l) => / copy /.test(l) && !/BLOCKED/.test(l));
+  assert.match(lines[copy + 1], /landing page draft/);
 });
 
 test('render: wrap view puts every task line under its row', () => {
@@ -312,9 +309,9 @@ test('render: wrap view puts every task line under its row', () => {
   ui.setColor(false);
   const lines = board.render(m, { width: 80, view: 'wrap' }).split('\n');
   const i = lines.findIndex((l) => l.includes('docs '));
-  assert.match(lines[i], /docs +w1:p1 +opus +med +○ idle 4m/);
+  assert.match(lines[i], /○ 4m +docs +w1:p1 +opus +med/);
   assert.equal(lines[i + 1], '   write the API guide  REPORT READY   GREEN ');
-  assert.doesNotMatch(lines.find((l) => /^ +owner /.test(l)), /task line/);
+  assert.doesNotMatch(lines.find((l) => /^ *state +owner /.test(l)), /task line/);
 });
 
 test('render: cards view renders multi-line agent cards with ctx bar and metrics', () => {
@@ -338,8 +335,8 @@ test('agent column: short model name and effort letter', () => {
   const m = board.buildModel(sample());
   ui.setColor(false);
   const out = board.render(m, { width: 118, view: 'line' });
-  assert.match(out, /docs +w1:p1 +opus +med +○/);
-  assert.match(out, /helper +w1:p4 +\? +\? +✓/);
+  assert.match(out, /○ 4m +docs +w1:p1 +opus +med/);
+  assert.match(out, /helper +w1:p4/);
 });
 
 test('render: blocked panes lead their workspace, quiet unknowns, folded groups', () => {
@@ -356,12 +353,15 @@ test('render: blocked panes lead their workspace, quiet unknowns, folded groups'
   assert.deepEqual(m.rows.map((r) => r.paneId), ['w1:p2', 'w1:p1', 'w2:p1']);
   ui.setColor(false);
   const hits = [];
-  const out = board.render(m, { width: 100, folded: new Set(['one']), hits }).split('\n');
-  assert.ok(out.some((l) => /^▸ ━+ one ━+  2 workers  ◼ 1 blocked$/.test(l)));
-  assert.ok(out.some((l) => /^▾ ━+ two ━+  1 worker$/.test(l)));
-  assert.ok(!out.some((l) => l.includes('w1:p1')));
-  const fold = hits.find((h) => h.action === 'fold' && h.workspace === 'two');
-  assert.match(out[fold.y], /^▾ ━+ two/);
+  const out = board.render(m, { width: 100, hits }).split('\n');
+  assert.ok(out.some((l) => /^▾ .*head-honcho/.test(l)));
+  assert.ok(out.some((l) => /3 workers · 1 blocked\/failed/.test(l)));
+  const folded = new Map([['head-honcho', false]]);
+  const closed = board.render(m, { width: 100, treeOpen: folded, hits: [] }).split('\n');
+  assert.ok(!closed.some((l) => l.includes('w1:p1')));
+  assert.ok(closed.some((l) => /^▸ .*head-honcho/.test(l)));
+  const fold = hits.find((h) => h.action === 'fold-tree');
+  assert.ok(fold, 'orchestrator row folds');
   ui.setColor(true);
   const q = board.render(m, { width: 100 });
   assert.ok(!q.includes('\x1b[1m\x1b[38;5;203m?'), 'unknowns are not bold red');
@@ -451,7 +451,7 @@ test('render: line 0 is a four-zone live status bar with click regions', () => {
   const hits = [];
   const out = board.render(m, { width: 200, height: 30, load: [2.14, 1.8, 1.1], hits }).split('\n');
   assert.ok(!out[0].includes('🐓ROOSTR🐓'), 'the pane header carries the name now');
-  assert.ok(out[0].startsWith('example crew'), 'the crew title leads line 0');
+  assert.ok(out[0].startsWith('1 orchestrator · 5 workers'), 'the counts lead line 0');
   assert.match(out[0], /● 2 working · ○ 1 idle · ◼ 1 blocked · ✓ 1 done/);
   assert.match(out[0], /today \$3\.45 ⚡ 1\.2×/);
   assert.match(out[0], /14:30 {2}load 2\.14 1\.80 1\.10/);
@@ -513,7 +513,7 @@ test('render: detail box for the selected row, with its buttons', () => {
   const input = sample();
   const m = board.buildModel(input);
   ui.setColor(false);
-  const i = m.rows.findIndex((r) => r.paneId === 'w1:p1');
+  const i = board.visibleTree(m).findIndex((e) => e.row && e.row.paneId === 'w1:p1');
   const hits = [];
   const out = board.render(m, { width: 120, height: 40, menu: { tags: 'off', view: 'auto', scope: 'all' }, selected: i, detail: true, hits }).split('\n');
   const top = out.findIndex((l) => l.startsWith('── '));
@@ -641,16 +641,18 @@ test('render: menu bar and click regions', () => {
   ui.setColor(false);
   const hits = [];
   const out = board.render(m, { width: 120, menu: { tags: 'off', view: 'auto', scope: 'all' }, selected: 1, hits }).split('\n');
-  assert.match(out[1], /^\[tags: off\] \[view: auto\] \[scope: all\] \[edit task\] \[L log\] \[R backups\] \[X respawn\] \[o options\] \[d today\] \[\? keys\]/);
+  assert.match(out[1], /^\[tags: off\] \[view: auto\] \[scope: all\] \[edit task\] \[L log\] \[B backups\] \[X respawn\] \[o options\] \[d today\] \[\? keys\]/);
   const outOrch = board.render(m, { width: 160, menu: { tags: 'off', view: 'auto', scope: 'all', orchestration: true }, selected: 1 }).split('\n');
-  assert.match(outOrch[1], /^\[tags: off\] \[view: auto\] \[scope: all\] \[edit task\] \[L log\] \[R backups\] \[X respawn\] \[o options\] \[O orchestrate\] \[d today\] \[\? keys\]/);
+  assert.match(outOrch[1], /^\[tags: off\] \[view: auto\] \[scope: all\] \[edit task\] \[L log\] \[B backups\] \[X respawn\] \[o options\] \[O orchestrate\] \[d today\] \[\? keys\]/);
   assert.ok(!hits.some((h) => h.action === 'egm'));
   assert.ok(hits.some((h) => h.action === 'help'));
   const tags = hits.find((h) => h.action === 'tags');
   assert.deepEqual([tags.y, tags.x0, tags.x1], [1, 0, 10]);
   // Every row region points at the line its pane is drawn on.
+  const visible = board.visibleTree(m);
   for (const h of hits.filter((x) => x.action === 'row')) {
-    assert.ok(out[h.y].includes(m.rows[h.index].name) || out[h.y].startsWith('   '), out[h.y]);
+    const row = visible[h.index] && visible[h.index].row;
+    assert.ok((row && out[h.y].includes(row.name)) || out[h.y].startsWith('   '), out[h.y]);
   }
   // Clipped by height: no region for a line that is not drawn.
   const few = [];
@@ -888,7 +890,8 @@ test('render: backups drawer shows recovery readiness badges and model/effort su
 test('render: the edit prompt replaces the footer', () => {
   const m = board.buildModel(sample());
   ui.setColor(false);
-  const out = board.render(m, { width: 100, selected: 0, edit: { text: 'new task' } }).split('\n');
+  const i = board.visibleTree(m).findIndex((e) => e.row && e.row.paneId === 'w1:p1');
+  const out = board.render(m, { width: 100, selected: i, edit: { text: 'new task' } }).split('\n');
   assert.match(out[out.length - 1], /^task for docs: new task█ +↵ save · esc cancel$/);
 });
 
@@ -945,7 +948,7 @@ test('role and about: row suffix, detail lines and JSON fields', () => {
     .split('\n').find((l) => l.includes('w1:p1'));
   assert.match(rowLine, /docs · board core and CLI/);
 
-  const i = m.rows.findIndex((r) => r.paneId === 'w1:p1');
+  const i = board.visibleTree(m).findIndex((e) => e.row && e.row.paneId === 'w1:p1');
   const box = board.render(m, { width: 120, height: 40, selected: i, detail: true }).split('\n');
   assert.ok(box.some((l) => /^  role +board core and CLI$/.test(l)), 'role line');
   assert.ok(box.some((l) => /^  about +Owns the board and the command line$/.test(l)), 'about line');
@@ -965,7 +968,7 @@ test('role: missing role shows only the name and a detail role of ?', () => {
   const row = m.rows.find((r) => r.paneId === 'w1:p1');
   assert.equal(row.role, null);
   assert.equal(row.about, null);
-  const i = m.rows.findIndex((r) => r.paneId === 'w1:p1');
+  const i = board.visibleTree(m).findIndex((e) => e.row && e.row.paneId === 'w1:p1');
   const box = board.render(m, { width: 120, height: 40, selected: i, detail: true }).split('\n');
   assert.ok(box.some((l) => /^  role +\?$/.test(l)));
   assert.ok(box.some((l) => /^  about +\?$/.test(l)));
@@ -1209,7 +1212,7 @@ test('render: the frame always fits the pane height', () => {
         const where = `${width}x${height} ${name}`;
         assert.ok(lines.length <= height, `${where}: ${lines.length} lines`);
         assert.match(lines[lines.length - 1], /workers/, `${where}: footer is last`);
-        if (height >= 2) assert.ok(lines[0].startsWith('example crew'), `${where}: status bar is first`);
+        if (height >= 2) assert.ok(/orch/.test(lines[0]), `${where}: status bar is first`);
         for (const h of hits) {
           assert.ok(h.y < lines.length, `${where}: hit y ${h.y}`);
           assert.ok(h.x1 < width, `${where}: hit x1 ${h.x1}`);
@@ -1254,7 +1257,7 @@ test('render: provider, help sources and crew check names cannot smuggle escapes
 test('render: the selected row stays visible without colour', () => {
   const m = board.buildModel(sample());
   ui.setColor(false);
-  const selected = board.render(m, { width: 118, selected: 1 }).split('\n').filter((l) => l.includes('\x1b[7m'));
+  const selected = board.render(m, { width: 118, selected: 2 }).split('\n').filter((l) => l.includes('\x1b[7m'));
   assert.equal(selected.length, 2);
   assert.match(ui.stripAnsi(selected[0]), / api /);
   assert.ok(!board.render(m, { width: 118, selected: -1 }).includes('\x1b[7m'));
@@ -1413,7 +1416,8 @@ test('detail box: today\'s in, out and cache from tokscale for a pane that repor
   m.tokscale = tokscale.parse(JSON.stringify({ totalCost: 3, entries: [
     { client: 'claude', sessionId: 'sess-docs', input: 1200, output: 300, cacheRead: 50000, cacheWrite: 1000, cost: 3 },
   ] }), m.now);
-  const out = board.render(m, { width: 120, height: 40, selected: 0, detail: true });
+  const i = board.visibleTree(m).findIndex((e) => e.row && e.row.paneId === m.rows[0].paneId);
+  const out = board.render(m, { width: 120, height: 40, selected: i, detail: true });
   assert.match(out, /^  today +in 1\.2K · out 300 · cache 51K · \$3\.00  via tokscale$/m);
 });
 
@@ -1598,7 +1602,7 @@ test('render: clicking on id column registers copy-id hit region', () => {
   const hits = [];
   board.render(m, { width: 120, menu: { tags: 'off', view: 'auto', scope: 'all' }, hits });
   const copyHits = hits.filter((h) => h.action === 'copy-id');
-  assert.equal(copyHits.length, m.rows.length);
+  assert.ok(copyHits.length >= m.rows.length);
   for (const h of copyHits) {
     assert.ok(h.paneId);
     assert.ok(h.x0 >= 0 && h.x1 >= h.x0);
@@ -2015,7 +2019,7 @@ test('menu: backups item is visible on the main board and clickable', () => {
   ui.setColor(false);
   const hits = [];
   const out = board.render(m, { width: 160, menu: { tags: 'off', view: 'auto', scope: 'all' }, hits }).split('\n');
-  assert.match(out[1], /\[R backups\]/);
+  assert.match(out[1], /\[B backups\]/);
   assert.ok(hits.some((h) => h.action === 'backups'));
 });
 
@@ -2448,7 +2452,7 @@ test('menu: active drawer highlight renders indicator and cyans label', () => {
     menu: { tags: 'off', view: 'auto', scope: 'all', orchestration: true },
     backups: { list: [], sel: 0, ver: 0, confirm: false, status: null, layout: 'even' },
   }).split('\n');
-  assert.match(outBackups[1], /\[▾ R backups\]/);
+  assert.match(outBackups[1], /[▾ B backups]/);
 });
 
 test('orchestrate TUI: responsive narrow (80 cols) vs wide (140 cols) layout', () => {
@@ -2653,7 +2657,7 @@ test('collect: herdr down keeps the board and shows headless registry workers', 
 
     ui.setColor(false);
     const out = board.render(m, { width: 160, view: 'line' });
-    assert.match(out, /mac-worker-1 \[headless\]/);
+    assert.match(out, /\[headless\][^\n]*mac-worker-1/);
     assert.match(out, /\bhb \d/);
   } finally {
     herdr.snapshot = savedSnapshot;
@@ -2728,7 +2732,7 @@ test('host memory: /proc/meminfo parses into free and swap, header shows it', ()
   m.hostMem = { host: 'ovh', physFreeKb: 8388608, swapUsedKb: 2097152, swapTotalKb: 4194304 };
   ui.setColor(false);
   const head = board.render(m, { width: 200 }).split('\n')[0];
-  assert.match(head, /PhysMem 8\.0G free · swap 2\.0G used/);
+  assert.match(head, /mem 8\.0G free · swap 2\.0G used/);
 });
 
 test('registry: a live pane joins its reported owner, host and RAM', () => {

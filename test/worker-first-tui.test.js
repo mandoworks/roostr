@@ -76,7 +76,8 @@ test('detail box shows the worker fields in worker language', () => {
   fs.writeFileSync(logFile, 'first line\nsecond line\nbuilding the viewer\n');
   const m = modelWith([worker({ logFile, session: 'sess-1', threadLink: 'https://t3.example/threads/1' })]);
   ui.setColor(false);
-  const out = board.render(m, { width: 140, height: 60, selected: 0, detail: true }).split('\n');
+  const i = board.visibleTree(m).findIndex((e) => e.row && e.row.paneId === 'worker-1');
+  const out = board.render(m, { width: 140, height: 60, selected: i, detail: true }).split('\n');
   const top = out.findIndex((l) => l.startsWith('── '));
   assert.ok(top > 0, 'detail box is open');
   const box = out.slice(top);

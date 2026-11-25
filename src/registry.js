@@ -18,6 +18,9 @@ const state = require('./state');
 
 const VALID_STATES = ['working', 'waiting-approval', 'idle', 'done', 'failed'];
 const VALID_MODES = ['headless', 'pane'];
+// Who a record is in the crew, and which orchestrator owns it. `head-honcho`
+// stays valid for records written before the orchestrator/worker split.
+const VALID_ROLES = ['orchestrator', 'worker', 'head-honcho'];
 
 // Directory env overrides, checked before the default ~/.roostr/ dir.
 const DIR_ENV_NAMES = ['ROOSTR_STATE_DIR', 'CREW_BOARD_STATE_DIR'];
@@ -27,12 +30,13 @@ const PATCH_FIELDS = [
   'state', 'task', 'session', 'rssKb', 'pid', 'command',
   'lastHeartbeat', 'updatedAt', 'archived', 'archivedAt',
   'hibernated', 'pendingApprovalId', 'threadLink', 'reapedAt', 'exitCode',
-  'resumeError', 'resumeWarning', 'resumedAt',
+  'resumeError', 'resumeWarning', 'resumedAt', 'note',
+  'role', 'parentId',
 ];
 
 // Every field of a worker record, in schema order.
 const RECORD_FIELDS = [
-  'id', 'owner', 'orchestrator', 'host', 'task', 'session', 'kind', 'pid',
+  'id', 'owner', 'orchestrator', 'role', 'parentId', 'host', 'task', 'session', 'kind', 'pid',
   'command', 'cwd', 'rssKb', 'state', 'mode', 'logFile', 'placement',
   'placementReason', 'model', 'effort', 'lastHeartbeat', 'startedAt',
   'updatedAt', 'archived', 'archivedAt', 'source',
@@ -46,8 +50,8 @@ const UNSAFE_TO_ARCHIVE = ['working', 'waiting-approval'];
 
 const USAGE = [
   'usage: roostr registry [--json]',
-  '       roostr registry register --id <id> [--owner <name>] [--task <text>] [--host <host>] [--state <state>] [--mode <headless|pane>] [--archived]',
-  '       roostr registry status --id <id> --state <state> [--task <text>] [--session <id>] [--rss-kb <n>] [--pid <n>] [--command <cmd>]',
+  '       roostr registry register --id <id> [--owner <name>] [--task <text>] [--host <host>] [--state <state>] [--mode <headless|pane>] [--role <orchestrator|worker>] [--parent <id>] [--archived]',
+  '       roostr registry status --id <id> --state <state> [--task <text>] [--session <id>] [--rss-kb <n>] [--pid <n>] [--command <cmd>] [--role <role>] [--parent <id>]',
   '       roostr registry archive <id>',
   '       roostr registry unarchive <id>',
   '       roostr registry token --label <label> [--role worker|resident-operator] [--host-scope ovh|mac]',
@@ -170,6 +174,13 @@ function assertMode(mode) {
   }
 }
 
+function assertRole(role) {
+  if (role === null || role === undefined) return;
+  if (!VALID_ROLES.includes(role)) {
+    throw new Error(`invalid role: ${String(role)} (expected ${VALID_ROLES.join(' | ')})`);
+  }
+}
+
 function assertArchived(archived) {
   if (archived === null || archived === undefined) return;
   if (typeof archived !== 'boolean') {
@@ -197,6 +208,7 @@ function normalizeRecord(payload, existing, now) {
   const mode = src.mode === undefined || src.mode === null ? 'headless' : src.mode;
   assertState(state);
   assertMode(mode);
+  assertRole(src.role);
   assertArchived(src.archived);
   const archived = src.archived === true;
 
@@ -213,6 +225,8 @@ function normalizeRecord(payload, existing, now) {
     exitCode: finiteInt(src.exitCode),
     owner: textOrNull(src.owner),
     orchestrator: textOrNull(src.orchestrator),
+    role: textOrNull(src.role),
+    parentId: textOrNull(src.parentId),
     host: textOrNull(src.host),
     task: textOrNull(src.task),
     session: textOrNull(src.session),
@@ -277,6 +291,9 @@ function updateStatus(id, patch = {}, options = {}) {
     if (field === 'state') {
       assertState(patch.state);
       next.state = patch.state;
+    } else if (field === 'role') {
+      assertRole(patch.role);
+      next.role = textOrNull(patch.role);
     } else if (field === 'archived') {
       assertArchived(patch.archived);
       next.archived = patch.archived === true;
@@ -545,6 +562,8 @@ function main(argv = [], deps = {}) {
         id: flags.id,
         owner: flags.owner,
         orchestrator: flags.orchestrator,
+        role: flags.role,
+        parentId: flags.parent,
         host: flags.host,
         task: flags.task,
         session: flags.session,
@@ -585,6 +604,8 @@ function main(argv = [], deps = {}) {
         pid: flags.pid,
         command: flags.command,
         rssKb: flags['rss-kb'],
+        role: flags.role,
+        parentId: flags.parent,
       });
       const record = updateStatus(flags.id, patch, options);
       if (!record) {

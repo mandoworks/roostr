@@ -31,8 +31,21 @@ const runner = require('../src/runner');
 const ingest = require('../web/lib/ingest');
 const { createSkillsBridge } = require('../dashboard/src/skills-bridge');
 
-const REPO = process.env.ROOSTR_SKILLS_REPO
-  || path.resolve(__dirname, '..', '..', '..', '..', 'skills-repo');
+// The checkout and a worktree sit at different depths, so walk up for the
+// shared skills repo instead of hardcoding one relative path.
+function findRepo() {
+  if (process.env.ROOSTR_SKILLS_REPO) return process.env.ROOSTR_SKILLS_REPO;
+  let dir = __dirname;
+  for (;;) {
+    const candidate = path.join(dir, 'skills-repo');
+    if (fs.existsSync(path.join(candidate, 'human-please', 'SKILL.md'))) return candidate;
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return path.join(os.homedir(), '.config', 'opencode', 'skills');
+}
+const REPO = findRepo();
 const URL = 'https://github.com/anthropics/skills.git#skills/brand-guidelines';
 const FROM_REPO = ['human-please', 'code-review'];
 
