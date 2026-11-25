@@ -883,7 +883,7 @@
       "kind": "feature",
       "brief": "docs/orchestration/tasks/pkg-p5-t3-mcp.md",
       "report": "docs/orchestration/reports/pkg-p5-t3-mcp.md",
-      "status": "pending",
+      "status": "working",
       "tool": "opencode",
       "effort": "low",
       "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
@@ -900,6 +900,31 @@
       ],
       "depends_on": [
         "pkg-p4-t3-remote-mac"
+      ]
+    },
+    {
+      "id": "pkg-p5-worker-context-menu",
+      "title": "Add a right-click worker menu with on-demand viewer panes",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p5-worker-context-menu.md",
+      "report": "docs/orchestration/reports/pkg-p5-worker-context-menu.md",
+      "status": "pending",
+      "tool": "opencode",
+      "effort": "medium",
+      "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash"
+      ],
+      "owns": [
+        "src/board/index.js",
+        "src/board/render.js",
+        "src/board/views.js",
+        "src/viewers/herdr.js",
+        "test/context-menu.test.js",
+        "docs/orchestration/reports/pkg-p5-worker-context-menu.md"
+      ],
+      "depends_on": [
+        "pkg-p5-worker-first-tui"
       ]
     }
   ]
