@@ -926,6 +926,73 @@
       "depends_on": [
         "pkg-p5-worker-first-tui"
       ]
+    },
+    {
+      "id": "pkg-p5-backup-restore",
+      "title": "Nightly encrypted DB backup and a restore command",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p5-backup-restore.md",
+      "report": "docs/orchestration/reports/pkg-p5-backup-restore.md",
+      "status": "pending",
+      "tool": "opencode",
+      "effort": "low",
+      "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash"
+      ],
+      "owns": [
+        "scripts/backup-web.sh",
+        "scripts/restore-web.sh",
+        "deploy/roostr-web-backup.service",
+        "deploy/roostr-web-backup.timer",
+        "web/README.md",
+        "test/backup-restore.test.js",
+        "docs/orchestration/reports/pkg-p5-backup-restore.md"
+      ],
+      "depends_on": []
+    },
+    {
+      "id": "pkg-p5-fold-race",
+      "title": "Make retention folding one atomic delete-returning statement",
+      "kind": "tooling",
+      "brief": "docs/orchestration/tasks/pkg-p5-fold-race.md",
+      "report": "docs/orchestration/reports/pkg-p5-fold-race.md",
+      "status": "pending",
+      "tool": "opencode",
+      "effort": "low",
+      "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash"
+      ],
+      "owns": [
+        "web/lib/retention.js",
+        "web/test/fold-race.test.js",
+        "docs/orchestration/reports/pkg-p5-fold-race.md"
+      ],
+      "depends_on": []
+    },
+    {
+      "id": "pkg-p5-web-limits",
+      "title": "Add public rate limits, response cache and host env",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p5-web-limits.md",
+      "report": "docs/orchestration/reports/pkg-p5-web-limits.md",
+      "status": "pending",
+      "tool": "opencode",
+      "effort": "low",
+      "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash"
+      ],
+      "owns": [
+        "web/lib/limits.js",
+        "web/lib/cache.js",
+        "web/server.js",
+        "web/README.md",
+        "web/test/limits.test.js",
+        "docs/orchestration/reports/pkg-p5-web-limits.md"
+      ],
+      "depends_on": []
     }
   ]
 }
