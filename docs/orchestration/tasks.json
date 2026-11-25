@@ -348,6 +348,29 @@
       "depends_on": [
         "pkg-p3-approval-policy"
       ]
+    },
+    {
+      "id": "pkg-p3-grill-contract-fix",
+      "title": "Fix the approval to Chicken-Grill escalation contract",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p3-grill-contract-fix.md",
+      "report": "docs/orchestration/reports/pkg-p3-grill-contract-fix.md",
+      "status": "pending",
+      "tool": "opencode",
+      "effort": "low",
+      "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash"
+      ],
+      "owns": [
+        "dashboard/src/approvals-bridge.js",
+        "dashboard/src/app.js",
+        "dashboard/test/approval-grill.test.js",
+        "docs/orchestration/reports/pkg-p3-grill-contract-fix.md"
+      ],
+      "depends_on": [
+        "pkg-p2-approvals-engine-and-web"
+      ]
     }
   ]
 }
