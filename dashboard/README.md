@@ -2,6 +2,15 @@
 
 Authenticated Passkey (WebAuthn) gate and Herdr pane control UI served under `/agents`.
 
+## Deployment layout (OVH)
+
+The dashboard runs from a deploy directory outside the repo:
+
+- `rsync -a --delete --exclude node_modules --exclude .git dashboard/ <deploy dir>/`
+- `systemctl --user restart roostr-dashboard.service`
+- The approval and registry bridges require the repo core, so the deploy parent needs a `src` symlink to the repo `src` (otherwise `src/approvals-bridge.js` fails with `Cannot find module '../../src/approvals'`).
+- `roostrd.service` must be active; the dashboard proxies approvals to it.
+
 ## Requirements
 
 - Node.js 20 or newer (CommonJS, no build step)
