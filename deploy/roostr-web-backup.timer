@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily roostr_web backup at 03:20
+
+[Timer]
+OnCalendar=*-*-* 03:20:00
+OnBootSec=15min
+Persistent=true
+Unit=roostr-web-backup.service
+
+[Install]
+WantedBy=timers.target
