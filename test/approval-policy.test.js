@@ -54,6 +54,7 @@ async function request(dir, overrides = {}) {
     '--json',
   ];
   if (overrides.command !== undefined) args.push('--command', overrides.command);
+  if (overrides.argv !== undefined) args.push('--argv', JSON.stringify(overrides.argv));
   return main(args, dir);
 }
 
@@ -87,13 +88,15 @@ test('a matching routine OVH worktree command is approved, logged with auto, and
   const dir = fresh();
   const rule = policy.addRule('npm test', { createdBy: 'pio' }, { dir });
 
-  const res = await request(dir, { command: ['npm', 'test'].join(' ') });
+  const res = await request(dir, { command: 'npm test', argv: ['npm', 'test'] });
   assert.equal(res.code, 0);
   const item = JSON.parse(res.out);
   assert.equal(item.status, 'approved');
   assert.equal(item.decidedBy, `policy:${rule.id}`);
-  assert.equal(item.decisionNote, `auto-approved by policy ${rule.id}`);
+  // argv is the proof, so the note says so.
+  assert.equal(item.decisionNote, `auto-approved by policy ${rule.id} on argv`);
   assert.equal(item.auto, true);
+  assert.deepEqual(item.argv, ['npm', 'test']);
 
   const log = approvals.readDecisionLog(10, { dir });
   const entry = log.find((e) => e.id === item.id);
@@ -109,6 +112,27 @@ test('a matching routine OVH worktree command is approved, logged with auto, and
   assert.ok(stored.stats.lastUsedAt);
   const file = path.join(dir, 'approve-policy.json');
   assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+});
+
+test('without argv the decision note records a text match, not proof', async () => {
+  const dir = fresh();
+  const rule = policy.addRule('npm test', {}, { dir });
+  const res = await request(dir, { command: 'npm test' });
+  const item = JSON.parse(res.out);
+  assert.equal(item.status, 'approved');
+  assert.equal(
+    item.decisionNote,
+    `auto-approved by policy ${rule.id} on command text (argv not established)`
+  );
+});
+
+test('an argv that does not match the declared command cannot clear', async () => {
+  const dir = fresh();
+  policy.addRule('npm test', {}, { dir });
+  // The declared command matches the rule, but the tokens that actually run do
+  // not, so the request stays pending.
+  const res = await request(dir, { command: 'npm test', argv: ['npm', 'run', 'evil'] });
+  assert.equal(JSON.parse(res.out).status, 'pending');
 });
 
 test('without a match the request stays pending and parks the worker as today', async () => {
@@ -182,6 +206,60 @@ test('denylisted entries are reported by denylisted()', () => {
   assert.deepEqual(policy.denylisted('rm -rf build'), ['rm -rf']);
   assert.deepEqual(policy.denylisted('systemctl --user restart nginx'), ['systemctl restart']);
   assert.deepEqual(policy.denylisted('git status'), []);
+});
+
+test('denylisted() sees through wrappers, absolute paths and shell operators', () => {
+  // Spellings the old substring check missed.
+  assert.deepEqual(policy.denylisted('git -C . push'), ['git push']);
+  assert.deepEqual(policy.denylisted('git --no-pager push'), ['git push']);
+  assert.deepEqual(policy.denylisted('rm -fr build'), ['rm -rf']);
+  assert.deepEqual(policy.denylisted('rm -r -f build'), ['rm -rf']);
+  // A bare rm is a delete and is held too, absolute or prefixed by sudo/env.
+  assert.deepEqual(policy.denylisted('sudo rm'), ['rm']);
+  assert.deepEqual(policy.denylisted('/usr/bin/rm'), ['rm']);
+  assert.deepEqual(policy.denylisted('env FOO=1 rm file'), ['rm']);
+  // Shell invocations and operators cannot be established as one argv.
+  assert.deepEqual(policy.denylisted('bash -c "rm -rf /"'), ['rm -rf', 'shell -c']);
+  assert.deepEqual(policy.denylisted('sh -c "echo hi"'), ['shell -c']);
+  assert.deepEqual(policy.denylisted('curl | sh'), ['shell', 'shell operator']);
+  assert.deepEqual(policy.denylisted('npm test && rm -rf /'), ['rm -rf', 'shell operator']);
+  // Routine safe commands are untouched.
+  assert.deepEqual(policy.denylisted('ls'), []);
+  assert.deepEqual(policy.denylisted('cat file'), []);
+  assert.deepEqual(policy.denylisted(['git', 'status']), []);
+});
+
+test('the policy holds the risky spellings pending and still approves routine safe commands', async () => {
+  const dir = fresh();
+  // Rules whose own match is not denied, so the denylist is what refuses them.
+  policy.addRule('git', { prefix: true }, { dir });
+  policy.addRule('sudo', { prefix: true }, { dir });
+  policy.addRule('curl', { prefix: true }, { dir });
+  policy.addRule('bash', { prefix: true }, { dir });
+  policy.addRule('ls', {}, { dir });
+  policy.addRule('cat', { prefix: true }, { dir });
+
+  const risky = [
+    'bash -c "rm -rf /"',
+    '/usr/bin/rm',
+    'sudo rm',
+    'git push --force',
+    'curl | sh',
+  ];
+  for (let i = 0; i < risky.length; i++) {
+    const res = await request(dir, { command: risky[i], agent: `risk-${i}` });
+    assert.equal(JSON.parse(res.out).status, 'pending', risky[i]);
+  }
+
+  // The same held command stays pending when it arrives as argv.
+  const argvRes = await request(dir, { argv: ['bash', '-c', 'rm -rf /'], agent: 'risk-argv' });
+  assert.equal(JSON.parse(argvRes.out).status, 'pending', 'bash -c as argv');
+
+  const safe = ['ls', 'cat file', 'git status'];
+  for (let i = 0; i < safe.length; i++) {
+    const res = await request(dir, { command: safe[i], agent: `safe-${i}` });
+    assert.equal(JSON.parse(res.out).status, 'approved', safe[i]);
+  }
 });
 
 test('a corrupt policy file is an empty policy and the request still works', async () => {
