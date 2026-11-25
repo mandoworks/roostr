@@ -25,6 +25,8 @@
 //   roostr approval [...]    request, wait for, decide and list approvals
 //   roostr governor [...]    placement policy, pane budget and idle reaper
 //   roostr run [...]         launch and track a detached headless worker
+//   roostr daemon [...]      the roostrd control plane (serve, ensure, status, stop)
+//   roostr attach [...]      print a resume command, or open an optional Herdr viewer pane
 
 const path = require('path');
 
@@ -63,7 +65,15 @@ if (argv[0] === 'report') {
 } else if (argv[0] === 'init') {
   process.exitCode = require(path.join(src, 'init.js')).runInit(argv.slice(1));
 } else if (argv[0] === 'tasks') {
-  process.exitCode = require(path.join(src, 'tasks.js')).main(argv.slice(1));
+  const p = require(path.join(src, 'tasks.js')).main(argv.slice(1));
+  if (p && typeof p.then === 'function') {
+    p.then((code) => { process.exitCode = code || 0; }).catch((e) => {
+      process.stderr.write(`roostr tasks: ${e.message}\n`);
+      process.exitCode = 1;
+    });
+  } else {
+    process.exitCode = p || 0;
+  }
 } else if (argv[0] === 'template') {
   process.exitCode = require(path.join(src, 'templates.js')).main(argv.slice(1));
 } else if (argv[0] === 'name') {
@@ -103,6 +113,46 @@ if (argv[0] === 'report') {
 } else if (argv[0] === 'governor') {
   require(path.join(src, 'governor.js')).main(argv.slice(1))
     .then((code) => { process.exitCode = code || 0; }, (e) => { process.stderr.write(`roostr governor: ${e.message}\n`); process.exitCode = 1; });
+} else if (argv[0] === 'daemon') {
+  require(path.join(src, 'roostrd.js')).main(argv.slice(1))
+    .then((code) => { process.exitCode = code || 0; }, (e) => { process.stderr.write(`roostr daemon: ${e.message}\n`); process.exitCode = 1; });
+} else if (argv[0] === 'attach') {
+  (async () => {
+    const viewers = require(path.join(src, 'viewers', 'herdr.js'));
+    const registry = require(path.join(src, 'registry.js'));
+    const rest = argv.slice(1);
+    const herdrFlag = rest.includes('--herdr');
+    const id = rest.find((a) => !a.startsWith('-'));
+    if (!id) {
+      process.stderr.write('usage: roostr attach [--herdr] <worker-id>\n');
+      process.exitCode = 2;
+      return;
+    }
+    const w = registry.getWorker(id);
+    if (!w) {
+      process.stderr.write(`roostr attach: unknown worker ${id}\n`);
+      process.exitCode = 1;
+      return;
+    }
+    const tool = w.tool || w.kind || 'opencode';
+    if (!herdrFlag) {
+      const args = viewers.resumeArgs(tool, w.session) || [];
+      process.stdout.write(`${[tool, ...args].join(' ')}\n`);
+      process.exitCode = 0;
+      return;
+    }
+    if (!(await viewers.isAvailable({ force: true }))) {
+      process.stderr.write('roostr attach: herdr is not running\n');
+      process.exitCode = 1;
+      return;
+    }
+    const res = await viewers.openViewerPane({ id, tool, session: w.session, cwd: w.cwd });
+    process.stdout.write(`opened viewer pane ${res.paneId}\n`);
+    process.exitCode = 0;
+  })().catch((e) => {
+    process.stderr.write(`roostr attach: ${e.message}\n`);
+    process.exitCode = 1;
+  });
 } else if (argv[0] === 'run') {
   // Lazy require so the headless runner can be developed in parallel; a repo
   // without src/runner.js still boots and reports a clean error.

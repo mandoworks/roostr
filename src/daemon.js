@@ -502,26 +502,62 @@ async function executePlan(plan, crewConfig, options = {}) {
       spawned: false,
     };
 
-    // Real spawning via herdr when provided
-    if (options.spawn && options.herdr) {
-      try {
-        const basePane = options.basePane || 'root';
-        const newPane = await options.herdr.splitPane(basePane, 'right', assignedWorktree);
-        await options.herdr.startAgent(t.id, assignedTool, newPane, ['--model', assignedModel]);
-        await options.herdr.renamePane(newPane, t.title);
-        dispatch.pane = newPane;
-        dispatch.spawned = true;
-      } catch (err) {
-        dispatch.spawned = false;
-        dispatch.spawnError = err.message;
-        escalations.push({
-          id: `spawn-err-${t.id}`,
-          type: 'spawn_error',
-          severity: 'routine',
-          taskId: t.id,
-          reason: err.message,
-          at: new Date().toISOString(),
-        });
+    // Real spawning. Headless via runner.spawnHeadless is the default; a
+    // caller that still passes a herdr viewer gets the legacy pane path.
+    if (options.spawn) {
+      if (options.herdr) {
+        try {
+          const basePane = options.basePane || 'root';
+          const newPane = await options.herdr.splitPane(basePane, 'right', assignedWorktree);
+          await options.herdr.startAgent(t.id, assignedTool, newPane, ['--model', assignedModel]);
+          await options.herdr.renamePane(newPane, t.title);
+          dispatch.pane = newPane;
+          dispatch.spawned = true;
+        } catch (err) {
+          dispatch.spawned = false;
+          dispatch.spawnError = err.message;
+          escalations.push({
+            id: `spawn-err-${t.id}`,
+            type: 'spawn_error',
+            severity: 'routine',
+            taskId: t.id,
+            reason: err.message,
+            at: new Date().toISOString(),
+          });
+        }
+      } else {
+        const spawnHeadless = options.spawnHeadless || require('./runner').spawnHeadless;
+        try {
+          const out = await spawnHeadless({
+            id: t.id,
+            kind: assignedTool,
+            task: t.title,
+            cwd: assignedWorktree,
+            model: assignedModel,
+            effort: assignedEffort,
+            owner: options.owner || null,
+            orchestrator: options.orchestratorName
+              || (crewConfig && crewConfig.orchestratorName)
+              || 'head-honcho',
+            registryFile: options.registryFile,
+            logsDir: options.logsDir,
+          }, options.spawnDeps || {});
+          if (!out || out.error) throw new Error((out && out.error) || 'headless spawn failed');
+          dispatch.pane = out.id;
+          dispatch.worker = out;
+          dispatch.spawned = true;
+        } catch (err) {
+          dispatch.spawned = false;
+          dispatch.spawnError = err.message;
+          escalations.push({
+            id: `spawn-err-${t.id}`,
+            type: 'spawn_error',
+            severity: 'routine',
+            taskId: t.id,
+            reason: err.message,
+            at: new Date().toISOString(),
+          });
+        }
       }
     }
 
@@ -644,6 +680,13 @@ function deliverWakes(dState, options = {}) {
   }
 
   let holdReport = null;
+  // The hold manifest names the lead orchestrator from configuration. The
+  // legacy `holdReportForRoman` field is kept only for callers written before
+  // the orchestrator name became configurable.
+  const orchestratorName = options.orchestratorName
+    || (options.crewConfig && options.crewConfig.orchestratorName)
+    || 'head-honcho';
+  let holdReportForOrchestrator = null;
   let holdReportForRoman = null;
   if (held.length > 0) {
     holdReport = {
@@ -653,6 +696,12 @@ function deliverWakes(dState, options = {}) {
       heldCount: held.length,
       items: held,
       at: new Date(now).toISOString(),
+    };
+    holdReportForOrchestrator = {
+      recipient: orchestratorName,
+      reason: `daily wake cap reached (${MAX_WAKES_PER_DAY})`,
+      heldCount: held.length,
+      items: held,
     };
     holdReportForRoman = {
       recipient: 'roman',
@@ -673,6 +722,7 @@ function deliverWakes(dState, options = {}) {
     delivered,
     held,
     holdReport,
+    holdReportForOrchestrator,
     holdReportForRoman,
     wakeCount: {
       perEvent: dState.wakes.perEventCount,

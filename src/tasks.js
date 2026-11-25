@@ -9,13 +9,21 @@
 
 const fs = require('fs');
 const path = require('path');
+const { execFile } = require('child_process');
 const advisor = require('./advisor');
 const config = require('./config');
 const crewfile = require('./crewfile');
+const state = require('./state');
+const runner = require('./runner');
+const ledger = require('./ledger');
 
 const TASK_FILE = path.join('docs', 'orchestration', 'tasks.json');
 const STATUSES = ['pending', 'working', 'done', 'blocked'];
-const USAGE = 'usage: roostr tasks [--file <path>] [--crew <file>] [--json]';
+const USAGE = [
+  'usage: roostr tasks [--file <path>] [--crew <file>] [--json]',
+  '       roostr tasks dispatch [--file <path>] [--root <dir>] [--dry-run] [--json]',
+  '       roostr tasks verify <task-id> [--file <path>] [--json]',
+].join('\n');
 
 function text(v, max = 200) {
   return typeof v === 'string' ? v.replace(/[\x00-\x1f\x7f-\x9f]/g, '').trim().slice(0, max) : '';
@@ -188,7 +196,245 @@ function flagValue(args, name) {
   return i >= 0 && i + 1 < args.length ? args[i + 1] : null;
 }
 
+// -----------------------------------------------------------------------------
+// Self-driving dispatch and the `owns` gate
+// -----------------------------------------------------------------------------
+
+// Run a program with an argv array (never a shell) and resolve with a small
+// result object so callers do not have to branch on an Error.
+function execFileP(file, args, options = {}) {
+  return new Promise((resolve) => {
+    execFile(file, args, { maxBuffer: 8 * 1024 * 1024, ...options }, (err, stdout, stderr) => {
+      resolve({
+        code: err ? (typeof err.code === 'number' ? err.code : 1) : 0,
+        stdout: stdout || '',
+        stderr: stderr || '',
+        error: err || null,
+      });
+    });
+  });
+}
+
+function splitLines(text) {
+  return String(text || '').split('\n').map((s) => s.trim()).filter(Boolean);
+}
+
+function normalizeOwn(p) {
+  return String(p).replace(/^\.\//, '').replace(/\/+$/, '');
+}
+
+// The owns gate: every changed path must be one the task declared it owns.
+// A task that edits anything else is blocked before it can be marked done.
+function checkOwns(changed = [], owns = []) {
+  const owned = new Set((owns || []).map(normalizeOwn));
+  const offenders = [];
+  for (const f of changed) {
+    const rel = normalizeOwn(f);
+    if (!rel) continue;
+    if (!owned.has(rel)) offenders.push(rel);
+  }
+  return { ok: offenders.length === 0, offenders };
+}
+
+// Vendored dependency trees and symlinked artifacts are environment noise, not
+// worker edits, so they never fail the owns gate.
+function isVendoredArtifact(rel) {
+  return /(^|\/)node_modules(\/|$)/.test(String(rel));
+}
+
+function isSymlink(rel, cwd) {
+  try {
+    return fs.lstatSync(path.join(cwd, rel)).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+// Every path this worktree touched: tracked changes against HEAD plus untracked
+// files a worker added. `git diff --name-only` alone misses new files.
+async function changedFiles(cmd, cwd) {
+  const out = new Set();
+  const head = await cmd('git', ['diff', '--name-only', 'HEAD'], { cwd });
+  if (head.code === 0) {
+    for (const f of splitLines(head.stdout)) out.add(f);
+  } else {
+    const plain = await cmd('git', ['diff', '--name-only'], { cwd });
+    if (plain.code === 0) for (const f of splitLines(plain.stdout)) out.add(f);
+  }
+  const untracked = await cmd('git', ['ls-files', '--others', '--exclude-standard'], { cwd });
+  if (untracked.code === 0) for (const f of splitLines(untracked.stdout)) out.add(f);
+  return [...out].filter((f) => !isVendoredArtifact(f) && !isSymlink(f, cwd));
+}
+
+function markTaskStatus(raw, id, status) {
+  if (!raw || !Array.isArray(raw.tasks)) return false;
+  const t = raw.tasks.find((x) => x && x.id === id);
+  if (!t) return false;
+  t.status = status;
+  return true;
+}
+
+function formatDispatch(r) {
+  if (r.action === 'would-dispatch') return `would dispatch ${r.id} -> ${r.worktree} (branch ${r.branch})`;
+  if (r.action === 'dispatched') {
+    const pid = r.worker && r.worker.pid ? ` pid=${r.worker.pid}` : '';
+    return `dispatched ${r.id} -> ${r.worktree}${pid}`;
+  }
+  return `failed ${r.id}: ${r.error}`;
+}
+
+// Find every pending task whose dependencies are done, cut a worktree for it,
+// and launch a headless worker there. `--dry-run` prints the plan and touches
+// nothing.
+async function dispatch(argv = [], deps = {}) {
+  const stdout = deps.stdout || process.stdout;
+  const stderr = deps.stderr || process.stderr;
+  const json = argv.includes('--json');
+  const dryRun = argv.includes('--dry-run') || deps.dryRun === true;
+  const file = flagValue(argv, '--file') || deps.file || taskFile();
+  const root = flagValue(argv, '--root') || deps.root || path.join(process.cwd(), '.worktrees');
+  const cwd = deps.cwd || process.cwd();
+  const cmd = deps.execFile || execFileP;
+  const spawnHeadless = deps.spawnHeadless || runner.spawnHeadless;
+
+  let raw;
+  try {
+    raw = load(file);
+  } catch (e) {
+    stderr.write(`roostr tasks: ${e.message}\n`);
+    return 1;
+  }
+  const checked = validate(raw);
+  if (checked.errors.length) {
+    for (const e of checked.errors) stderr.write(`roostr tasks: ${e}\n`);
+    return 2;
+  }
+
+  const done = new Set(checked.tasks.filter((t) => t.status === 'done').map((t) => t.id));
+  const ready = checked.tasks.filter((t) => t.status === 'pending' && (t.depends_on || []).every((d) => done.has(d)));
+
+  const results = [];
+  for (const t of ready) {
+    const worktree = path.join(root, t.id);
+    const branch = `crew/${t.id}`;
+    if (dryRun) {
+      results.push({ id: t.id, action: 'would-dispatch', worktree, branch });
+      continue;
+    }
+    let worker = null;
+    let error = null;
+    try {
+      const wt = await cmd('git', ['worktree', 'add', worktree, '-b', branch], { cwd });
+      if (wt.code !== 0) {
+        error = (wt.stderr || wt.stdout || 'git worktree add failed').trim();
+      } else {
+        const out = await spawnHeadless({
+          id: t.id,
+          kind: t.tool || 'opencode',
+          task: t.title,
+          cwd: worktree,
+          model: t.model || null,
+          effort: t.effort || null,
+          owner: deps.owner || null,
+          orchestrator: deps.orchestrator || 'head-honcho',
+          registryFile: deps.registryFile,
+          logsDir: deps.logsDir,
+        }, deps.spawnDeps || {});
+        if (out && out.error) error = out.error;
+        else worker = out;
+      }
+    } catch (e) {
+      error = e.message;
+    }
+    if (error) {
+      results.push({ id: t.id, action: 'failed', worktree, branch, error });
+    } else {
+      markTaskStatus(raw, t.id, 'working');
+      results.push({ id: t.id, action: 'dispatched', worktree, branch, worker });
+    }
+  }
+
+  if (!dryRun && results.some((r) => r.action === 'dispatched')) {
+    try {
+      state.writeJson(file, raw);
+    } catch (e) {
+      stderr.write(`roostr tasks: could not update ${file}: ${e.message}\n`);
+    }
+  }
+
+  if (json) {
+    stdout.write(JSON.stringify({ dispatched: results.filter((r) => r.action === 'dispatched').length, results }, null, 2) + '\n');
+  } else if (results.length === 0) {
+    stdout.write('no pending tasks are ready (nothing pending, or dependencies unfinished)\n');
+  } else {
+    for (const r of results) stdout.write(formatDispatch(r) + '\n');
+  }
+  return results.some((r) => r.action === 'failed') ? 1 : 0;
+}
+
+// Verify one task: its diff must stay inside its owns, then the repo's
+// verify.sh runs with HERDR_ENV unset. The outcome is appended to the ledger.
+async function verifyTask(argv = [], deps = {}) {
+  const stdout = deps.stdout || process.stdout;
+  const stderr = deps.stderr || process.stderr;
+  const json = argv.includes('--json');
+  const id = argv.find((a) => !a.startsWith('-'));
+  if (!id) {
+    stderr.write('usage: roostr tasks verify <task-id> [--file <path>] [--json]\n');
+    return 2;
+  }
+  const file = flagValue(argv, '--file') || deps.file || taskFile();
+  const cwd = deps.cwd || process.cwd();
+  const cmd = deps.execFile || execFileP;
+  const ledgerAppend = deps.ledgerAppend || ((entry) => ledger.append(entry, deps.ledgerFile));
+
+  let raw;
+  try {
+    raw = load(file);
+  } catch (e) {
+    stderr.write(`roostr tasks: ${e.message}\n`);
+    return 1;
+  }
+  const task = validate(raw).tasks.find((t) => t.id === id);
+  if (!task) {
+    stderr.write(`roostr tasks: unknown task ${id}\n`);
+    return 2;
+  }
+
+  const changed = await changedFiles(cmd, cwd);
+  const gate = checkOwns(changed, task.owns);
+  const at = new Date().toISOString();
+
+  if (!gate.ok) {
+    if (json) {
+      stdout.write(JSON.stringify({ task: id, result: 'blocked', gate: 'owns', offenders: gate.offenders }, null, 2) + '\n');
+    } else {
+      stdout.write(`owns gate failed for ${id}: ${gate.offenders.length} changed file(s) outside owns\n`);
+      for (const f of gate.offenders) stdout.write(`  unowned: ${f}\n`);
+    }
+    ledgerAppend({ at, event: 'verify', task: id, result: 'blocked', gate: 'owns', offenders: gate.offenders });
+    return 1;
+  }
+
+  const run = await cmd('env', ['-u', 'HERDR_ENV', './verify.sh'], { cwd, timeout: deps.verifyTimeoutMs || 10 * 60 * 1000 });
+  const result = run.code === 0 ? 'pass' : 'fail';
+  ledgerAppend({ at, event: 'verify', task: id, result, gate: 'ok', changed: changed.length, exitCode: run.code });
+
+  if (json) {
+    stdout.write(JSON.stringify({ task: id, result, gate: 'ok', changed: changed.length, exitCode: run.code }, null, 2) + '\n');
+  } else if (run.code === 0) {
+    stdout.write(`verify ${id}: pass (${changed.length} changed file(s), all owned)\n`);
+  } else {
+    stdout.write(`verify ${id}: fail (verify.sh exit ${run.code})\n`);
+    if (run.stdout) stdout.write(run.stdout.slice(-4000));
+  }
+  return run.code === 0 ? 0 : 1;
+}
+
 function main(argv = []) {
+  const sub = argv[0];
+  if (sub === 'dispatch') return dispatch(argv.slice(1));
+  if (sub === 'verify') return verifyTask(argv.slice(1));
   if (argv.includes('-h') || argv.includes('--help')) {
     process.stdout.write(`${USAGE}\n`);
     return 0;
@@ -218,4 +464,7 @@ function main(argv = []) {
   return 0;
 }
 
-module.exports = { TASK_FILE, STATUSES, USAGE, taskFile, load, validate, applyOverrides, enrich, formatTable, flagValue, main };
+module.exports = {
+  TASK_FILE, STATUSES, USAGE, taskFile, load, validate, applyOverrides, enrich, formatTable, flagValue, main,
+  execFileP, normalizeOwn, checkOwns, changedFiles, dispatch, verifyTask,
+};
