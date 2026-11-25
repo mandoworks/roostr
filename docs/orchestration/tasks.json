@@ -547,7 +547,7 @@
       "kind": "feature",
       "brief": "docs/orchestration/tasks/pkg-p4-row-detail.md",
       "report": "docs/orchestration/reports/pkg-p4-row-detail.md",
-      "status": "pending",
+      "status": "done",
       "tool": "opencode",
       "effort": "low",
       "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
@@ -650,7 +650,7 @@
       "kind": "feature",
       "brief": "docs/orchestration/tasks/pkg-p4-skill-index.md",
       "report": "docs/orchestration/reports/pkg-p4-skill-index.md",
-      "status": "working",
+      "status": "done",
       "tool": "opencode",
       "effort": "medium",
       "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
@@ -669,6 +669,34 @@
       ],
       "depends_on": [
         "pkg-p3-t3-backend-adapter"
+      ]
+    },
+    {
+      "id": "pkg-p4-skill-library",
+      "title": "Add the managed skill library, review queue and GUI management",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p4-skill-library.md",
+      "report": "docs/orchestration/reports/pkg-p4-skill-library.md",
+      "status": "pending",
+      "tool": "opencode",
+      "effort": "medium",
+      "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash"
+      ],
+      "owns": [
+        "src/skill-library.js",
+        "src/skills-index.js",
+        "dashboard/src/skills-bridge.js",
+        "dashboard/src/app.js",
+        "dashboard/public/control/app.js",
+        "dashboard/public/control/index.html",
+        "bin/roostr",
+        "test/skill-library.test.js",
+        "docs/orchestration/reports/pkg-p4-skill-library.md"
+      ],
+      "depends_on": [
+        "pkg-p4-skill-index"
       ]
     }
   ]
