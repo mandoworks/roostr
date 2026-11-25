@@ -888,6 +888,8 @@ function optionsLines(model, menu, width = 100, metric = 'tokens') {
   lines.push(field('layout (v)', C.text(`${viewMode}  ${C.dim('(cycle: auto ▸ line ▸ wrap ▸ cards)')}`)));
   lines.push(field('scope (s)', C.text(`${scopeMode}  ${C.dim('(cycle: here ▸ all)')}`)));
   lines.push(field('metric ($)', C.text(`${metric}  ${C.dim('(cycle: tokens ▸ cost)')}`)));
+  const paneMode = menu ? menu.panes : 'hide';
+  lines.push(field('herdr panes (p)', C.text(`${paneMode}  ${C.dim('(cycle: hide ▸ show legacy pane rows)')}`)));
   const budgetStr = model.dailyBudget ? _model.fmtCost(model.dailyBudget) : 'none';
   const spendStr = ts ? _model.fmtCost(ts.total) : (model.rows.some((r) => r.cost.v !== null) ? _model.fmtCost(model.rows.reduce((acc, r) => acc + (r.cost.v || 0), 0)) : 'none');
   lines.push(field('daily budget', C.text(`${budgetStr}  ${C.dim(`(spent: ${spendStr})`)}`)));
@@ -2446,6 +2448,7 @@ const CONTEXT_ITEMS = [
   { key: 'y', action: 'copy-id', label: 'Copy id' },
   { key: 'a', action: 'approvals', label: 'Approvals' },
   { key: 'k', action: 'kill', label: 'Kill' },
+  { key: 'c', action: 'close-pane', label: 'Close pane', needsPane: true },
 ];
 
 // The read half of a kill check: a record owns a pid and the exact command it
@@ -2498,10 +2501,12 @@ function contextMenuLines(menu, model, width, target = null) {
     let disabled = null;
     if (item.action === 'kill' && !killState.ok) disabled = killState.reason;
     else if (item.needsSession && !(row && row.session)) disabled = 'no session to resume';
+    else if (item.needsPane && !(row && row.mode === 'pane')) disabled = 'not a Herdr pane';
+    else if (item.action === 'close-pane' && model && model.herdrOnline === false) disabled = 'Herdr is offline';
     const text = `[${item.key}] ${item.label}${disabled ? ` · ${disabled}` : ''}`;
     const y = lines.length;
     lines.push(disabled ? C.dim(`  ${text}`) : `  ${C.text(text)}`);
-    hits.push({ action: `ctx:${item.action}`, index: menu && menu.index, y, x0: 0, x1: Math.max(0, width - 1), disabled: Boolean(disabled) });
+    hits.push({ action: `ctx:${item.action}`, index: menu && menu.index, y, x0: 0, x1: Math.max(0, width - 1), disabled: Boolean(disabled), text: disabled || item.label });
   }
   lines.push(C.dim('  esc close'));
   return { lines, hits };

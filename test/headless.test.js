@@ -65,7 +65,7 @@ function manifestVersion() {
 }
 
 test('headless: --json --all prints an envelope with every pane', (t) => {
-  const r = run(['--json', '--all']);
+  const r = run(['--json', '--all', '--panes', 'show']);
   assert.equal(r.status, 0, r.stderr);
   const data = JSON.parse(r.stdout);
 
@@ -92,7 +92,7 @@ test('headless: --json --all prints an envelope with every pane', (t) => {
 });
 
 test('headless: --once --all draws the named panes', () => {
-  const r = run(['--once', '--all']);
+  const r = run(['--once', '--all', '--panes', 'show']);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /example-app/);
   assert.match(r.stdout, /api-worker/);

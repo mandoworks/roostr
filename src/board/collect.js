@@ -268,7 +268,7 @@ async function collect(opts, mem) {
   const loadedConfig = config.loadConfig();
   const model = _model.buildModel({
     snap, agents, screens, reports, events, rss, crewFor, mem, now, budget: opts.budget, trust, tagScope: opts.tagScope,
-    registry: registryRows, hostMem: readHostMem(), herdrOnline, sort: opts.sort, showArchived: Boolean(opts.showArchived),
+    registry: registryRows, hostMem: readHostMem(), herdrOnline, sort: opts.sort, showArchived: Boolean(opts.showArchived), hidePanes: opts.panes !== 'show',
     headName: loadedConfig.config.headName, headNames: config.HEAD_NAMES.map((h) => h.name),
     taskTitles: _model.loadTaskTitles([process.cwd(), opts.planDir]),
   });

@@ -844,6 +844,7 @@ function render(model, {
     C.red(`◼ ${count('blocked')} blocked`),
     C.cyan(`✓ ${count('done')} done`),
     spend,
+    model.hiddenPanes ? C.dim(`${model.hiddenPanes} panes hidden · p show`) : '',
     C.dim('? unknown  ≥ since board saw it  tinted = read from screen'),
   ].filter(Boolean).join('  ');
   if (ui.strWidth(foot) > width) {
@@ -854,6 +855,7 @@ function render(model, {
       C.red(`◼ ${count('blocked')}`),
       C.cyan(`✓ ${count('done')}`),
       spend,
+      model.hiddenPanes ? C.dim(`${model.hiddenPanes} panes · p`) : '',
       C.dim('? unknown  ≥ lower bound'),
     ].filter(Boolean).join('  ');
   }

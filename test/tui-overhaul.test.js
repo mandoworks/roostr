@@ -277,3 +277,39 @@ test('registry persists the role and parent it is given', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('panes: legacy Herdr rows are hidden unless asked for and counted', () => {
+  const snap = {
+    workspaces: [{ workspace_id: 'w1', label: 'app' }],
+    panes: [{ pane_id: 'w1:p1', workspace_id: 'w1', label: 'old pane' }],
+    agents: [{ pane_id: 'w1:p1', workspace_id: 'w1', agent: 'claude', agent_status: 'working' }],
+  };
+  const m = board.buildModel({
+    snap, agents: snap.agents, mem: { tags: {}, status: {} }, now: NOW, hidePanes: true,
+  });
+  assert.equal(m.rows.some((r) => r.mode === 'pane'), false);
+  assert.equal(m.hiddenPanes, 1);
+  ui.setColor(false);
+  assert.match(board.render(m, { width: 220 }), /1 panes hidden · p show/);
+  const shown = board.buildModel({
+    snap, agents: snap.agents, mem: { tags: {}, status: {} }, now: NOW, hidePanes: false,
+  });
+  assert.equal(shown.rows.some((r) => r.mode === 'pane'), true);
+  assert.equal(shown.hiddenPanes, 0);
+});
+
+test('panes: the menu offers Close pane only on a live Herdr row', () => {
+  const headless = registryRow({ id: 'worker-1' });
+  const pane = {
+    paneId: 'w1:p1', name: 'old', mode: 'pane', paneIdOnly: true, session: 'sess-1',
+    status: 'working', pid: 1, command: 'claude', hibernated: false,
+  };
+  const off = board.contextMenuLines({ index: 0 }, { rows: [headless], herdrOnline: true }, 80, headless);
+  const offItem = off.lines.join('\n').match(/\[c\] Close pane · (.*)/);
+  assert.equal(offItem[1], 'not a Herdr pane');
+  const on = board.contextMenuLines({ index: 0 }, { rows: [pane], herdrOnline: true }, 80, pane);
+  assert.ok(on.lines.join('\n').includes('[c] Close pane'));
+  assert.equal(on.hits.find((h) => h.action === 'ctx:close-pane').disabled, false);
+  const offline = board.contextMenuLines({ index: 0 }, { rows: [pane], herdrOnline: false }, 80, pane);
+  assert.equal(offline.hits.find((h) => h.action === 'ctx:close-pane').disabled, true);
+});

@@ -140,6 +140,7 @@ options:
   --all                   show every workspace and archived rows (default)
   --here                  only show the workspace the board runs in
   --archived              also show archived rows (h toggles them in the TUI)
+  --panes hide|show       legacy Herdr pane rows, hidden by default (p in options)
   --provider <name|off>   whose usage bars show, or off to hide them
   --subview <name|all>    sub-view inside the active provider, or all
   --interval <seconds>    refresh period, at least 2 (default 3)
@@ -160,7 +161,7 @@ function parseArgs(argv) {
   const o = {
     workspace: null, scope: 'all', crew: null, budget: null, tags: process.env.CREW_BOARD_TAGS || null, tagScope: null, view: 'auto',
     provider: null, subview: null, interval: 3, once: false, json: false, jsonRows: false, set: new Set(process.env.CREW_BOARD_TAGS ? ['tags'] : []),
-    sort: null, showArchived: false,
+    sort: null, showArchived: false, panes: process.env.ROOSTR_BOARD_PANES === 'show' ? 'show' : 'hide',
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -170,7 +171,8 @@ function parseArgs(argv) {
       return v;
     };
     if (a !== '--crew' && a.startsWith('--')) o.set.add(a.slice(2));
-    if (a === '--workspace') o.workspace = val();
+    if (a === '--panes') o.panes = val();
+    else if (a === '--workspace') o.workspace = val();
     else if (a === '--here') o.scope = 'here';
     else if (a === '--all') { o.scope = 'all'; o.showArchived = true; }
     else if (a === '--archived') o.showArchived = true;
@@ -207,6 +209,7 @@ function parseArgs(argv) {
     else throw new Error(`unknown option ${a}`);
   }
   if (o.tags && !_render.TAG_MODES.includes(o.tags)) throw new Error('tags must be tokens, label, metadata or off');
+  if (o.panes !== 'hide' && o.panes !== 'show') throw new Error('panes must be hide or show');
   return o;
 }
 
@@ -498,6 +501,22 @@ function runLive(opts) {
     tick();
   };
 
+  // Close a legacy Herdr pane. The pane is the agent, so this ends that worker;
+  // a headless row has no pane to close.
+  const closeSelectedPane = async () => {
+    const row = selectedRow();
+    if (!row) return flash('no worker selected');
+    if (row.mode !== 'pane') return flash('not a Herdr pane; kill it instead', 3500);
+    if (!(await herdr.isAvailable())) return flash('Herdr is not available', 3500);
+    try {
+      await herdr.closePane(row.paneId);
+      flash(`closed pane ${row.paneId}`, 3000);
+    } catch (e) {
+      flash(`close failed: ${(e && e.message ? e.message : String(e)).split('\n')[0]}`, 4000);
+    }
+    tick();
+  };
+
   const runContextAction = (action) => {
     const row = selectedRow();
     if (!row && action !== 'approvals') {
@@ -512,6 +531,7 @@ function runLive(opts) {
     else if (action === 'copy-id') act('copy-id');
     else if (action === 'approvals') toggleApprovals();
     else if (action === 'kill') killSelected();
+    else if (action === 'close-pane') closeSelectedPane();
     draw();
   };
 
@@ -873,6 +893,7 @@ function runLive(opts) {
   const act = (action) => {
     const row = selectedRow();
     if (action === 'tags') remember('tags', cycle(_render.TAG_MODES, opts.tags || 'label'));
+    else if (action === 'panes') remember('panes', cycle(['hide', 'show'], opts.panes || 'hide'));
     else if (action === 'view') remember('view', cycle(_render.VIEWS, opts.view));
     else if (action === 'provider') {
       const all = _views.providers(model && model.limits);
@@ -1065,7 +1086,7 @@ function runLive(opts) {
     if (contextMenu) {
       if (k === '\x03') return quit();
       if (k === '\x1b' || k === 'q') { contextMenu = null; draw(); return; }
-      const map = { o: 'open-viewer', t: 'tail-log', r: 'copy-resume', y: 'copy-id', a: 'approvals', k: 'kill' };
+      const map = { o: 'open-viewer', t: 'tail-log', r: 'copy-resume', y: 'copy-id', a: 'approvals', k: 'kill', c: 'close-pane' };
       const hit = map[k];
       if (hit) { runContextAction(hit); return; }
       draw();
@@ -1229,6 +1250,7 @@ function runLive(opts) {
       else if (k === 'w') act('workspace');
       else if (k === 's') act('scope');
       else if (k === '$') act('metric');
+      else if (k === 'p') act('panes');
       else if (k === 'r') tick();
       else if (k === '?') act('help');
       draw();
@@ -1277,7 +1299,7 @@ function runLive(opts) {
     const h = hits.find((r) => r.y === y - 1 && x - 1 >= r.x0 && x - 1 <= r.x1);
     if (contextMenu) {
       if (h && typeof h.action === 'string' && h.action.startsWith('ctx:')) {
-        if (h.disabled) { flash(h.action.includes('kill') ? 'kill unavailable' : 'nothing to copy'); return; }
+        if (h.disabled) { flash(h.text || 'unavailable'); return; }
         if (typeof h.index === 'number') { selected = h.index; selectedPane = null; }
         runContextAction(h.action.slice(4));
         return;

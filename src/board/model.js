@@ -381,7 +381,7 @@ function visibleTree(model, treeOpen = null) {
 // none until you allow it).
 function buildModel({
   snap, agents, screens = {}, reports = {}, events = {}, rss = {}, crewFor = () => null, mem, now, budget = null, trust = {}, tagScope = null,
-  registry = [], hostMem = null, herdrOnline = true, sort = null, showArchived = false, headName = null, headNames = [], taskTitles = {},
+  registry = [], hostMem = null, herdrOnline = true, sort = null, showArchived = false, headName = null, headNames = [], taskTitles = {}, hidePanes = false,
 }) {
   const paneById = new Map(snap.panes.map((p) => [p.pane_id, p]));
   const tabById = new Map((snap.tabs || []).map((t) => [t.tab_id, t]));
@@ -587,7 +587,10 @@ function buildModel({
   if (sort === 'ram' || sort === true) sortRowsByRam(rows);
   // Archived ledger rows stay out of the default view; the sort above already
   // ran, so turning them on does not reshuffle the visible rows.
-  const visibleRows = showArchived ? rows : rows.filter((r) => r.archived !== true);
+  const paneRows = rows.filter((r) => r.mode === 'pane').length;
+  // Roostr is worker first; a legacy Herdr pane is opt-in noise unless shown.
+  const visibleRows = (showArchived ? rows : rows.filter((r) => r.archived !== true))
+    .filter((r) => !hidePanes || r.mode !== 'pane');
 
   for (const r of visibleRows) {
     r.taskLabel = taskLabelFor(r.task, taskTitles);
@@ -609,6 +612,7 @@ function buildModel({
   return {
     rows: visibleRows,
     orchestrators,
+    hiddenPanes: hidePanes ? paneRows : 0,
     crews: all,
     untrusted: all.filter((c) => !trusted(c) && (
       c.checks.length || Object.keys(c.panes).length || c.budget !== null || c.dailyBudget !== null || c.tags !== null
