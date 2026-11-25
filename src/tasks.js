@@ -16,6 +16,7 @@ const config = require('./config');
 const crewfile = require('./crewfile');
 const state = require('./state');
 const runner = require('./runner');
+const t3remote = require('./t3remote');
 const ledger = require('./ledger');
 const webhooks = require('./webhooks');
 const skillsIndex = require('./skills-index');
@@ -253,12 +254,16 @@ function resolveSkills(task, cfg, index) {
 }
 
 // The worker prompt: the brief pointer block, then one skills pointer line per
-// attached skill. Bodies stay out; the worker reads them itself.
-function buildTaskPrompt(task, worktree, skills = []) {
+// attached skill. Bodies stay out; the worker reads them itself. `options.mapPath`
+// rewrites every path for a mac worker so no local checkout path crosses the
+// link; it defaults to identity, so an OVH prompt is byte-for-byte unchanged.
+function buildTaskPrompt(task, worktree, skills = [], options = {}) {
+  const mapPath = typeof options.mapPath === 'function' ? options.mapPath : (p) => p;
+  const where = mapPath(worktree);
   const base = task.brief
-    ? `${task.title}\n\nYou are in ${worktree}. Read and follow ${task.brief}. Write the report to ${task.report}. Use absolute paths under ${worktree} and do not cd to the main repo. Run the package tests and ./verify.sh before reporting.`
+    ? `${task.title}\n\nYou are in ${where}. Read and follow ${mapPath(task.brief)}. Write the report to ${mapPath(task.report)}. Use absolute paths under ${where} and do not cd to the main repo. Run the package tests and ./verify.sh before reporting.`
     : task.title;
-  const lines = (skills || []).filter((s) => s && s.path).map((s) => `Skills: read ${s.path} for ${s.name}`);
+  const lines = (skills || []).filter((s) => s && s.path).map((s) => `Skills: read ${mapPath(s.path)} for ${s.name}`);
   return lines.length ? `${base}\n\n${lines.join('\n')}` : base;
 }
 
@@ -374,10 +379,13 @@ function markTaskStatus(raw, id, status) {
 }
 
 function formatDispatch(r) {
-  if (r.action === 'would-dispatch') return `would dispatch ${r.id} -> ${r.worktree} (branch ${r.branch})`;
+  const target = r.remoteWorktree && r.remoteWorktree !== r.worktree
+    ? `${r.remoteWorktree} (mac; local ${r.worktree})`
+    : r.worktree;
+  if (r.action === 'would-dispatch') return `would dispatch ${r.id} -> ${target} (branch ${r.branch})`;
   if (r.action === 'dispatched') {
     const pid = r.worker && r.worker.pid ? ` pid=${r.worker.pid}` : '';
-    return `dispatched ${r.id} -> ${r.worktree}${pid}`;
+    return `dispatched ${r.id} -> ${target}${pid}`;
   }
   if (r.action === 'queued') return `queued ${r.id}: ${r.reason}`;
   return `failed ${r.id}: ${r.error}`;
@@ -444,8 +452,18 @@ async function dispatch(argv = [], deps = {}) {
     const branch = `crew/${t.id}`;
     const placement = t.placement || 'ovh';
     const attached = resolveSkills(t, cfg, skillIdx);
+    // A mac prompt must carry Mac paths, so the would-be target is shown too.
+    const dryRemote = placement === 'mac' ? t3remote.mapPath(worktree, remoteSettings) : null;
     if (dryRun) {
-      results.push({ id: t.id, action: 'would-dispatch', worktree, branch, placement, skills: attached.map((s) => s.name) });
+      results.push({
+        id: t.id,
+        action: 'would-dispatch',
+        worktree,
+        branch,
+        placement,
+        skills: attached.map((s) => s.name),
+        remoteWorktree: dryRemote || undefined,
+      });
       continue;
     }
     // A mac task never falls back to OVH. A missing host is a clear failure; a
@@ -468,6 +486,30 @@ async function dispatch(argv = [], deps = {}) {
         continue;
       }
     }
+    // Every path a mac worker will read or write is mapped before it crosses
+    // the link: the worktree, the brief and report pointers, and each attached
+    // skill. An absolute path outside cwdMap is refused here, before a worktree
+    // is cut or a worker starts, and never silently left pointing at this box.
+    let launchWorktree = worktree;
+    let promptSkills = attached;
+    let mapPath = null;
+    let mapError = null;
+    if (placement === 'mac') {
+      mapPath = (p) => t3remote.mapPath(p, remoteSettings, { strict: true });
+      try {
+        launchWorktree = mapPath(worktree);
+        promptSkills = attached.map((s) => ({ ...s, path: mapPath(s.path) }));
+        if (t.brief) mapPath(t.brief);
+        if (t.report) mapPath(t.report);
+      } catch (e) {
+        mapError = e.message;
+      }
+    }
+    if (mapError) {
+      failedWave = true;
+      results.push({ id: t.id, action: 'failed', worktree, branch, error: mapError });
+      continue;
+    }
     let worker = null;
     let error = null;
     try {
@@ -478,8 +520,8 @@ async function dispatch(argv = [], deps = {}) {
         const out = await spawnHeadless({
           id: t.id,
           kind: t.tool || 'opencode',
-          task: buildTaskPrompt(t, worktree, attached),
-          skills: attached,
+          task: buildTaskPrompt(t, worktree, attached, mapPath ? { mapPath } : {}),
+          skills: promptSkills,
           cwd: worktree,
           model: t.model || null,
           effort: t.effort || null,
@@ -533,7 +575,16 @@ async function dispatch(argv = [], deps = {}) {
       } catch {
         // Webhooks never fail a dispatch.
       }
-      results.push({ id: t.id, action: 'dispatched', worktree, branch, worker, runId, skills: attached.map((s) => s.name) });
+      results.push({
+        id: t.id,
+        action: 'dispatched',
+        worktree,
+        remoteWorktree: placement === 'mac' ? launchWorktree : undefined,
+        branch,
+        worker,
+        runId,
+        skills: attached.map((s) => s.name),
+      });
     }
   }
   if (allReady.length > ready.length) {

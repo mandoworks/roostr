@@ -170,6 +170,24 @@ function mapCwd(cwd, options = {}) {
   return `${remote}${rest}` || remote;
 }
 
+// One path as the Mac must see it. A relative path (a brief or report inside
+// the worktree) is already worktree-relative once the worktree itself is
+// mapped, so it is returned unchanged. An absolute path under a cwdMap prefix
+// is rewritten through mapCwd. In strict mode an absolute path outside every
+// prefix is refused with a readable error instead of being silently left
+// pointing at this machine; a non-strict call leaves it unchanged, like mapCwd.
+function mapPath(p, options = {}, opts = {}) {
+  const settingsUsed = options.sshHost !== undefined ? options : settings(options);
+  const value = typeof p === 'string' ? p.trim() : '';
+  if (!value || value.charAt(0) !== '/') return value;
+  const mapped = mapCwd(value, settingsUsed);
+  if (mapped !== value) return mapped;
+  if (!opts.strict) return value;
+  const prefixes = Object.keys(settingsUsed.cwdMap || {});
+  const covered = prefixes.length ? prefixes.join(', ') : 'none configured';
+  throw new Error(`no cwdMap entry covers ${value} (covered prefixes: ${covered})`);
+}
+
 // ssh options shared by every call. BatchMode=yes means a missing key fails
 // fast instead of asking for a passphrase and hanging a worker. accept-new
 // pins a first-use host key without a prompt; there is no `--` terminator in
@@ -267,6 +285,7 @@ module.exports = {
   transportFor,
   mcpOptions,
   mapCwd,
+  mapPath,
   sshBase,
   sshInvocation,
   probe,

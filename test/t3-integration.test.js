@@ -531,14 +531,14 @@ test('a mac task queues offline then dispatches on the next call, never OVH', ()
     ...streams,
     config: config.defaultConfig(),
     t3Remote: {
-      settings: () => ({ sshHost: 'mac', cwdMap: {}, connectTimeoutMs: 2000 }),
+      settings: () => ({ sshHost: 'mac', cwdMap: { '/tmp/local-repo': '/mnt/mac/repo' }, connectTimeoutMs: 2000 }),
       probe: async () => online,
     },
     execFile: git,
     spawnHeadless: async (opts) => { spawned.push(opts); return { id: 'mac-doc', pid: 9 }; },
   };
 
-  const firstCode = await tasks.dispatch(['--file', file, '--root', path.join(dir, 'wt'), '--json'], deps);
+  const firstCode = await tasks.dispatch(['--file', file, '--root', '/tmp/local-repo/wt', '--json'], deps);
   assert.equal(firstCode, 0);
   assert.equal(spawned.length, 0);
   assert.deepEqual(git.calls, []);
@@ -550,13 +550,16 @@ test('a mac task queues offline then dispatches on the next call, never OVH', ()
 
   online = true;
   streams.out = '';
-  const secondCode = await tasks.dispatch(['--file', file, '--root', path.join(dir, 'wt'), '--json'], deps);
+  const secondCode = await tasks.dispatch(['--file', file, '--root', '/tmp/local-repo/wt', '--json'], deps);
   assert.equal(secondCode, 0);
   assert.equal(spawned.length, 1);
   assert.equal(spawned[0].placement, 'mac');
   assert.equal(spawned[0].kind, 't3');
   assert.equal(spawned[0].placementReason, 'task is mac-marked');
   assert.equal(spawned[0].remote.sshHost, 'mac');
+  // The prompt a mac worker receives carries the mapped checkout, not the OVH one.
+  assert.match(spawned[0].task, /You are in \/mnt\/mac\/repo\/wt\/mac-doc\./);
+  assert.equal(spawned[0].task.includes('/tmp/local-repo'), false);
   doc = JSON.parse(fs.readFileSync(file, 'utf8'));
   assert.equal(doc.tasks[0].status, 'working');
   out = JSON.parse(streams.out);
