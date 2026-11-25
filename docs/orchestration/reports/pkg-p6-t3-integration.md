@@ -28,7 +28,7 @@ Owned files changed:
 
 ## 1. Live proof
 
-Environment: OVH `roostr` repo, Mac `puntopio@mandola`
+Environment: OVH `roostr` repo, Mac `<mac-user>@<mac-host>`
 (`Pio-MacBook-Air-M3`, `100.114.241.76`, MagicDNS
 `mandola.tail5f1fde.ts.net`).
 
@@ -73,7 +73,7 @@ Adapter run through `roostr run --placement mac`, provider `antigravity`,
 model `gemini-4-carbon`, after relinking at `auto`:
 
 - row `p6-mac-docs2`, thread `mcp:037808c9-ce69-4152-b764-646051a2f73d`,
-  `transport: "mcp"`, `cwd: /Users/puntopio/workspace/roostr`, no token in the
+  `transport: "mcp"`, `cwd: ~/workspace/roostr`, no token in the
   command, row or log;
 - thread completed (`status":"done"`, exit 0) with a real assistant answer;
 - resume once with `--session mcp:037808c9-...`: reply `RESUMED`, `done`, exit 0.

@@ -87,11 +87,13 @@ MagicDNS name instead. The code is short lived and is a secret.
 On OVH:
 
 ```sh
-t3 environment link http://<mac>.<tailnet>.ts.net:3773 \
+t3 environment link http://<mac-host>:3773 \
   --pairing-code <code> --access approval-required
 ```
 
-`approval-required` is the default for a first link. Raise to `auto` or
+`<mac-host>` is the full MagicDNS name of the Mac, not the IP: a link refuses
+a plain `http://<ip>` address. `approval-required` is the default for a first
+link. Raise to `auto` or
 `full-access` only after watching a supervised run behave. The link is capped by
 both the access level and the agent's own mode, so a broad agent under an
 `approval-required` link still stops.
@@ -108,7 +110,7 @@ The Mac must appear `reachable` with `access approval-required` and an expiry.
 Then confirm the endpoint answers before trusting it:
 
 ```sh
-curl -s -o /dev/null -w '%{http_code}\n' -X POST "http://<mac>.<tailnet>.ts.net:3773/mcp" \
+curl -s -o /dev/null -w '%{http_code}\n' -X POST "http://<mac-host>:3773/mcp" \
   -H 'content-type: application/json' \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"roostr"}}}'
 ```
@@ -157,7 +159,7 @@ Edit `~/.roostr/config.json`:
     "sshHost": "<user>@<mac>",
     "cwdMap": { "~/workspace": "<mac-home>/workspace" },
     "transport": "mcp",
-    "mcpUrl": "http://<mac>.<tailnet>.ts.net:3773",
+    "mcpUrl": "http://<mac-host>:3773",
     "environmentId": "<environment-id>"
   }
 }
@@ -167,7 +169,7 @@ One-shot overrides for a shell:
 
 ```sh
 export ROOSTR_T3_TRANSPORT=mcp
-export ROOSTR_T3_MCP_URL="http://<mac>.<tailnet>.ts.net:3773"
+export ROOSTR_T3_MCP_URL="http://<mac-host>:3773"
 export ROOSTR_T3_MCP_ENVIRONMENT_ID="<environment-id>"
 ```
 
