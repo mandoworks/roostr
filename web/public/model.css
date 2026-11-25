@@ -1,0 +1,158 @@
+/* Public model page. Extends style.css; no fonts, images or script. */
+
+.model-head .eyebrow a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.model-head h1 {
+  overflow-wrap: anywhere;
+}
+
+.model-name {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.8em;
+}
+
+.banner {
+  margin-top: 0.9rem;
+}
+
+.facts,
+.counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  margin: 1rem 0;
+  padding: 0;
+}
+
+.fact,
+.count {
+  flex: 1 1 7rem;
+  margin: 0;
+  padding: 0.55rem 0.7rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.fact dt,
+.count dt {
+  margin: 0;
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
+.fact dd,
+.count dd {
+  margin: 0.15rem 0 0;
+  font-size: 1.25rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.count.pass dd {
+  color: var(--good);
+}
+
+.count.fail dd {
+  color: var(--warn);
+}
+
+.count.blocked dd {
+  color: var(--muted);
+}
+
+.head-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 1.1rem;
+  margin: 0.75rem 0 0;
+  font-size: 0.9rem;
+}
+
+.head-links a,
+.row-link,
+.contributors a {
+  color: var(--accent);
+}
+
+.panel {
+  margin-top: 1.75rem;
+}
+
+.panel h2 {
+  margin: 0 0 0.25rem;
+  font-size: 1.05rem;
+}
+
+.panel .note {
+  margin: 0 0 0.6rem;
+  font-size: 0.85rem;
+}
+
+.provisional-tag {
+  border-color: var(--banner-line);
+  background: var(--banner);
+  color: var(--warn);
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.task-label {
+  overflow-wrap: anywhere;
+}
+
+.trend {
+  display: block;
+  width: 100%;
+  max-width: 34rem;
+  height: auto;
+  overflow: visible;
+}
+
+.trend .axis,
+.trend .tick {
+  stroke: var(--line);
+  stroke-width: 1;
+}
+
+.trend .bar {
+  fill: var(--accent);
+}
+
+.trend .count {
+  fill: var(--ink);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.trend .label {
+  fill: var(--muted);
+  font-size: 9px;
+}
+
+.contributors {
+  margin: 0.4rem 0 0;
+  padding-left: 1.1rem;
+}
+
+.contributors li {
+  margin: 0.2rem 0;
+}
+
+.contributors .num {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+@media (max-width: 46rem) {
+  .fact,
+  .count {
+    flex-basis: 45%;
+  }
+}

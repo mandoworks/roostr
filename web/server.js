@@ -14,6 +14,8 @@ const patterns = require('./lib/patterns');
 const retention = require('./lib/retention');
 const { renderPage, escapeHtml, formatDay } = require('./lib/render');
 const renderUser = require('./lib/render-user');
+const modelPage = require('./lib/model-page');
+const renderModel = require('./lib/render-model');
 const userBoard = require('./lib/user-board');
 const auth = require('./lib/auth');
 const session = require('./lib/session');
@@ -245,11 +247,114 @@ function patternQuery(filters) {
     params.push(filters.tool);
     where.push(`tool = $${params.length}`);
   }
+  if (filters.model) {
+    params.push(filters.model);
+    where.push(`model = $${params.length}`);
+  }
   const clause = where.length ? `where ${where.join(' and ')}` : '';
   return {
     text: `${PATTERN_SQL} ${clause} group by tool, model, effort, kind`,
     params,
   };
+}
+
+// One model page needs the same bucket shape as /api/patterns plus the raw
+// outcome split and the verified counter for the header. The join-free public
+// view already carries both, so only the filter differs.
+const MODEL_PATTERN_SQL = `
+  with filtered as (
+    select
+      pc.tool,
+      pc.model,
+      pc.effort,
+      coalesce(pc.kind, '') as kind,
+      pc.outcome,
+      pc.rework,
+      pc.cost_usd,
+      pc.duration_ms,
+      pc.anomaly,
+      pc.verified,
+      pc.at,
+      pc.id
+    from public_contributions pc
+    where pc.tool = $1 and pc.model = $2
+  ),
+  numbered as (
+    select
+      f.*,
+      count(*) over (partition by f.tool, f.model, f.effort, f.kind)::int as bucket_runs,
+      row_number() over (partition by f.tool, f.model, f.effort, f.kind order by f.at, f.id) as position
+    from filtered f
+  )
+  select
+    tool,
+    model,
+    effort,
+    nullif(kind, '') as kind,
+    count(*)::int as runs,
+    count(*) filter (where outcome = 'pass' and rework = 0)::int as first_try_pass,
+    count(*) filter (where outcome = 'pass')::int as passed,
+    count(*) filter (where outcome = 'fail')::int as failed,
+    count(*) filter (where outcome = 'blocked')::int as blocked,
+    count(*) filter (where anomaly)::int as anomaly_runs,
+    count(*) filter (where verified)::int as verified_runs,
+    count(cost_usd)::int as cost_runs,
+    coalesce(sum(cost_usd), 0) as total_cost_usd,
+    percentile_cont(0.5) within group (order by duration_ms) as median_duration_ms,
+    max(at) as last_at,
+    count(*) filter (where position <= bucket_runs / 2)::int as prior_runs,
+    count(*) filter (where position <= bucket_runs / 2 and outcome = 'pass' and rework = 0)::int as prior_first_try_pass,
+    count(*) filter (where position > bucket_runs / 2)::int as recent_runs,
+    count(*) filter (where position > bucket_runs / 2 and outcome = 'pass' and rework = 0)::int as recent_first_try_pass
+  from numbered
+  group by tool, model, effort, kind
+`;
+
+const MODEL_RECENT_SQL = `
+  select
+    c.id,
+    c.at,
+    c.task_label,
+    c.kind,
+    c.effort,
+    c.outcome,
+    c.duration_ms,
+    c.cost_usd,
+    c.anomaly,
+    k.verified,
+    k.handle
+  from contributions c
+  join keys k on k.id = c.key_id
+  where not c.private and c.tool = $1 and c.model = $2
+  order by c.at desc, c.id
+  limit $3
+`;
+
+const MODEL_WEEKS_SQL = `
+  select
+    date_trunc('week', c.at)::date as week_start,
+    count(*)::int as runs,
+    count(*) filter (where c.outcome = 'pass' and c.rework = 0)::int as first_try_pass
+  from contributions c
+  join keys k on k.id = c.key_id
+  where not c.private and c.tool = $1 and c.model = $2
+    and c.at >= date_trunc('week', $3::timestamptz) - ($4::int - 1) * interval '1 week'
+  group by 1
+  order by 1
+`;
+
+const MODEL_CONTRIBUTORS_SQL = `
+  select k.handle, count(*)::int as runs
+  from contributions c
+  join keys k on k.id = c.key_id
+  where not c.private and c.tool = $1 and c.model = $2 and k.handle is not null
+  group by k.handle
+  order by count(*) desc, k.handle
+`;
+
+function filterModel(searchParams) {
+  const value = String((searchParams && searchParams.get && searchParams.get('model')) || '').trim();
+  return value && value.length <= 120 ? value : null;
 }
 
 // Everything a leaderboard page and an account page need. One injected object
@@ -326,6 +431,22 @@ function createStore(pool) {
     async patterns(filters) {
       const { text, params } = patternQuery(filters);
       const { rows } = await pool.query(text, params);
+      return rows;
+    },
+    async modelPatterns(tool, model) {
+      const { rows } = await pool.query(`${MODEL_PATTERN_SQL}`, [tool, model]);
+      return rows;
+    },
+    async modelRecent(tool, model, limit) {
+      const { rows } = await pool.query(MODEL_RECENT_SQL, [tool, model, limit]);
+      return rows;
+    },
+    async modelWeeks(tool, model, weeks, nowIso) {
+      const { rows } = await pool.query(MODEL_WEEKS_SQL, [tool, model, nowIso, weeks]);
+      return rows;
+    },
+    async modelContributors(tool, model) {
+      const { rows } = await pool.query(MODEL_CONTRIBUTORS_SQL, [tool, model]);
       return rows;
     },
     async lastFoldAt() {
@@ -549,6 +670,7 @@ function pageFromStore(store, filters) {
   return Promise.all([store.leaderboard(filters), store.folds ? store.folds(filters) : []]).then(
     async ([raw, folds]) => {
       const { rows, provisional } = rank(raw, { minRuns: filters.minRuns, folds });
+      for (const row of [...rows, ...provisional]) row.href = modelPage.modelPath(row.tool, row.model);
       const options = store.filterOptions ? await store.filterOptions() : { efforts: [], tools: [] };
       return renderPage({ rows, provisional, filters, options, generatedAt: new Date().toISOString() });
     }
@@ -805,6 +927,8 @@ function createServer({
 
       if (req.method === 'GET' && url.pathname === '/api/patterns') {
         const filters = patterns.parseFilters(url.searchParams);
+        const model = filterModel(url.searchParams);
+        if (model) filters.model = model;
         const raw = await store.patterns(filters);
         const ranked = patterns.rankBuckets(raw, { minRuns: filters.minRuns });
         return sendJson(res, 200, {
@@ -818,6 +942,8 @@ function createServer({
 
       if (req.method === 'GET' && url.pathname === '/api/patterns/insights') {
         const filters = patterns.parseFilters(url.searchParams);
+        const model = filterModel(url.searchParams);
+        if (model) filters.model = model;
         const raw = await store.patterns(filters);
         const ranked = patterns.rankBuckets(raw, { minRuns: filters.minRuns });
         return sendJson(res, 200, {
@@ -827,6 +953,20 @@ function createServer({
           sentences: patterns.buildInsights(ranked.buckets, filters.minRuns),
           kindCoverage: patterns.kindCoverage(raw, filters.minRuns),
         });
+      }
+
+      const modelMatch = modelPage.parseModelPath(url.pathname);
+      if (modelMatch) {
+        if (req.method !== 'GET') return sendText(res, 405, 'method not allowed');
+        const isApi = url.pathname.startsWith('/api/model/');
+        const minRuns = patterns.parseFilters(url.searchParams).minRuns;
+        const data = await modelPage.load(store, modelMatch.tool, modelMatch.model, { minRuns, nowMs: now() });
+        if (isApi) {
+          if (!data) return sendJson(res, 404, { error: 'unknown model' });
+          return sendJson(res, 200, data);
+        }
+        if (!data) return sendHtml(res, 404, renderModel.renderNotFound(modelMatch.tool, modelMatch.model));
+        return sendHtml(res, 200, renderModel.renderModelPage(data));
       }
 
       if (req.method === 'GET' && url.pathname === '/api/healthz') {
@@ -1096,6 +1236,17 @@ function createServer({
         return sendAsset(res, 200, 'text/css; charset=utf-8', css, req.method);
       }
 
+      if (url.pathname === '/model.css') {
+        if (req.method !== 'GET' && req.method !== 'HEAD') return sendText(res, 405, 'method not allowed');
+        let css;
+        try {
+          css = fs.readFileSync(path.join(PUBLIC_DIR, 'model.css'), 'utf8');
+        } catch {
+          return sendText(res, 500, 'style missing');
+        }
+        return sendAsset(res, 200, 'text/css; charset=utf-8', css, req.method);
+      }
+
       if (url.pathname === '/user/settings.css') {
         return asset('settings.css', 'text/css; charset=utf-8', req, res);
       }
@@ -1137,6 +1288,7 @@ function createServer({
         '/api/user/display-name',
         '/api/user/github',
         '/style.css',
+        '/model.css',
         '/user/board.css',
         '/user/board.js',
         '/auth/verify',
