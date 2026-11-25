@@ -19,6 +19,7 @@ Only metrics leave a machine. No prompt, diff or file content.
   "durationMs": 120000,
   "costUsd": 0.04,
   "taskHash": "sha256 hex of the task title",
+  "taskLabel": "optional first 80 chars of the task title, not the prompt",
   "tokens": { "v": 1234, "provenance": "reported" },
   "source": "roostr/0.0.0"
 }

@@ -520,7 +520,7 @@
       "kind": "feature",
       "brief": "docs/orchestration/tasks/pkg-p4-user-board.md",
       "report": "docs/orchestration/reports/pkg-p4-user-board.md",
-      "status": "pending",
+      "status": "working",
       "tool": "opencode",
       "effort": "medium",
       "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
@@ -539,6 +539,33 @@
       ],
       "depends_on": [
         "pkg-p4-web-auth-dashboard"
+      ]
+    },
+    {
+      "id": "pkg-p4-row-detail",
+      "title": "Show full row detail and an optional task label on the user board",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p4-row-detail.md",
+      "report": "docs/orchestration/reports/pkg-p4-row-detail.md",
+      "status": "pending",
+      "tool": "opencode",
+      "effort": "low",
+      "model": "explabs/deepseek-v4-flash-uncensored-fast:free",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash"
+      ],
+      "owns": [
+        "web/schema-v4.sql",
+        "web/lib/ingest.js",
+        "web/lib/user-board.js",
+        "web/lib/render-user.js",
+        "src/share.js",
+        "src/config.js",
+        "web/test/row-detail.test.js",
+        "docs/orchestration/reports/pkg-p4-row-detail.md"
+      ],
+      "depends_on": [
+        "pkg-p4-user-board"
       ]
     }
   ]
