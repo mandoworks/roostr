@@ -93,6 +93,10 @@ function logsDir(options = {}) {
   return resolveFile('logs', [], options);
 }
 
+function tokensFile(options = {}) {
+  return resolveFile('tokens.json', ['ROOSTR_TOKENS'], options);
+}
+
 // --- storage ---------------------------------------------------------------
 
 function isPlainObject(value) {
@@ -281,6 +285,23 @@ function updateApproval(id, patch = {}, options = {}) {
   saveApprovals(list, options);
   return list[index];
   });
+}
+
+// Resolve an issued token entry by label. A CLI token caller has no raw token
+// to hash, so it names the label it is using and the stored role is the
+// authority. Unknown labels return null.
+function findTokenLabel(label, options = {}) {
+  const name = String(label || '');
+  if (!name) return null;
+  const raw = readJsonFile(tokensFile(options), null);
+  const list = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.tokens) ? raw.tokens : []);
+  const entry = list.find((t) => t && t.label === name);
+  if (!entry) return null;
+  return {
+    label: name,
+    role: entry.role === 'resident-operator' ? 'resident-operator' : 'worker',
+    hostScope: entry.hostScope === 'mac' ? 'mac' : entry.hostScope === 'ovh' ? 'ovh' : null,
+  };
 }
 
 // Resolve whether a token caller may decide this approval.
@@ -691,7 +712,7 @@ const USAGE = [
   '       [--command <cmd>] [--cwd <dir>] [--context <text>] [--owner <name>] [--ttl-ms <n>] [--json]',
   '       roostr approval wait <id> [--timeout-sec 60] [--worker <id>] [--poll-ms 1000] [--json]',
   '       roostr approval decide <id> --decision approved|denied [--actor <name>] [--auth passkey|token]',
-  '       [--role resident-operator] [--host-scope ovh|mac] [--note <text>] [--grill-spec <path>] [--json]',
+  '       [--role resident-operator] [--token-label <label>] [--host-scope ovh|mac] [--note <text>] [--grill-spec <path>] [--json]',
   '       roostr approval list [--status pending|all] [--json]',
   '       roostr approval policy list [--json]',
   '       roostr approval policy add <match> [--prefix] [--allow-denylisted]',
@@ -853,14 +874,49 @@ async function cmdDecide(args, deps, out, err) {
   if (!id) { err.write(`roostr approval decide: <id> is required\n${USAGE}\n`); return 2; }
   const options = { ...parseOptions(deps) };
   const decideFn = deps.decideApproval || decideApproval;
+  const authType = flags.auth || 'passkey';
   try {
+    let actor = flags.actor;
+    let actorRole = flags.role;
+    let actorHostScope = flags['host-scope'];
+    const tokenLabel = flags['token-label'];
+    if (authType === 'token') {
+      // A token caller must state a role or name the token label it holds; the
+      // legacy `--actor hermita` name alone is no longer proof of residency.
+      if (tokenLabel) {
+        const entry = findTokenLabel(tokenLabel, options);
+        if (!entry) {
+          const err = new Error(`unknown token label: ${tokenLabel}`);
+          err.statusCode = 403;
+          throw err;
+        }
+        if (!actorRole) {
+          actorRole = entry.role;
+          if (!actorHostScope) actorHostScope = entry.hostScope;
+        }
+        if (!actor) actor = entry.label;
+      }
+      if (!actorRole) {
+        const existing = getApproval(id, options);
+        // Only a routine ovh approval can be decided by a token at all, so only
+        // there is the missing role the actual reason. Mac and big-decision
+        // approvals let assertAuthority report the passkey requirement.
+        if (existing && existing.riskClass === 'routine' && existing.host === 'ovh') {
+          const err = new Error(
+            'token auth requires --role resident-operator or --token-label <label>'
+          );
+          err.statusCode = 403;
+          throw err;
+        }
+      }
+    }
     const item = decideFn({
       id,
       decision: flags.decision,
-      actor: flags.actor,
-      authType: flags.auth || 'passkey',
-      actorRole: flags.role,
-      actorHostScope: flags['host-scope'],
+      actor,
+      authType,
+      actorRole,
+      actorHostScope,
       note: flags.note,
       grillSpecPath: flags['grill-spec'],
       options,
@@ -922,11 +978,13 @@ module.exports = {
   approvalsFile,
   decisionsFile,
   registryFile,
+  tokensFile,
   loadApprovals,
   saveApprovals,
   appendDecisionLog,
   readDecisionLog,
   getApproval,
+  findTokenLabel,
   expireStaleApprovals,
   createApproval,
   updateApproval,

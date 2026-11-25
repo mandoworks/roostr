@@ -25,6 +25,7 @@
 //   roostr registry [...]    the standalone worker registry and tokens
 //   roostr approval [...]    request, wait for, decide and list approvals
 //   roostr approval policy   list, add, remove, enable or disable auto-approval rules
+//                            (token decisions need --role or --token-label)
 //   roostr governor [...]    placement policy, pane budget and idle reaper
 //   roostr run [...]         launch and track a detached headless worker
 //   roostr t3 [...]          T3 Code backend capabilities and prerequisites
