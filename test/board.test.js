@@ -2023,7 +2023,7 @@ test('help: orchestrate and setup rows are listed when orchestration enabled', (
   ui.setColor(false);
   const out = board.render(m, { width: 200, menu: { tags: 'off', view: 'auto', scope: 'all', orchestration: true }, help: true });
   assert.match(out, /  O \/ T +orchestrate: plan, tasks, advisor, analytics, setup/);
-  assert.match(out, /  S +setup: tools and preferred models/);
+  assert.match(out, /  G +setup: tools and preferred models/);
   assert.match(out, /  C +allow or continue the selected stuck pane/);
 });
 

@@ -441,9 +441,10 @@ function helpLines(menu, sources, width = 100) {
       ['p / P', usage],
     ]],
     more: ['MORE', [
+      ['S', 'spawn: pick tool, model, effort, host and launch headless'],
       ...(menu && menu.orchestration ? [
         ['O / T', 'orchestrate: plan, tasks, advisor, analytics, setup'],
-        ['S', 'setup: tools and preferred models'],
+        ['G', 'setup: tools and preferred models'],
         ['C', 'allow or continue the selected stuck pane'],
       ] : []),
       ['t', `colour tags (${menu.tags})`],
@@ -1946,4 +1947,236 @@ function approvalAction(st, id, decision, opts = {}) {
 }
 
 
-Object.assign(module.exports, { AGENT_COLOUR, EIGHTHS, GRILL_MODES, KIND_EFFORTS, LOG_KINDS, MODEL_COLUMNS, MODEL_GAP, MODEL_LIMIT, MODEL_NAME_MAX, ORCHESTRATE_TABS, ORCH_WINDOWS, ROLE_EFFORTS, SETUP_ROWS, TASK_KIND_ROWS, agentPaint, apportion, approvalAction, approvalLines, approvalState, approvalsFile, backupAgo, backupLines, cloneConfig, collectModels, cycleValue, daemonLines, detailBox, disabledCandidates, discoverPlanDirs, findTokscale, fmtReset, headLines, helpLines, hourChart, isKnownTaskKind, loadApprovals, loadPlanTasks, logAgo, logViewLines, modelCells, modelLayout, modelPaint, modelShareLines, modelStatLine, modelTableLines, optionsLines, orchestrateKey, orchestrateLines, orchestrateState, paceCell, paceLine, providerOf, providers, rebuildSummaryInPlace, refreshBackups, resolveRepoRoot, saveTaskOverride, setupApplyEdit, setupCycle, setupEnter, setupKey, setupLines, setupReady, setupSpace, setupState, shortDir, sourcesOf, summaryModelStats, taskKindOf, todayLines, tokensOf, workspaceRows });
+// ---------------------------------------------------------------- spawn drawer
+// The `[S spawn]` drawer. It picks the (tool, model, effort, host) for a
+// detached headless worker, seeded from the advisor's empirical recommendation
+// for the selected pending task (docs/orchestration/tasks.json) or an inline
+// prompt. Launching runs through src/runner.js exactly like `roostr run`.
+
+const SPAWN_TOOLS = ['opencode', 'claude', 'kilo', 'agy'];
+const SPAWN_EFFORTS = ['low', 'medium', 'high', 'xhigh'];
+const SPAWN_HOSTS = ['ovh', 'mac'];
+const SPAWN_FIELDS = ['tool', 'model', 'effort', 'host'];
+
+function spawnTaskFile(cwd = process.cwd()) {
+  return tasks.taskFile(cwd);
+}
+
+// Pending work packages with their advisor recommendation, newest plan first.
+function loadPendingSpawnTasks(file = spawnTaskFile()) {
+  try {
+    const checked = tasks.validate(tasks.load(file));
+    if (checked.errors.length) return [];
+    return tasks.enrich(checked).filter((t) => t && t.status === 'pending');
+  } catch {
+    return [];
+  }
+}
+
+function spawnModelChoices(cfg) {
+  const models = new Set();
+  const add = (v) => { if (typeof v === 'string' && v.trim()) models.add(v.trim()); };
+  const c = cfg && typeof cfg === 'object' ? cfg : {};
+  if (c.models && typeof c.models === 'object') {
+    for (const tier of ['fast', 'balanced', 'reasoning']) add(c.models[tier]);
+  }
+  if (c.taskKinds && typeof c.taskKinds === 'object') {
+    for (const kind of Object.keys(c.taskKinds)) {
+      const tk = c.taskKinds[kind] || {};
+      add(tk.model);
+      if (Array.isArray(tk.fallbacks)) for (const f of tk.fallbacks) add(f);
+    }
+  }
+  if (c.roles && typeof c.roles === 'object') {
+    for (const role of Object.keys(c.roles)) add((c.roles[role] || {}).model);
+  }
+  return [...models];
+}
+
+function spawnModelsByTool(cfg) {
+  const list = spawnModelChoices(cfg);
+  const byTool = {};
+  for (const tool of SPAWN_TOOLS) byTool[tool] = list.slice();
+  return byTool;
+}
+
+function spawnModelStat(rec) {
+  const stats = (rec && rec.modelStats) || {};
+  const pick = (s) => (s && Number.isFinite(s.count) && s.count >= 3 ? s : null);
+  return pick(stats.best) || pick(stats.configured)
+    || (stats.configured && Number.isFinite(stats.configured.passRate) ? stats.configured : null)
+    || (stats.best && Number.isFinite(stats.best.passRate) ? stats.best : null);
+}
+
+// Build the drawer state. `seed` may carry a task/kind/recommendation (tests),
+// a config, a crew, or a taskIndex into the pending list.
+function spawnState(seed = {}) {
+  const cfg = seed.config || config.loadConfig().config;
+  const pending = Array.isArray(seed.tasks) ? seed.tasks : loadPendingSpawnTasks(seed.tasksFile);
+  let taskIndex = Number.isInteger(seed.taskIndex) ? seed.taskIndex : 0;
+  if (taskIndex < 0 || taskIndex >= pending.length) taskIndex = 0;
+  const picked = pending[taskIndex] || null;
+  const task = seed.task != null ? String(seed.task) : (picked ? String(picked.title || '') : '');
+  const kind = seed.kind || (picked && picked.kind) || (task ? advisor.detectKind(task) : 'feature');
+  const explicit = seed.recommendation || (picked && picked.recommendation) || null;
+  let rec = explicit;
+  if (!rec && task) {
+    try {
+      rec = advisor.recommend(task, null, null, { kind, config: cfg, crew: seed.crew || null });
+    } catch {
+      rec = null;
+    }
+  }
+  return {
+    task,
+    kind,
+    tool: seed.tool || (rec && rec.recommendedTool) || cfg.defaultTool || SPAWN_TOOLS[0],
+    model: seed.model || (rec && rec.recommendedModel) || '',
+    effort: seed.effort || (rec && rec.recommendedEffort) || 'medium',
+    host: seed.host === 'mac' ? 'mac' : 'ovh',
+    macReason: seed.macReason || '',
+    field: Number.isInteger(seed.field) ? Math.max(0, Math.min(SPAWN_FIELDS.length - 1, seed.field)) : 0,
+    choices: {
+      tools: SPAWN_TOOLS.slice(),
+      efforts: SPAWN_EFFORTS.slice(),
+      hosts: SPAWN_HOSTS.slice(),
+      modelsByTool: spawnModelsByTool(cfg),
+    },
+    recommendation: rec,
+    tasks: pending,
+    taskIndex,
+    status: null,
+    launched: null,
+  };
+}
+
+// The values a field may take, given the current tool for the model row.
+function spawnValues(st, field = SPAWN_FIELDS[st.field]) {
+  const choices = st.choices || {};
+  if (field === 'tool') return choices.tools || SPAWN_TOOLS.slice();
+  if (field === 'effort') return choices.efforts || SPAWN_EFFORTS.slice();
+  if (field === 'host') return choices.hosts || SPAWN_HOSTS.slice();
+  if (field === 'model') {
+    const byTool = choices.modelsByTool || {};
+    return byTool[st.tool] || [];
+  }
+  return [];
+}
+
+function spawnFieldLabel(st) {
+  return SPAWN_FIELDS[Math.max(0, Math.min(SPAWN_FIELDS.length - 1, st.field))];
+}
+
+// Move across Tool, Model, Effort and Host.
+function spawnCycleField(st, dir) {
+  const n = SPAWN_FIELDS.length;
+  st.field = ((st.field + dir) % n + n) % n;
+  return st.field;
+}
+
+// Cycle the highlighted field's value (wrapping past its menu).
+function spawnCycleValue(st, dir) {
+  const field = spawnFieldLabel(st);
+  const values = spawnValues(st, field);
+  if (!values.length) {
+    if (field === 'model') st.model = '';
+    return null;
+  }
+  const current = st[field];
+  let i = values.indexOf(current);
+  if (i === -1) i = dir > 0 ? -1 : 0;
+  const next = values[((i + dir) % values.length + values.length) % values.length];
+  st[field] = next;
+  if (field === 'host' && next === 'mac' && !st.macReason) {
+    st.macReason = 'operator chose mac in the board TUI';
+  }
+  return next;
+}
+
+// The empirical badge line, e.g. `agy / gemini-4-hydrogen-medium / medium
+// [88% 1st-try pass, $0.14/pass]`.
+function spawnBadge(st) {
+  const rec = st.recommendation;
+  if (!rec) return 'no advisor recommendation';
+  const stat = spawnModelStat(rec);
+  const empirical = rec.empirical || null;
+  const pass = stat && Number.isFinite(stat.passRate) ? stat.passRate
+    : (empirical && Number.isFinite(empirical.passRate) ? empirical.passRate : null);
+  const cost = stat && Number.isFinite(stat.avgCost) ? stat.avgCost
+    : (empirical && Number.isFinite(empirical.avgCost) ? empirical.avgCost : null);
+  const tool = rec.recommendedTool || '?';
+  const model = rec.recommendedModel || '?';
+  const effort = rec.recommendedEffort || '?';
+  return `${tool} / ${model} / ${effort} [${pass === null ? '?' : pass}% 1st-try pass, $${cost === null ? '?' : cost}/pass]`;
+}
+
+function spawnLines(st, width, now = Date.now()) {
+  const lines = [];
+  const hits = [];
+  lines.push(bold(C.cyan('Spawn Worker')) + C.dim('  tab/←→ field · ↑↓/space value · enter launch · esc cancel'));
+  if (st.status) lines.push(C.amber(`  ${ui.clean(String(st.status))}`));
+  lines.push(`  ${C.dim('task')}    ${C.text(ui.truncate(st.task || '(inline prompt)', Math.max(8, width - 12)))}`);
+  if (st.tasks && st.tasks.length) {
+    const picked = st.tasks[st.taskIndex];
+    lines.push(`  ${C.dim('source')}  ${C.text(picked ? `${picked.id} (${st.taskIndex + 1}/${st.tasks.length})` : '-')}`);
+  }
+  lines.push(`  ${C.dim('recommended')} ${C.green(spawnBadge(st))}`);
+  for (let i = 0; i < SPAWN_FIELDS.length; i++) {
+    const field = SPAWN_FIELDS[i];
+    const value = st[field] === '' ? '(none)' : String(st[field]);
+    const marker = i === st.field ? C.cyan('▶ ') : '  ';
+    const label = field.padEnd(7);
+    const shown = i === st.field ? bold(C.cyan(value)) : C.text(value);
+    lines.push(`${marker}${C.dim(label)} ${shown}`);
+    hits.push({ action: 'spawn-field', index: i, y: lines.length - 1, x0: 0, x1: Math.max(0, width - 1) });
+  }
+  if (st.host === 'mac') {
+    lines.push(`  ${C.dim('macReason')} ${C.text(ui.clean(st.macReason || '(required)'))}`);
+  }
+  if (st.launched) {
+    lines.push(C.green(`  launched ${st.launched.id} pid ${st.launched.pid}`));
+  }
+  return { lines, hits };
+}
+
+// Key handling for the drawer. Mirrors setupKey's small return contract:
+// `{ cancel }`, `{ launch }`, or null.
+function spawnKey(st, key) {
+  if (st.launched) return null;
+  if (key === '\x1b') return { cancel: true };
+  if (key === '\t' || key === '\x1b[C' || key === 'l') { spawnCycleField(st, 1); return null; }
+  if (key === '\x1b[Z' || key === '\x1b[D' || key === 'h') { spawnCycleField(st, -1); return null; }
+  if (key === '\x1b[A' || key === 'k') { spawnCycleValue(st, -1); return null; }
+  if (key === '\x1b[B' || key === 'j' || key === ' ') { spawnCycleValue(st, 1); return null; }
+  if (key === '\r' || key === '\n') return { launch: true };
+  return null;
+}
+
+// Launch a detached headless worker for the current pick.
+function spawnLaunch(st, deps = {}) {
+  const run = deps.spawnHeadless || ((deps.runner || require('../runner')).spawnHeadless);
+  const kind = st.tool || 'opencode';
+  const opts = {
+    kind,
+    task: st.task,
+    model: st.model || null,
+    effort: st.effort || null,
+    owner: st.owner || null,
+    host: st.host,
+    placement: st.host,
+    placementReason: st.host === 'mac' ? (st.macReason || 'operator chose mac in the board TUI') : null,
+    cwd: st.cwd || process.cwd(),
+  };
+  return Promise.resolve(run(opts, deps.runnerDeps || {})).then((result) => {
+    if (!result || result.error) {
+      st.status = `launch failed: ${(result && result.error) || 'unknown error'}`;
+      return { ok: false, error: st.status };
+    }
+    st.launched = { id: result.id, pid: result.pid };
+    st.status = `launched ${result.id}`;
+    return { ok: true, result };
+  });
+}
+
+
+Object.assign(module.exports, { AGENT_COLOUR, EIGHTHS, GRILL_MODES, KIND_EFFORTS, LOG_KINDS, MODEL_COLUMNS, MODEL_GAP, MODEL_LIMIT, MODEL_NAME_MAX, ORCHESTRATE_TABS, ORCH_WINDOWS, ROLE_EFFORTS, SETUP_ROWS, SPAWN_EFFORTS, SPAWN_FIELDS, SPAWN_HOSTS, SPAWN_TOOLS, TASK_KIND_ROWS, agentPaint, apportion, approvalAction, approvalLines, approvalState, approvalsFile, backupAgo, backupLines, cloneConfig, collectModels, cycleValue, daemonLines, detailBox, disabledCandidates, discoverPlanDirs, findTokscale, fmtReset, headLines, helpLines, hourChart, isKnownTaskKind, loadApprovals, loadPendingSpawnTasks, loadPlanTasks, logAgo, logViewLines, modelCells, modelLayout, modelPaint, modelShareLines, modelStatLine, modelTableLines, optionsLines, orchestrateKey, orchestrateLines, orchestrateState, paceCell, paceLine, providerOf, providers, rebuildSummaryInPlace, refreshBackups, resolveRepoRoot, saveTaskOverride, setupApplyEdit, setupCycle, setupEnter, setupKey, setupLines, setupReady, setupSpace, setupState, shortDir, sourcesOf, spawnBadge, spawnCycleField, spawnCycleValue, spawnFieldLabel, spawnKey, spawnLaunch, spawnLines, spawnModelChoices, spawnModelsByTool, spawnState, spawnTaskFile, spawnValues, summaryModelStats, taskKindOf, todayLines, tokensOf, workspaceRows });

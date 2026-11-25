@@ -308,6 +308,9 @@ function menuBar(arg1, arg2, arg3, arg4, arg5, arg6) {
   if (menu.approvals) {
     items.push(['approvals', 'A approvals']);
   }
+  if (menu.spawn) {
+    items.push(['spawn', 'S spawn']);
+  }
   if (menu.orchestration) {
     items.push(
       ['orchestrate', 'O orchestrate']
@@ -499,7 +502,7 @@ function bgLine(line, bg, width) {
 function render(model, {
   width = 100, height = 0, error = null, load = os.loadavg(), view = 'auto', menu = null, selected = -1, edit = null, hits = null,
   folded = new Set(), provider = null, subview = null, help = false, detail = false, today = false, metric = 'tokens',
-  backups = null, logView = null, setup = null, headPicker = null, options = false, orchestrate = null, approvals = null,
+  backups = null, logView = null, setup = null, headPicker = null, options = false, orchestrate = null, approvals = null, spawn = null,
 } = {}) {
   const lines = [];
   const regions = [];
@@ -565,7 +568,7 @@ function render(model, {
     text: `roostr ${VERSION_LABEL} on this device${offered ? ` · v${offered} available, press u` : ' · run scripts/update.sh to match another device'}`,
   });
   if (menu) {
-    const activeDrawer = orchestrate ? 'orchestrate' : (today ? 'today' : (logView ? 'log' : (backups ? 'backups' : (options ? 'options' : (help ? 'help' : null)))));
+    const activeDrawer = orchestrate ? 'orchestrate' : (today ? 'today' : (logView ? 'log' : (backups ? 'backups' : (options ? 'options' : (spawn ? 'spawn' : (help ? 'help' : null))))));
     const bar = menuBar(menu, width, activeDrawer);
     for (const h of bar.hits) regions.push({ ...h, y: lines.length });
     lines.push(bar.line);
@@ -609,6 +612,10 @@ function render(model, {
     const ap = _views.approvalLines(approvals, width, model.now);
     for (const h of ap.hits || []) regions.push({ ...h, y: lines.length + h.y });
     lines.push(...ap.lines);
+  } else if (spawn) {
+    const sp = _views.spawnLines(spawn, width, model.now);
+    for (const h of sp.hits || []) regions.push({ ...h, y: lines.length + h.y });
+    lines.push(...sp.lines);
   } else if (orchestrate) {
     const orch = _views.orchestrateLines(orchestrate, model, width);
     for (const h of orch.hits) regions.push({ ...h, y: lines.length + h.y });
