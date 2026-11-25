@@ -444,7 +444,7 @@ function helpLines(menu, sources, width = 100) {
     more: ['MORE', [
       ['S', 'spawn: pick tool, model, effort, host and launch headless'],
       ...(menu && menu.orchestration ? [
-        ['O / T', 'orchestrate: plan, tasks, advisor, analytics, setup'],
+        ['O / T', 'orchestrate: plan, tasks, advisor, analytics, models, setup'],
         ['G', 'setup: tools and preferred models'],
         ['C', 'allow or continue the selected stuck pane'],
       ] : []),
@@ -1162,7 +1162,7 @@ function headLines(st, width) {
 // ------------------------------------------------------------ orchestrate TUI
 
 
-const ORCHESTRATE_TABS = ['tasks', 'analytics', 'daemon', 'setup'];
+const ORCHESTRATE_TABS = ['tasks', 'analytics', 'daemon', 'setup', 'models'];
 
 const ORCH_WINDOWS = [
   { label: '7d', days: 7, today: false },
@@ -1325,6 +1325,7 @@ function orchestrateState(model, cfg, warnings = [], initialTab = 'tasks', prefe
     by: 'model',
     windowIndex: 0,
     setup: setupState(c, warnings),
+    models: modelRouteState(),
     notice: null,
     error: null,
   };
@@ -1394,6 +1395,444 @@ function daemonLines(st, model, cfg, planDir, width) {
 }
 
 
+// ------------------------------------------------------------------ models
+// The `[5 models]` tab. It reads the same summary.json evidence the advisor
+// uses, next to the config pins, so the operator can see pass rates and cost
+// per pass and then pin or disable one tuple. Tool attribution comes from the
+// pinned task kind, never invented: a tuple with no kind says "auto".
+
+const MODEL_ROUTE_SORTS = ['runs', 'pass', 'cost', 'confidence'];
+
+const EFFORT_BY_TIER = { fast: 'low', balanced: 'medium', reasoning: 'high' };
+
+const MODEL_ROUTE_MIN_RUNS = [0, 3, 10];
+
+
+function modelRouteConfidence(runs) {
+  return runs >= 10 ? 'high' : runs >= 3 ? 'medium' : 'low';
+}
+
+
+function modelRouteTargets() {
+  return [
+    ...['fast', 'balanced', 'reasoning'].map((tier) => ({ scope: 'tier', key: tier, label: tier })),
+    ...config.TASK_KINDS.map((kind) => ({ scope: 'kind', key: kind, label: `kind:${kind}` })),
+  ];
+}
+
+
+function modelRouteState() {
+  return {
+    sel: 0,
+    targetIndex: 0,
+    open: false,
+    sort: 'runs',
+    sortDir: -1,
+    minRuns: 0,
+    tool: '',
+    effort: '',
+    notice: null,
+    error: null,
+    rows: [],
+  };
+}
+
+
+function routeStatsFromModule(cfg) {
+  let mod = null;
+  try {
+    mod = require('../model-stats');
+  } catch {
+    return null;
+  }
+  if (!mod || typeof mod.collectStats !== 'function') return null;
+  try {
+    const out = mod.collectStats({ config: cfg });
+    if (out && Array.isArray(out.stats)) return out.stats;
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+
+function routeNormalize(raw) {
+  const runs = Number.isFinite(raw.runs) ? Math.max(0, raw.runs) : 0;
+  const passRate = Number.isFinite(raw.passRate)
+    ? raw.passRate
+    : (Number.isFinite(raw.firstTryPass) && runs > 0 ? (raw.firstTryPass / runs) * 100 : null);
+  return {
+    tool: typeof raw.tool === 'string' && raw.tool ? raw.tool : 'auto',
+    model: String(raw.model || ''),
+    effort: typeof raw.effort === 'string' && raw.effort ? raw.effort : '?',
+    runs,
+    passRate,
+    avgCostUsd: Number.isFinite(raw.avgCostUsd) ? raw.avgCostUsd : null,
+    rework: Number.isFinite(raw.rework) ? raw.rework : 0,
+    lastUsedAt: raw.lastUsedAt || null,
+    confidence: raw.confidence || modelRouteConfidence(runs),
+    evidence: true,
+  };
+}
+
+
+// Models already pinned in the config, shown with 0 runs when nothing has run
+// yet. They stay pinnable so the empty tab is still actionable.
+function configRouteRows(cfg) {
+  const byKey = new Map();
+  const add = (tool, model, effort) => {
+    if (!model) return;
+    const key = `${tool || 'auto'}\u0000${model}`;
+    if (byKey.has(key)) return;
+    byKey.set(key, {
+      tool: tool || 'auto', model, effort: effort || '?', runs: 0, passRate: null,
+      avgCostUsd: null, rework: 0, lastUsedAt: null, confidence: 'low', evidence: false,
+    });
+  };
+  for (const [tier, model] of Object.entries(cfg.models || {})) add('auto', model, EFFORT_BY_TIER[tier]);
+  for (const kind of config.TASK_KINDS) {
+    const tk = (cfg.taskKinds || {})[kind] || {};
+    add(tk.tool, tk.model, tk.effort);
+  }
+  for (const role of config.ROLES) {
+    const r = (cfg.roles || {})[role] || {};
+    add(r.tool, r.model, r.effort);
+  }
+  return [...byKey.values()];
+}
+
+
+// Every tuple from summary.json, summed per tool/model/effort. The summary
+// carries by_kind_model_effort, so the tool comes from that kind's pin.
+function summaryRouteRows(cfg) {
+  const data = state.readJson(advisor.summaryPath());
+  if (!data || typeof data !== 'object') return [];
+  const byKey = new Map();
+  const add = (tool, model, effort, s) => {
+    if (!model || !s || !Number.isFinite(s.count) || s.count <= 0) return;
+    const key = `${tool || 'auto'}\u0000${model}\u0000${effort || '?'}`;
+    const cur = byKey.get(key) || {
+      tool: tool || 'auto', model, effort: effort || '?', runs: 0, passSum: 0, passN: 0,
+      costSum: 0, costN: 0, reworkSum: 0, reworkN: 0,
+    };
+    cur.runs += s.count;
+    if (Number.isFinite(s.first_try_pass_rate)) {
+      cur.passSum += s.first_try_pass_rate * s.count;
+      cur.passN += s.count;
+    }
+    if (Number.isFinite(s.avg_cost_usd)) {
+      cur.costSum += s.avg_cost_usd * s.count;
+      cur.costN += s.count;
+    }
+    if (Number.isFinite(s.avg_rework)) {
+      cur.reworkSum += s.avg_rework * s.count;
+      cur.reworkN += s.count;
+    }
+    byKey.set(key, cur);
+  };
+  for (const [kind, models] of Object.entries(data.by_kind_model_effort || {})) {
+    const tk = (cfg.taskKinds || {})[kind] || {};
+    for (const [model, efforts] of Object.entries(models || {})) {
+      for (const [effort, s] of Object.entries(efforts || {})) add(tk.tool, model, effort, s);
+    }
+  }
+  // Models that only appear in the flat tally still deserve a row.
+  const seen = new Set([...byKey.values()].map((r) => r.model));
+  for (const [model, s] of Object.entries(data.by_model || {})) {
+    if (seen.has(model)) continue;
+    add('auto', model, '?', s);
+  }
+  return [...byKey.values()].map((r) => ({
+    tool: r.tool,
+    model: r.model,
+    effort: r.effort,
+    runs: r.runs,
+    passRate: r.passN ? r.passSum / r.passN : null,
+    avgCostUsd: r.costN ? r.costSum / r.costN : null,
+    rework: r.reworkN ? r.reworkSum / r.reworkN : 0,
+    lastUsedAt: null,
+    confidence: modelRouteConfidence(r.runs),
+    evidence: true,
+  }));
+}
+
+
+function modelRouteRows(cfg) {
+  const fromModule = routeStatsFromModule(cfg);
+  if (fromModule) {
+    const rows = fromModule.map(routeNormalize).filter((r) => r.model);
+    if (rows.length) return rows;
+  }
+  const rows = summaryRouteRows(cfg);
+  if (rows.length) return rows;
+  return configRouteRows(cfg);
+}
+
+
+function modelRoutePins(cfg, model) {
+  if (!model) return [];
+  const out = [];
+  for (const tier of ['fast', 'balanced', 'reasoning']) if ((cfg.models || {})[tier] === model) out.push(`tier:${tier}`);
+  for (const kind of config.TASK_KINDS) if (((cfg.taskKinds || {})[kind] || {}).model === model) out.push(`kind:${kind}`);
+  for (const role of config.ROLES) if (((cfg.roles || {})[role] || {}).model === model) out.push(`role:${role}`);
+  return out;
+}
+
+
+function modelRouteSortValue(row, key) {
+  if (key === 'pass') return row.passRate === null ? -1 : row.passRate;
+  if (key === 'cost') {
+    const perPass = row.avgCostUsd === null || !row.passRate ? null : row.avgCostUsd / (row.passRate / 100);
+    return perPass === null ? Number.POSITIVE_INFINITY : perPass;
+  }
+  if (key === 'confidence') return ['low', 'medium', 'high'].indexOf(row.confidence);
+  return row.runs;
+}
+
+
+function modelRouteVisible(st, cfg) {
+  const all = modelRouteRows(cfg).filter((r) => r.runs >= st.minRuns)
+    .filter((r) => !st.tool || r.tool === st.tool)
+    .filter((r) => !st.effort || r.effort === st.effort);
+  all.sort((a, b) => {
+    const av = modelRouteSortValue(a, st.sort);
+    const bv = modelRouteSortValue(b, st.sort);
+    const cmp = av === bv ? 0 : (av < bv ? -1 : 1);
+    return (cmp * st.sortDir) || a.model.localeCompare(b.model);
+  });
+  return all;
+}
+
+
+function modelRouteLastUsed(model) {
+  try {
+    let latest = null;
+    for (const e of ledger.readEntries()) {
+      if (!e || e.model !== model) continue;
+      const t = Date.parse(e.at || e.ts || e.date || '');
+      if (Number.isFinite(t) && (latest === null || t > latest)) latest = t;
+    }
+    return latest;
+  } catch {
+    return null;
+  }
+}
+
+
+function modelRouteRationale(row) {
+  if (!row.runs) return 'no evidence yet · pinnable, the next spawn will use it';
+  const bits = [`${row.runs} runs`, `${row.passRate === null ? '?' : Math.round(row.passRate)}% first try`];
+  if (row.rework) bits.push(`${Math.round(row.rework * 100) / 100} rework`);
+  let verdict;
+  if (row.confidence === 'low') verdict = 'low confidence · needs more runs';
+  else if (row.passRate !== null && row.passRate >= 80) verdict = 'keep · passes on the first try';
+  else if (row.passRate !== null && row.passRate < 60) verdict = 'try another model or more effort';
+  else verdict = 'borderline · watch the rework count';
+  return `${bits.join(', ')} · ${verdict}`;
+}
+
+
+function modelRouteCost(row) {
+  if (row.avgCostUsd === null) return '?';
+  if (!row.passRate) return '?';
+  const perPass = row.avgCostUsd / (row.passRate / 100);
+  return `$${perPass.toFixed(2)}`;
+}
+
+
+function modelRouteLines(st, cfg, width) {
+  const all = modelRouteRows(cfg);
+  const rows = modelRouteVisible(st, cfg);
+  st.rows = rows;
+  if (st.sel >= rows.length) st.sel = Math.max(0, rows.length - 1);
+
+  const lines = [];
+  const hits = [];
+  const addHit = (h) => hits.push({ ...h, y: lines.length - 1 });
+
+  lines.push(`  ${bold(C.accent('MODELS'))}  ${C.dim('↑↓ row · ←→ pin target · p pin · d disable · ↵ detail · s sort · o order · m min runs')}`);
+  const sortLine = `  ${C.dim('min runs (m):')} ${C.text(String(st.minRuns))}  ${C.dim('tool (t):')} ${C.text(st.tool || 'all')}  ${C.dim('effort (e):')} ${C.text(st.effort || 'all')}  ${C.dim('sort (s) order (o):')} ${C.text(`${MODEL_ROUTE_SORTS.includes(st.sort) ? st.sort : 'runs'}${st.sortDir < 0 ? ' ↓' : ' ↑'}`)}`;
+  lines.push(sortLine);
+  const pinLine = (label, targets, offset) => {
+    let px = ui.strWidth(label);
+    const pills = targets.map((t, j) => {
+      const i = offset + j;
+      const pill = `[${t.label}]`;
+      const w = ui.strWidth(pill);
+      addHit({ action: 'orch-model-target', index: i, x0: px, x1: px + w - 1 });
+      px += w + 1;
+      return i === st.targetIndex ? bold(C.cyan(pill)) : C.dim(pill);
+    }).join(' ');
+    return label + pills;
+  };
+  const targets = modelRouteTargets();
+  const tierCount = 3;
+  lines.push(pinLine(`  ${C.dim('pin tier (←→):')} `, targets.slice(0, tierCount), 0));
+  lines.push(pinLine(`  ${C.dim('pin kind (←→):')} `, targets.slice(tierCount), tierCount));
+  if (st.notice) lines.push(`  ${bold(C.green(`✓ ${ui.clean(st.notice)}`))}`);
+  if (st.error) lines.push(`  ${C.red(ui.clean(st.error))}`);
+  lines.push('');
+
+  if (!rows.length) {
+    lines.push(C.dim(all.length
+      ? '  no model matches these filters'
+      : '  no evidence yet · pinned config models appear here with 0 runs'));
+    return { lines: lines.map((l) => ui.clip(l, width)), hits };
+  }
+
+  const badgeOf = (r) => {
+    if ((cfg.disabledModels || []).includes(r.model)) return { text: '[disabled]', paint: C.red };
+    const pins = modelRoutePins(cfg, r.model);
+    if (pins.length) return { text: '[pinned]', paint: C.green };
+    return null;
+  };
+  if (!all.some((r) => r.evidence)) {
+    lines.push(C.dim('  no evidence yet · these are the configured models and they stay pinnable'));
+  }
+  const showTool = width >= 96;
+  const showEffort = width >= 78;
+  const modelW = Math.max(8, Math.min(26, Math.max(...rows.map((r) => ui.strWidth(ui.clean(r.model))))));
+  const cell = (v, w, paint, right) => (right ? ui.cell(v, w, paint, true) : ui.cell(v, w, paint));
+  const confPaint = (c) => (c === 'high' ? C.green : c === 'medium' ? C.yellow : C.dim);
+
+  lines.push(C.dim(`    ${showTool ? 'tool      ' : ''}${ui.padEnd('model', modelW)} badge      ${showEffort ? 'effort  ' : ''}runs   first-try  $/pass   conf    `));
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    const on = i === st.sel;
+    const badge = badgeOf(r);
+    let line = `${on ? bold(C.cyan('  › ')) : '    '}`;
+    if (showTool) line += `${cell(ui.clean(r.tool), 9, C.text)} `;
+    line += `${cell(ui.clean(r.model), modelW, on ? bold(C.text) : C.text)}`;
+    if (badge) line += ` ${badge.paint(badge.text)}`;
+    line += ` ${showEffort ? `${cell(ui.clean(r.effort), 7, C.text)} ` : ''}${cell(String(r.runs), 6, C.text, true)} ${cell(r.passRate === null ? '?' : `${Math.round(r.passRate)}%`, 9, C.text, true)} ${cell(modelRouteCost(r), 7, C.text, true)} ${cell(r.confidence, 8, confPaint(r.confidence))}`;
+    if (!r.evidence) line += C.dim('  no evidence yet');
+    lines.push(on ? bold(line) : line);
+    addHit({ action: 'orch-model-pin', index: i, x0: 0, x1: Math.max(0, Math.min(width - 1, 6)) });
+    addHit({ action: 'orch-model-disable', index: i, x0: Math.max(0, width - 12), x1: Math.max(0, width - 1) });
+    addHit({ action: 'orch-model-row', index: i, x0: 7, x1: Math.max(7, width - 13) });
+  }
+
+  if (st.open) {
+    const r = rows[st.sel];
+    if (r) {
+      const used = r.lastUsedAt || modelRouteLastUsed(r.model);
+      const ago = used === null ? 'never' : `${_model.fmtDuration(Math.max(0, Date.now() - used))} ago`;
+      lines.push('');
+      lines.push(`  ${bold(C.accent('DETAIL'))}  ${C.text(ui.clean(r.model))} ${C.dim(`· ${ui.clean(r.tool)} · ${ui.clean(r.effort)}`)}`);
+      lines.push(`  ${C.dim('last used')}  ${C.text(ago)}`);
+      lines.push(`  ${C.dim('why')}        ${C.text(ui.truncate(modelRouteRationale(r), Math.max(16, width - 14)))}`);
+      const pins = modelRoutePins(cfg, r.model);
+      if (pins.length) lines.push(`  ${C.dim('pinned to')}  ${C.green(pins.join(', '))}`);
+      if ((cfg.disabledModels || []).includes(r.model)) lines.push(`  ${C.red('disabled · enable before pinning')}`);
+    }
+  }
+  if (all.length > rows.length) lines.push(C.dim(`  ${rows.length} of ${all.length} tuples shown`));
+  return { lines: lines.map((l) => ui.clip(l, width)), hits };
+}
+
+
+function modelRouteCycle(list, value, dir = 1) {
+  const i = list.indexOf(value);
+  return list[(i + dir + list.length) % Math.max(1, list.length)];
+}
+
+
+function modelRoutePin(st, cfg) {
+  const row = st.rows[st.sel];
+  if (!row) return;
+  const target = modelRouteTargets()[st.targetIndex] || modelRouteTargets()[0];
+  if ((cfg.disabledModels || []).includes(row.model)) {
+    st.error = `${row.model} is disabled; enable it before pinning`;
+    st.notice = null;
+    return;
+  }
+  try {
+    if (target.scope === 'tier') {
+      cfg.models[target.key] = row.model;
+    } else {
+      if (!cfg.taskKinds[target.key]) cfg.taskKinds[target.key] = { tool: '', model: '', fallbacks: [], effort: '' };
+      cfg.taskKinds[target.key].model = row.model;
+    }
+    config.saveConfig(cfg);
+    st.notice = `pinned ${row.model} to ${target.label}`;
+    st.error = null;
+  } catch (e) {
+    st.error = (e && e.message) || String(e);
+  }
+}
+
+
+function modelRouteDisable(st, cfg) {
+  const row = st.rows[st.sel];
+  if (!row) return;
+  const on = (cfg.disabledModels || []).includes(row.model);
+  cfg.disabledModels = on
+    ? (cfg.disabledModels || []).filter((m) => m !== row.model)
+    : [...(cfg.disabledModels || []), row.model];
+  try {
+    config.saveConfig(cfg);
+    st.notice = `${on ? 'enabled' : 'disabled'} ${row.model}`;
+    st.error = null;
+  } catch (e) {
+    st.error = (e && e.message) || String(e);
+  }
+}
+
+
+// Keys for the models tab. `esc` closes the detail before the whole tab.
+function modelRouteKey(st, key, cfg) {
+  st.rows = modelRouteVisible(st, cfg);
+  const rows = st.rows;
+  const n = rows.length;
+  if (n && st.sel >= n) st.sel = n - 1;
+  if (st.sel < 0) st.sel = 0;
+  if (st.open && (key === '\x1b' || key === 'q')) { st.open = false; return null; }
+  if (key === '\x1b' || key === '\x03' || key === 'q') return { cancel: true };
+  if (key === '\x1b[A' || key === 'k') {
+    if (n) st.sel = (st.sel - 1 + n) % n;
+    return null;
+  }
+  if (key === '\x1b[B' || key === 'j') {
+    if (n) st.sel = (st.sel + 1) % n;
+    return null;
+  }
+  if (key === '\x1b[D' || key === 'h') {
+    st.targetIndex = (st.targetIndex - 1 + modelRouteTargets().length) % modelRouteTargets().length;
+    return null;
+  }
+  if (key === '\x1b[C' || key === 'l') {
+    st.targetIndex = (st.targetIndex + 1) % modelRouteTargets().length;
+    return null;
+  }
+  if (key === 'p') { modelRoutePin(st, cfg); return null; }
+  if (key === 'd') { modelRouteDisable(st, cfg); return null; }
+  if (key === '\r' || key === '\n') { st.open = !st.open; return null; }
+  if (key === 's') {
+    st.sort = MODEL_ROUTE_SORTS[(MODEL_ROUTE_SORTS.indexOf(st.sort) + 1) % MODEL_ROUTE_SORTS.length];
+    return null;
+  }
+  if (key === 'o') { st.sortDir = st.sortDir < 0 ? 1 : -1; return null; }
+  if (key === 'm') {
+    st.minRuns = MODEL_ROUTE_MIN_RUNS[(MODEL_ROUTE_MIN_RUNS.indexOf(st.minRuns) + 1) % MODEL_ROUTE_MIN_RUNS.length];
+    st.sel = 0;
+    return null;
+  }
+  if (key === 't') {
+    const tools = ['', ...new Set(modelRouteRows(cfg).map((r) => r.tool))];
+    st.tool = modelRouteCycle(tools, st.tool);
+    st.sel = 0;
+    return null;
+  }
+  if (key === 'e') {
+    const efforts = ['', ...new Set(modelRouteRows(cfg).map((r) => r.effort).filter((e) => e && e !== '?'))];
+    st.effort = modelRouteCycle(efforts, st.effort);
+    st.sel = 0;
+    return null;
+  }
+  return null;
+}
+
+
 function orchestrateLines(stOrModel, modelOrWidth, widthOrSt = 100, hits = null, y0 = 0) {
   let st;
   let model;
@@ -1428,6 +1867,7 @@ function orchestrateLines(stOrModel, modelOrWidth, widthOrSt = 100, hits = null,
     ['analytics', '2 analytics · summary'],
     ['daemon', '3 daemon · plan'],
     ['setup', '4 setup'],
+    ['models', '5 models'],
   ];
   let head = `${bold(C.title('orchestrate'))}  `;
   let x = ui.strWidth(head);
@@ -1448,7 +1888,7 @@ function orchestrateLines(stOrModel, modelOrWidth, widthOrSt = 100, hits = null,
     head += C.dim(closePill) + ' ';
     x += cw + 1;
   }
-  const hint = 'tab/1-4 switch';
+  const hint = 'tab/1-5 switch';
   if (x + ui.strWidth(hint) <= width) head += C.dim(hint);
   const lines = [head, ''];
 
@@ -1463,6 +1903,13 @@ function orchestrateLines(stOrModel, modelOrWidth, widthOrSt = 100, hits = null,
   if (st.tab === 'daemon') {
     const sub = daemonLines(st, model, cfg, planDir, width);
     return { lines: [...lines, ...sub].map((l) => ui.clip(l, width)), hits: localHits };
+  }
+
+  if (st.tab === 'models') {
+    if (!st.models) st.models = modelRouteState();
+    const sub = modelRouteLines(st.models, cfg, width);
+    for (const h of sub.hits) addHit(h);
+    return { lines: [...lines, ...sub.lines].map((l) => ui.clip(l, width)), hits: localHits };
   }
 
   if (st.tab === 'analytics') {
@@ -1690,6 +2137,7 @@ function orchestrateKey(st, key, model = null) {
     }
     if (key === '1' && !st.setup.edit) { st.tab = 'tasks'; return null; }
     if (key === '2' && !st.setup.edit) { st.tab = 'analytics'; return null; }
+    if (key === '5' && !st.setup.edit) { st.tab = 'models'; return null; }
     const r = setupKey(st.setup, key);
     if (r && r.cancel) return { cancel: true };
     if (r && r.save) return { saveSetup: true };
@@ -1734,6 +2182,27 @@ function orchestrateKey(st, key, model = null) {
     return null;
   }
 
+  if (st.tab === 'models') {
+    const cfg = st.setup ? st.setup.config : config.defaultConfig();
+    if (!st.models) st.models = modelRouteState();
+    if (key === '\t') {
+      st.tab = ORCHESTRATE_TABS[(ORCHESTRATE_TABS.indexOf(st.tab) + 1) % ORCHESTRATE_TABS.length];
+      st.notice = null;
+      st.error = null;
+      return null;
+    }
+    const digit = { 1: 'tasks', 2: 'analytics', 3: 'daemon', 4: 'setup', 5: 'models', S: 'setup' }[key];
+    if (digit) {
+      st.tab = digit;
+      st.notice = null;
+      st.error = null;
+      return null;
+    }
+    const r = modelRouteKey(st.models, key, cfg);
+    if (r && r.cancel) return r;
+    return null;
+  }
+
   if (key === '\x1b' || key === '\x03' || key === 'q') return { cancel: true };
   if (key === '\t') {
     st.tab = ORCHESTRATE_TABS[(ORCHESTRATE_TABS.indexOf(st.tab) + 1) % ORCHESTRATE_TABS.length];
@@ -1745,6 +2214,7 @@ function orchestrateKey(st, key, model = null) {
   if (key === '2') { st.tab = 'analytics'; return null; }
   if (key === '3') { st.tab = 'daemon'; return null; }
   if (key === '4' || key === 'S') { st.tab = 'setup'; return null; }
+  if (key === '5') { st.tab = 'models'; return null; }
   if (key === 's') {
     rebuildSummaryInPlace(st);
     return null;
@@ -2248,7 +2718,8 @@ function spawnBadge(st) {
   const tool = rec.recommendedTool || '?';
   const model = rec.recommendedModel || '?';
   const effort = rec.recommendedEffort || '?';
-  return `${tool} / ${model} / ${effort} [${pass === null ? '?' : pass}% 1st-try pass, $${cost === null ? '?' : cost}/pass]`;
+  const pinned = Boolean(rec.settings && rec.settings.model);
+  return `${pinned ? '[pinned] ' : ''}${tool} / ${model} / ${effort} [${pass === null ? '?' : pass}% 1st-try pass, $${cost === null ? '?' : cost}/pass]`;
 }
 
 function spawnLines(st, width, now = Date.now()) {
@@ -2328,4 +2799,4 @@ function spawnLaunch(st, deps = {}) {
 }
 
 
-Object.assign(module.exports, { AGENT_COLOUR, EIGHTHS, GRILL_MODES, KIND_EFFORTS, LOG_KINDS, MODEL_COLUMNS, MODEL_GAP, MODEL_LIMIT, MODEL_NAME_MAX, ORCHESTRATE_TABS, ORCH_WINDOWS, ROLE_EFFORTS, SETUP_ROWS, SPAWN_DIRECT_TOOLS, SPAWN_EFFORTS, SPAWN_FIELDS, SPAWN_HOSTS, SPAWN_T3_FIELDS, SPAWN_TOOLS, TASK_KIND_ROWS, agentPaint, apportion, approvalAction, approvalLines, approvalState, approvalsFile, backupAgo, backupLines, cloneConfig, collectModels, cycleValue, daemonLines, detailBox, disabledCandidates, discoverPlanDirs, findTokscale, fmtReset, headLines, helpLines, hourChart, isKnownTaskKind, loadApprovals, loadPendingSpawnTasks, loadPlanTasks, logAgo, logViewLines, modelCells, modelLayout, modelPaint, modelShareLines, modelStatLine, modelTableLines, optionsLines, orchestrateKey, orchestrateLines, orchestrateState, paceCell, paceLine, providerOf, providers, rebuildSummaryInPlace, refreshBackups, resolveRepoRoot, saveTaskOverride, setupApplyEdit, setupCycle, setupEnter, setupKey, setupLines, setupReady, setupSpace, setupState, shortDir, sourcesOf, spawnBadge, spawnCycleField, spawnCycleValue, spawnFieldLabel, spawnFields, spawnKey, spawnLaunch, spawnLines, spawnModelChoices, spawnModelsByTool, spawnState, spawnTaskFile, spawnValues, summaryModelStats, t3EffortOptions, t3IsAvailable, t3ProviderChoices, taskKindOf, todayLines, tokensOf, workspaceRows });
+Object.assign(module.exports, { AGENT_COLOUR, EIGHTHS, EFFORT_BY_TIER, GRILL_MODES, KIND_EFFORTS, LOG_KINDS, MODEL_COLUMNS, MODEL_GAP, MODEL_LIMIT, MODEL_NAME_MAX, MODEL_ROUTE_MIN_RUNS, MODEL_ROUTE_SORTS, ORCHESTRATE_TABS, ORCH_WINDOWS, ROLE_EFFORTS, SETUP_ROWS, SPAWN_DIRECT_TOOLS, SPAWN_EFFORTS, SPAWN_FIELDS, SPAWN_HOSTS, SPAWN_T3_FIELDS, SPAWN_TOOLS, TASK_KIND_ROWS, agentPaint, apportion, approvalAction, approvalLines, approvalState, approvalsFile, backupAgo, backupLines, cloneConfig, collectModels, configRouteRows, cycleValue, daemonLines, detailBox, disabledCandidates, discoverPlanDirs, findTokscale, fmtReset, headLines, helpLines, hourChart, isKnownTaskKind, loadApprovals, loadPendingSpawnTasks, loadPlanTasks, logAgo, logViewLines, modelCells, modelLayout, modelPaint, modelRouteCost, modelRouteKey, modelRouteLastUsed, modelRouteLines, modelRoutePins, modelRouteRationale, modelRouteRows, modelRouteState, modelRouteTargets, modelRouteVisible, modelShareLines, modelStatLine, modelTableLines, optionsLines, orchestrateKey, orchestrateLines, orchestrateState, paceCell, paceLine, providerOf, providers, rebuildSummaryInPlace, refreshBackups, resolveRepoRoot, routeNormalize, saveTaskOverride, setupApplyEdit, setupCycle, setupEnter, setupKey, setupLines, setupReady, setupSpace, setupState, shortDir, sourcesOf, spawnBadge, spawnCycleField, spawnCycleValue, spawnFieldLabel, spawnFields, spawnKey, spawnLaunch, spawnLines, spawnModelChoices, spawnModelsByTool, spawnState, spawnTaskFile, spawnValues, summaryModelStats, summaryRouteRows, t3EffortOptions, t3IsAvailable, t3ProviderChoices, taskKindOf, todayLines, tokensOf, workspaceRows });

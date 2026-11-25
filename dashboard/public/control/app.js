@@ -59,6 +59,12 @@
     forceRecoveryOpen: false,
     sidebarCollapsed: false,
     viewMode: 'all',
+    pageView: 'monitor',
+    modelsData: null,
+    modelsError: null,
+    modelsRowErrors: {},
+    modelsMinRuns: 0,
+    modelsSort: { key: 'runs', dir: 'desc' },
     filterText: '',
     statusFilter: 'all',
     collapsed: loadCollapsedState(),
@@ -1848,6 +1854,12 @@
     spawnFillModels();
   }
 
+  function pinnedModelForKind(kind) {
+    const cfg = state.modelsData && state.modelsData.config;
+    const entry = cfg && cfg.kinds && cfg.kinds[kind];
+    return entry && entry.model ? entry.model : null;
+  }
+
   function spawnApplyRecommendation(rec) {
     spawnUi.rec = rec;
     const badge = document.getElementById('spawn-recommendation');
@@ -1857,8 +1869,10 @@
     if (badge) {
       const pass = recommended.passRate === null || recommended.passRate === undefined ? '?' : recommended.passRate;
       const cost = recommended.avgCostUsd === null || recommended.avgCostUsd === undefined ? '?' : recommended.avgCostUsd;
+      const kindEl = document.getElementById('spawn-kind');
+      const pinned = Boolean(recommended.model && kindEl && pinnedModelForKind(kindEl.value) === recommended.model);
       badge.textContent = recommended.tool
-        ? `Recommended: ${recommended.tool} / ${recommended.model || '?'} / ${recommended.effort || '?'} [${pass}% 1st-try pass, $${cost}/pass]`
+        ? `${pinned ? '[pinned] ' : ''}Recommended: ${recommended.tool} / ${recommended.model || '?'} / ${recommended.effort || '?'} [${pass}% 1st-try pass, $${cost}/pass]`
         : 'recommendation: type a task';
     }
 
@@ -1989,6 +2003,474 @@
     } catch (err) {
       if (status) status.textContent = `spawn failed: ${err.message}`;
     }
+  }
+
+  // ------------------------------------------------------------- models view
+
+  const MODEL_SORTS = ['runs', 'pass', 'cost', 'confidence'];
+
+  function confidenceBadge(confidence) {
+    const level = ['high', 'medium', 'low'].includes(confidence) ? confidence : 'low';
+    return badge(`${level} confidence`, `confidence-${level}`);
+  }
+
+  function normalizeModelConfig(raw) {
+    const c = raw && typeof raw === 'object' ? raw : {};
+    const pick = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
+    return {
+      tiers: pick(c.tiers || c.models),
+      kinds: pick(c.kinds || c.taskKinds),
+      roles: pick(c.roles),
+      disabledModels: Array.isArray(c.disabledModels) ? c.disabledModels.slice() : [],
+    };
+  }
+
+  function normalizeModelStat(raw) {
+    const r = raw && typeof raw === 'object' ? raw : {};
+    let tool = r.tool;
+    let model = r.model;
+    let effort = r.effort;
+    if (typeof r.key === 'string') {
+      const parts = r.key.split(/[|:]/).map((p) => p.trim()).filter(Boolean);
+      if (!tool && parts.length >= 3) tool = parts[0];
+      if (!model) model = parts.length >= 2 ? parts[parts.length - 2] : parts[0];
+      if (!effort) effort = parts[parts.length - 1];
+    }
+    const runs = Number.isFinite(r.runs) ? Math.max(0, r.runs) : 0;
+    const firstTryPass = Number.isFinite(r.firstTryPass) ? Math.max(0, r.firstTryPass) : null;
+    const passRate = Number.isFinite(r.passRate)
+      ? r.passRate
+      : (firstTryPass !== null && runs > 0 ? (firstTryPass / runs) * 100 : null);
+    return {
+      tool: typeof tool === 'string' && tool ? tool : 'auto',
+      model: typeof model === 'string' ? model : '',
+      effort: typeof effort === 'string' && effort ? effort : '?',
+      runs,
+      firstTryPass,
+      passRate,
+      avgCostUsd: Number.isFinite(r.avgCostUsd) ? r.avgCostUsd : null,
+      rework: Number.isFinite(r.rework) ? r.rework : 0,
+      lastUsedAt: r.lastUsedAt || null,
+      confidence: r.confidence || (runs >= 10 ? 'high' : runs >= 3 ? 'medium' : 'low'),
+      evidence: true,
+    };
+  }
+
+  function configModelRows(config) {
+    const rows = [];
+    const seen = new Set();
+    const add = (tool, model, effort) => {
+      if (!model || seen.has(`${tool || 'auto'}\u0000${model}`)) return;
+      seen.add(`${tool || 'auto'}\u0000${model}`);
+      rows.push({
+        tool: tool || 'auto', model, effort: effort || '?', runs: 0, firstTryPass: null, passRate: null,
+        avgCostUsd: null, rework: 0, lastUsedAt: null, confidence: 'low', evidence: false,
+      });
+    };
+    for (const [tier, model] of Object.entries(config.tiers)) add('auto', model, { fast: 'low', balanced: 'medium', reasoning: 'high' }[tier]);
+    for (const [kind, entry] of Object.entries(config.kinds)) add(entry && entry.tool, entry && entry.model, entry && entry.effort);
+    for (const [role, entry] of Object.entries(config.roles)) add(entry && entry.tool, entry && entry.model, entry && entry.effort);
+    return rows;
+  }
+
+  function normalizeModelsPayload(raw) {
+    const r = raw && typeof raw === 'object' ? raw : {};
+    const list = Array.isArray(r.stats) ? r.stats : (r.stats && Array.isArray(r.stats.tuples) ? r.stats.tuples : []);
+    const config = normalizeModelConfig(r.config);
+    const stats = list.map(normalizeModelStat).filter((x) => x.model);
+    const rows = stats.length ? stats : configModelRows(config);
+    const providersRaw = Array.isArray(r.providers) ? r.providers : [];
+    const providers = providersRaw.map((p) => ({
+      name: String((p && (p.name || p.tool || p.provider)) || '?'),
+      ok: Boolean(p && (p.available === true || p.ok === true || p.authenticated === true)),
+      authenticated: Boolean(p && p.authenticated === true),
+      reason: (p && p.reason) ? String(p.reason) : '',
+    }));
+    return {
+      config,
+      rows,
+      providers,
+      generatedAt: r.generatedAt || r.generated_at || null,
+      empty: !stats.length,
+      totals: (r.stats && r.stats.totals) || r.totals || null,
+    };
+  }
+
+  function confidenceRank(confidence) {
+    return ['low', 'medium', 'high'].indexOf(confidence);
+  }
+
+  function costPerPass(row) {
+    if (row.avgCostUsd === null || !row.passRate) return null;
+    return row.avgCostUsd / (row.passRate / 100);
+  }
+
+  function pinTargets(config) {
+    const out = [];
+    for (const tier of ['fast', 'balanced', 'reasoning']) out.push({ scope: 'tier', key: tier, label: `tier ${tier}` });
+    for (const kind of Object.keys(config.kinds)) out.push({ scope: 'kind', key: kind, label: `kind ${kind}` });
+    for (const role of Object.keys(config.roles)) out.push({ scope: 'role', key: role, label: `role ${role}` });
+    return out;
+  }
+
+  function pinnedTargets(config, model) {
+    const out = [];
+    for (const tier of ['fast', 'balanced', 'reasoning']) if (config.tiers[tier] === model) out.push(`tier:${tier}`);
+    for (const kind of Object.keys(config.kinds)) if (config.kinds[kind] && config.kinds[kind].model === model) out.push(`kind:${kind}`);
+    for (const role of Object.keys(config.roles)) if (config.roles[role] && config.roles[role].model === model) out.push(`role:${role}`);
+    return out;
+  }
+
+  function modelsRows(payload, filters) {
+    const f = filters || {};
+    const minRuns = Number(f.minRuns) || 0;
+    const tool = f.tool && f.tool !== 'all' ? f.tool : null;
+    const effort = f.effort && f.effort !== 'all' ? f.effort : null;
+    const rows = payload.rows
+      .filter((r) => r.runs >= minRuns)
+      .filter((r) => !tool || r.tool === tool)
+      .filter((r) => !effort || r.effort === effort);
+    const sort = MODEL_SORTS.includes(f.sort) ? f.sort : 'runs';
+    const dir = f.dir === 'asc' ? 1 : -1;
+    const value = (r) => {
+      if (sort === 'pass') return r.passRate === null ? -1 : r.passRate;
+      if (sort === 'cost') {
+        const c = costPerPass(r);
+        return c === null ? Number.POSITIVE_INFINITY : c;
+      }
+      if (sort === 'confidence') return confidenceRank(r.confidence);
+      return r.runs;
+    };
+    rows.sort((a, b) => {
+      const av = value(a);
+      const bv = value(b);
+      const cmp = av === bv ? 0 : (av < bv ? -1 : 1);
+      return (cmp * dir) || a.model.localeCompare(b.model);
+    });
+    return { rows, total: payload.rows.length, sort };
+  }
+
+  function setPageView(view) {
+    state.pageView = ['monitor', 'approvals', 'models'].includes(view) ? view : 'monitor';
+    document.body.classList.remove('page-monitor', 'page-approvals', 'page-models');
+    document.body.classList.add(`page-${state.pageView}`);
+    document.querySelectorAll('#page-tabs [data-page]').forEach((btn) => {
+      const active = btn.getAttribute('data-page') === state.pageView;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+    if (state.pageView === 'models') {
+      const card = document.getElementById('models-details');
+      if (card) card.open = true;
+      refreshModels();
+    } else if (state.pageView === 'approvals') {
+      const card = document.getElementById('approvals-details');
+      if (card) card.open = true;
+      refreshApprovals();
+    }
+  }
+
+  function renderProviderStrip(providers) {
+    const strip = document.getElementById('provider-health');
+    if (!strip) return;
+    strip.textContent = '';
+    if (!providers.length) {
+      const none = document.createElement('span');
+      none.className = 'muted';
+      none.textContent = 'provider health: no report';
+      strip.appendChild(none);
+      return;
+    }
+    for (const p of providers) {
+      const span = badge(p.authenticated ? `${p.name} verified` : p.ok ? `${p.name} up` : `${p.name} down`,
+        p.authenticated ? 'provider-ok' : p.ok ? 'provider-warn' : 'provider-down');
+      if (p.reason) span.title = p.reason;
+      strip.appendChild(span);
+    }
+  }
+
+  function modelRowKey(row) {
+    return `${row.tool}\u0000${row.model}\u0000${row.effort}`;
+  }
+
+  function buildModelRow(row, payload, targets) {
+    const tr = document.createElement('tr');
+    const config = payload.config;
+    const key = modelRowKey(row);
+
+    const modelTd = document.createElement('td');
+    modelTd.className = 'models-model';
+    const name = document.createElement('strong');
+    name.textContent = row.model;
+    modelTd.appendChild(name);
+    const pins = pinnedTargets(config, row.model);
+    if (config.disabledModels.includes(row.model)) modelTd.appendChild(badge('disabled', 'model-disabled'));
+    else if (pins.length) modelTd.appendChild(badge('pinned', 'model-pinned'));
+    if (pins.length) {
+      const note = document.createElement('span');
+      note.className = 'muted model-pins';
+      note.textContent = pins.join(', ');
+      modelTd.appendChild(note);
+    }
+    tr.appendChild(modelTd);
+
+    for (const value of [row.tool, row.effort, String(row.runs)]) {
+      const td = document.createElement('td');
+      td.textContent = value;
+      tr.appendChild(td);
+    }
+    const passTd = document.createElement('td');
+    passTd.textContent = row.passRate === null ? '?' : `${Math.round(row.passRate)}%`;
+    tr.appendChild(passTd);
+    const costTd = document.createElement('td');
+    const perPass = costPerPass(row);
+    costTd.textContent = perPass === null ? '?' : `$${perPass.toFixed(2)}`;
+    tr.appendChild(costTd);
+    const confTd = document.createElement('td');
+    confTd.appendChild(confidenceBadge(row.confidence));
+    if (!row.evidence) {
+      const hint = document.createElement('span');
+      hint.className = 'muted model-no-evidence';
+      hint.textContent = ' no evidence yet';
+      confTd.appendChild(hint);
+    }
+    tr.appendChild(confTd);
+
+    const actionsTd = document.createElement('td');
+    actionsTd.className = 'models-actions';
+    const select = document.createElement('select');
+    select.className = 'model-pin-target';
+    select.setAttribute('aria-label', `Pin ${row.model} to`);
+    for (const target of targets) {
+      const opt = document.createElement('option');
+      opt.value = `${target.scope}:${target.key}`;
+      opt.textContent = target.label;
+      select.appendChild(opt);
+    }
+    const pinBtn = document.createElement('button');
+    pinBtn.type = 'button';
+    pinBtn.className = 'small';
+    pinBtn.textContent = 'Pin';
+    pinBtn.addEventListener('click', () => pinModel(row, select.value, key));
+    const toggleBtn = document.createElement('button');
+    toggleBtn.type = 'button';
+    const isDisabled = config.disabledModels.includes(row.model);
+    toggleBtn.className = isDisabled ? 'small' : 'small danger';
+    toggleBtn.textContent = isDisabled ? 'Enable' : 'Disable';
+    toggleBtn.addEventListener('click', () => toggleModelDisabled(row, !isDisabled));
+    actionsTd.appendChild(select);
+    actionsTd.appendChild(pinBtn);
+    actionsTd.appendChild(toggleBtn);
+    tr.appendChild(actionsTd);
+
+    if (state.modelsRowErrors[key]) {
+      const errTr = document.createElement('tr');
+      errTr.className = 'model-error-row';
+      const errTd = document.createElement('td');
+      errTd.colSpan = 8;
+      errTd.textContent = state.modelsRowErrors[key];
+      errTr.appendChild(errTd);
+      return [tr, errTr];
+    }
+    return [tr];
+  }
+
+  function renderModels() {
+    const content = document.getElementById('models-content');
+    const statusEl = document.getElementById('models-status');
+    const countEl = document.getElementById('models-count');
+    if (!content) return;
+    content.textContent = '';
+
+    if (!state.modelsData) {
+      if (countEl) countEl.textContent = '0';
+      const err = document.createElement('div');
+      err.className = 'models-error';
+      err.textContent = state.modelsError || 'Models endpoint unavailable.';
+      const retry = document.createElement('button');
+      retry.type = 'button';
+      retry.className = 'small';
+      retry.textContent = 'Retry';
+      retry.addEventListener('click', refreshModels);
+      err.appendChild(retry);
+      content.appendChild(err);
+      if (statusEl) statusEl.textContent = 'models unavailable';
+      renderProviderStrip([]);
+      return;
+    }
+
+    const payload = state.modelsData;
+    renderProviderStrip(payload.providers);
+    const filters = {
+      minRuns: state.modelsMinRuns,
+      tool: document.getElementById('models-tool-filter') ? document.getElementById('models-tool-filter').value : 'all',
+      effort: document.getElementById('models-effort-filter') ? document.getElementById('models-effort-filter').value : 'all',
+      sort: state.modelsSort.key,
+      dir: state.modelsSort.dir,
+    };
+    const { rows, total } = modelsRows(payload, filters);
+    if (countEl) countEl.textContent = String(total);
+    if (statusEl) {
+      statusEl.textContent = payload.empty
+        ? 'no evidence yet'
+        : `${rows.length} of ${total} tuples · updated ${payload.generatedAt ? new Date(payload.generatedAt).toLocaleTimeString() : new Date().toLocaleTimeString()}`;
+    }
+
+    if (payload.empty) {
+      const hint = document.createElement('p');
+      hint.className = 'muted models-empty-hint';
+      hint.textContent = 'No evidence yet. These are the configured models with 0 runs; pin one to route the next spawn.';
+      content.appendChild(hint);
+    }
+
+    if (!rows.length) {
+      const empty = document.createElement('span');
+      empty.className = 'muted';
+      empty.textContent = total ? 'No model matches these filters.' : 'No model configured.';
+      content.appendChild(empty);
+      return;
+    }
+
+    const targets = pinTargets(payload.config);
+    const wrap = document.createElement('div');
+    wrap.className = 'monitor-table-wrap';
+    const table = document.createElement('table');
+    table.className = 'monitor-table models-table';
+    const thead = document.createElement('thead');
+    const headRow = document.createElement('tr');
+    const columns = [
+      ['model', 'model'],
+      ['tool', 'tool'],
+      ['effort', 'effort'],
+      ['runs', 'runs'],
+      ['first-try', 'pass'],
+      ['$/pass', 'cost'],
+      ['confidence', 'confidence'],
+      ['pin / disable', null],
+    ];
+    for (const [label, sortKey] of columns) {
+      const th = document.createElement('th');
+      if (sortKey) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'sort-button';
+        btn.textContent = state.modelsSort.key === sortKey
+          ? `${label} ${state.modelsSort.dir === 'asc' ? '↑' : '↓'}`
+          : label;
+        btn.addEventListener('click', () => {
+          if (state.modelsSort.key === sortKey) state.modelsSort.dir = state.modelsSort.dir === 'asc' ? 'desc' : 'asc';
+          else state.modelsSort = { key: sortKey, dir: sortKey === 'cost' ? 'asc' : 'desc' };
+          renderModels();
+        });
+        th.appendChild(btn);
+      } else {
+        th.textContent = label;
+      }
+      headRow.appendChild(th);
+    }
+    thead.appendChild(headRow);
+    table.appendChild(thead);
+    const tbody = document.createElement('tbody');
+    for (const row of rows) {
+      const trs = buildModelRow(row, payload, targets);
+      for (const tr of trs) tbody.appendChild(tr);
+    }
+    table.appendChild(tbody);
+    wrap.appendChild(table);
+    content.appendChild(wrap);
+  }
+
+  async function refreshModels() {
+    try {
+      const res = await fetch('/agents/api/models', { credentials: 'same-origin' });
+      if (res.status === 401) {
+        window.location.assign('/agents/auth/login?next=' + encodeURIComponent(window.location.pathname));
+        return;
+      }
+      let data = null;
+      try { data = await res.json(); } catch { data = null; }
+      if (!res.ok) {
+        state.modelsData = null;
+        state.modelsError = (data && data.error) || `Models request failed (${res.status}).`;
+        renderModels();
+        return;
+      }
+      state.modelsError = null;
+      state.modelsRowErrors = {};
+      state.modelsData = normalizeModelsPayload(data);
+      syncModelFilters();
+      renderModels();
+    } catch (err) {
+      state.modelsData = null;
+      state.modelsError = `Models request failed: ${(err && err.message) || 'network error'}.`;
+      renderModels();
+    }
+  }
+
+  function syncModelFilters() {
+    const toolSelect = document.getElementById('models-tool-filter');
+    const effortSelect = document.getElementById('models-effort-filter');
+    if (!toolSelect || !effortSelect || !state.modelsData) return;
+    const tools = [...new Set(state.modelsData.rows.map((r) => r.tool))].sort();
+    const efforts = [...new Set(state.modelsData.rows.map((r) => r.effort))].filter((e) => e && e !== '?').sort();
+    const fill = (select, values) => {
+      const current = select.value;
+      select.textContent = '';
+      for (const value of ['all', ...values]) {
+        const opt = document.createElement('option');
+        opt.value = value;
+        opt.textContent = value;
+        select.appendChild(opt);
+      }
+      select.value = values.includes(current) || current === 'all' ? current : 'all';
+    };
+    fill(toolSelect, tools);
+    fill(effortSelect, efforts);
+  }
+
+  async function postModels(path, body) {
+    const res = await fetch(path, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', 'X-Roostr-CSRF': '1' },
+      body: JSON.stringify(body),
+    });
+    let data = null;
+    try { data = await res.json(); } catch { data = null; }
+    if (res.status === 401) {
+      window.location.assign('/agents/auth/login?next=' + encodeURIComponent(window.location.pathname));
+      return { ok: false, error: 'unauthorized' };
+    }
+    if (!res.ok) return { ok: false, error: (data && data.error) || `Request failed (${res.status})` };
+    return { ok: true, data };
+  }
+
+  async function pinModel(row, value, key) {
+    const [scope, targetKey] = String(value || '').split(':');
+    if (!scope || !targetKey) return;
+    const res = await postModels('/agents/api/models/pin', { scope, key: targetKey, model: row.model });
+    if (!res.ok) {
+      state.modelsRowErrors[key] = `Pin refused: ${res.error}`;
+      renderModels();
+      return;
+    }
+    await refreshModels();
+    if (res.data && res.data.warning) {
+      state.modelsRowErrors[key] = `Pinned with warning: ${res.data.warning}`;
+      renderModels();
+    }
+  }
+
+  async function toggleModelDisabled(row, disabled) {
+    const key = modelRowKey(row);
+    const res = await postModels('/agents/api/models/disable', { model: row.model, disabled });
+    if (!res.ok) {
+      state.modelsRowErrors[key] = `Disable refused: ${res.error}`;
+      renderModels();
+      return;
+    }
+    delete state.modelsRowErrors[key];
+    await refreshModels();
   }
 
   function riskBadge(riskClass) {
@@ -2895,6 +3377,33 @@
       });
     }
 
+    document.querySelectorAll('#page-tabs [data-page]').forEach((btn) => {
+      btn.addEventListener('click', () => setPageView(btn.getAttribute('data-page')));
+    });
+
+    const modelsMinRuns = document.getElementById('models-min-runs');
+    if (modelsMinRuns) {
+      modelsMinRuns.addEventListener('change', () => {
+        state.modelsMinRuns = Number(modelsMinRuns.value) || 0;
+        renderModels();
+      });
+    }
+    for (const id of ['models-tool-filter', 'models-effort-filter']) {
+      const el = document.getElementById(id);
+      if (el) el.addEventListener('change', renderModels);
+    }
+    const modelsRefreshBtn = document.getElementById('models-refresh-btn');
+    if (modelsRefreshBtn) modelsRefreshBtn.addEventListener('click', refreshModels);
+    const modelsDetails = document.getElementById('models-details');
+    if (modelsDetails) {
+      modelsDetails.addEventListener('toggle', () => {
+        if (modelsDetails.open) refreshModels();
+      });
+    }
+
+    setPageView('monitor');
+    refreshModels();
+
     loadUser();
     refreshState();
     refreshSessions();
@@ -2909,4 +3418,17 @@
       refreshApprovals();
     }, STATE_POLL_MS);
   });
+
+  if (typeof window !== 'undefined') {
+    window.__roostrModels = {
+      state,
+      normalizeModelsPayload,
+      modelsRows,
+      costPerPass,
+      pinTargets,
+      pinnedTargets,
+      renderModels,
+      refreshModels,
+    };
+  }
 })();

@@ -6,11 +6,16 @@
   <title>Herdr Control | Roostr Agents</title>
   <link rel="stylesheet" href="/agents/control/style.css">
 </head>
-<body>
+<body class="page-monitor">
   <header class="topbar">
     <div class="topbar-left">
       <button id="sidebar-toggle-btn" type="button" class="small" aria-expanded="true" aria-controls="sidebar-panel">Sidebar</button>
       <span class="brand">Herdr Control</span>
+      <nav id="page-tabs" class="page-tabs" aria-label="Control view">
+        <button type="button" class="page-pill active" data-page="monitor" aria-pressed="true">Monitor</button>
+        <button type="button" class="page-pill" data-page="approvals" aria-pressed="false">Approvals</button>
+        <button type="button" class="page-pill" data-page="models" aria-pressed="false">Models</button>
+      </nav>
       <a class="back-link" href="/agents/">Agents Site</a>
       <a class="back-link" href="/agents/names.html">Names</a>
     </div>
@@ -259,8 +264,7 @@
   </details>
 
   <details id="approvals-details" class="card audit-details" open>
-    <summary>Approvals <span id="approvals-count" class="badge">0</span></summary>
-    <div class="orch-toolbar">
+    <summary>Approvals <span id="approvals-count" class="badge">0</span></summary>    <div class="orch-toolbar">
       <span id="approvals-status" class="muted" role="status" aria-live="polite"></span>
       <button id="approvals-refresh-btn" type="button" class="small">Refresh Approvals</button>
     </div>
@@ -273,6 +277,35 @@
         <span class="muted">Expand to load the decision log.</span>
       </div>
     </details>
+  </details>
+
+  <details id="models-details" class="card audit-details models-card">
+    <summary>Models <span id="models-count" class="badge">0</span></summary>
+    <div class="orch-toolbar models-toolbar">
+      <span id="provider-health" class="provider-strip" aria-label="Provider health"></span>
+      <label class="models-filter">min runs
+        <select id="models-min-runs" aria-label="Minimum runs">
+          <option value="0">0</option>
+          <option value="3">3</option>
+          <option value="10">10</option>
+        </select>
+      </label>
+      <label class="models-filter">tool
+        <select id="models-tool-filter" aria-label="Filter by tool">
+          <option value="all">all</option>
+        </select>
+      </label>
+      <label class="models-filter">effort
+        <select id="models-effort-filter" aria-label="Filter by effort">
+          <option value="all">all</option>
+        </select>
+      </label>
+      <button id="models-refresh-btn" type="button" class="small">Refresh Models</button>
+      <span id="models-status" class="muted" role="status" aria-live="polite"></span>
+    </div>
+    <div id="models-content" class="orchestration-content">
+      <span class="muted">Expand to load the model evidence.</span>
+    </div>
   </details>
 
   <details id="audit-details" class="card audit-details">

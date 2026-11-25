@@ -770,7 +770,12 @@ function render(model, {
       C.dim('? unknown  ≥ lower bound'),
     ].filter(Boolean).join('  ');
   }
-  if (orchestrate) foot = C.dim('tab/1-4 switch · o orchestrator · p plan repo · ↑↓ row · ←→ tool · space effort · ↵ model · f fallbacks · s summary · esc close');
+  if (orchestrate) {
+    const hint = orchestrate.tab === 'models'
+      ? 'tab/1-5 tabs · ↑↓ row · ←→ target · p pin · d disable · ↵ detail · s sort · o order · esc close'
+      : 'tab/1-5 switch · o orchestrator · p plan repo · ↑↓ row · ←→ tool · space effort · ↵ model · f fallbacks · s summary · esc close';
+    foot = C.dim(hint);
+  }
   else if (setup) foot = C.dim('↑↓ row · space effort/toggle · ←→ tool · enter model · f fallbacks · esc cancel');
   else if (headPicker) foot = C.dim('↑↓ pick · enter confirm · y start · esc close');
   if (edit) {

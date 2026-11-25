@@ -1220,6 +1220,20 @@ function runLive(opts) {
         orchestrate.windowIndex = h.index;
       } else if (h.action === 'orch-refresh-summary') {
         _views.rebuildSummaryInPlace(orchestrate);
+      } else if (h.action === 'orch-model-row') {
+        if (orchestrate.models) orchestrate.models.sel = h.index;
+      } else if (h.action === 'orch-model-pin') {
+        if (orchestrate.models) {
+          orchestrate.models.sel = h.index;
+          _views.orchestrateKey(orchestrate, 'p', model);
+        }
+      } else if (h.action === 'orch-model-disable') {
+        if (orchestrate.models) {
+          orchestrate.models.sel = h.index;
+          _views.orchestrateKey(orchestrate, 'd', model);
+        }
+      } else if (h.action === 'orch-model-target') {
+        if (orchestrate.models) orchestrate.models.targetIndex = h.index;
       }
       draw();
       return;

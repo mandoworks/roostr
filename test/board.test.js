@@ -2022,7 +2022,7 @@ test('help: orchestrate and setup rows are listed when orchestration enabled', (
   const m = board.buildModel(sample());
   ui.setColor(false);
   const out = board.render(m, { width: 200, menu: { tags: 'off', view: 'auto', scope: 'all', orchestration: true }, help: true });
-  assert.match(out, /  O \/ T +orchestrate: plan, tasks, advisor, analytics, setup/);
+  assert.match(out, /  O \/ T +orchestrate: plan, tasks, advisor, analytics, models, setup/);
   assert.match(out, /  G +setup: tools and preferred models/);
   assert.match(out, /  C +allow or continue the selected stuck pane/);
 });
@@ -2325,7 +2325,7 @@ test('orchestrate TUI: renders 4 tabs, edits tasks.json overrides, cycles analyt
 
     // Render Tab 1 (tasks & advisor) with tasks.json present
     const out1 = board.render(m, { width: 140, orchestrate: st });
-    assert.match(out1, /orchestrate +\[1 tasks · advisor\] \[2 analytics · summary\] \[3 daemon · plan\] \[4 setup\]/);
+    assert.match(out1, /orchestrate +\[1 tasks · advisor\] \[2 analytics · summary\] \[3 daemon · plan\] \[4 setup\] \[5 models\]/);
     assert.match(out1, /orchestrator/);
     assert.match(out1, /active plan/);
     assert.match(out1, /TASKS & ADVISOR/);
