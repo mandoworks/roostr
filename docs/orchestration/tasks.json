@@ -650,7 +650,7 @@
       "kind": "feature",
       "brief": "docs/orchestration/tasks/pkg-p4-skill-index.md",
       "report": "docs/orchestration/reports/pkg-p4-skill-index.md",
-      "status": "pending",
+      "status": "working",
       "tool": "opencode",
       "effort": "medium",
       "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
