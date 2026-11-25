@@ -167,6 +167,12 @@
     status(value ? 'Display name saved.' : 'Display name cleared.', 'good');
   }
 
+  async function saveGithub(value) {
+    const data = await api('/api/user/github', { method: 'POST', body: { githubLogin: value } });
+    status(data.githubLogin ? `Linked to @${data.githubLogin}.` : 'GitHub link cleared.', 'good');
+    window.setTimeout(() => window.location.reload(), 600);
+  }
+
   async function requestDelete() {
     if (!window.confirm('Ask an operator to delete this account?')) return;
     const data = await api('/api/user/delete', { method: 'POST', body: {} });
@@ -212,6 +218,9 @@
       } else if (form.dataset.form === 'name') {
         const input = form.querySelector('input[name="displayName"]');
         await saveName(input.value);
+      } else if (form.dataset.form === 'github') {
+        const input = form.querySelector('input[name="githubLogin"]');
+        await saveGithub(input.value.trim());
       }
     } catch (err) {
       status(err.message || 'Something went wrong.', 'bad');

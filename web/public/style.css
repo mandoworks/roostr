@@ -210,6 +210,46 @@ tbody tr:nth-child(even) {
   color: var(--warn);
 }
 
+.github {
+  display: inline-block;
+  margin-left: 0.35rem;
+  font-size: 0.78rem;
+  color: var(--accent);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.anomaly {
+  display: inline-block;
+  min-width: 1.5rem;
+  padding: 0.05rem 0.4rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  border: 1px solid var(--banner-line);
+  border-radius: 999px;
+  background: var(--banner);
+  color: var(--warn);
+  cursor: help;
+}
+
+.anomaly.none {
+  background: transparent;
+  border-color: var(--line);
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.legend {
+  margin: 0 0 1rem;
+  color: var(--muted);
+  font-size: 0.85rem;
+  max-width: 60rem;
+}
+
+.legend strong {
+  color: var(--ink);
+}
+
 .provisional {
   margin-top: 1.75rem;
 }

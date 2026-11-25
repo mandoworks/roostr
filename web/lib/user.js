@@ -6,6 +6,7 @@
 const crypto = require('crypto');
 
 const DISPLAY_NAME_MAX = 40;
+const GITHUB_LOGIN_RE = /^[A-Za-z0-9-]{1,39}$/;
 const OPERATOR_MAILBOX = 'hello@mando.works';
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -86,20 +87,41 @@ async function setDisplayName(store, userId, value) {
   return { ok: true, body: { displayName: clean.value } };
 }
 
+// Basic shape only: GitHub accepts letters, digits and hyphens, up to 39, and
+// the leading @ of the profile URL is tolerated. An empty string clears it.
+function cleanGithubLogin(value) {
+  if (value === null || value === undefined) return { ok: true, value: null };
+  if (typeof value !== 'string') return { ok: false, reason: 'must be a string or null' };
+  const text = value.trim().replace(/^@/, '');
+  if (!text) return { ok: true, value: null };
+  if (!GITHUB_LOGIN_RE.test(text)) return { ok: false, reason: 'must be 1 to 39 letters, digits or hyphens' };
+  return { ok: true, value: text };
+}
+
+async function setGithub(store, userId, value) {
+  const clean = cleanGithubLogin(value);
+  if (!clean.ok) return { ok: false, status: 400, reason: clean.reason };
+  await store.setGithubLogin(userId, clean.value);
+  return { ok: true, body: { githubLogin: clean.value } };
+}
+
 function newSessionId() {
   return crypto.randomUUID();
 }
 
 module.exports = {
   DISPLAY_NAME_MAX,
+  GITHUB_LOGIN_RE,
   OPERATOR_MAILBOX,
   isKeyId,
   cleanDisplayName,
+  cleanGithubLogin,
   claimKey,
   exportable,
   exportFilament,
   setPrivate,
   requestDelete,
   setDisplayName,
+  setGithub,
   newSessionId,
 };
