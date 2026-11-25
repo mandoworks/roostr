@@ -75,6 +75,7 @@ esac
 
 TMP_LIST="$(mktemp "${TMPDIR:-/tmp}/roostr-restore-list-XXXXXX")"
 chmod 600 "$TMP_LIST"
+[ -s "$ARCHIVE" ] || { echo "error: the archive is damaged" >&2; exit 1; }
 echo "listing $FILE"
 docker exec -i "$CONTAINER" pg_restore --list < "$ARCHIVE" > "$TMP_LIST" \
   || { echo "error: pg_restore --list failed, the archive is damaged" >&2; exit 1; }

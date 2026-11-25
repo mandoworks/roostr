@@ -45,6 +45,12 @@ case " $* " in
     [ "\${FAIL_DUMP:-0}" = "1" ] && { echo "dump exploded" >&2; exit 1; }
     printf '${FAKE_DUMP}'
     ;;
+  *" pg_restore "*--list*)
+    cat >> /dev/null
+    [ "\${FAIL_LIST:-0}" = "1" ] && exit 0
+    printf '; Archive created at fake\\n;\\n1; 1259 16385 TABLE public contributions owner\\n2; 0 0 TABLE DATA public contributions owner\\n3; 0 0 INDEX public contributions_pkey owner\\n'
+    exit 0
+    ;;
   *" pg_restore "*)
     cat >> /dev/null
     exit "\${RESTORE_STATUS:-0}"
@@ -129,7 +135,7 @@ test('backup writes a dated dump, 0600 in a 0700 directory', () => {
   assert.equal(modes(box, names[0]), 0o600);
   assert.equal(fs.statSync(box.backups).mode & 0o777, 0o700);
   assert.match(calls(box), /docker exec infisical-postgres-1 pg_dump --format=custom/);
-  assert.match(calls(box), /pg_restore --list /);
+  assert.match(calls(box), /pg_restore --list/);
   assert.ok(r.stdout.trim().endsWith(names[0]), r.stdout);
 });
 
@@ -261,7 +267,7 @@ test('restore --yes lists first, then restores with the safe flags', () => {
   const restored = log.indexOf('pg_restore --clean');
   assert.ok(listed >= 0, log);
   assert.ok(restored > listed, log);
-  assert.match(log, /--clean --if-exists --no-owner --username=postgres --dbname=roostr_web/);
+  assert.match(log, /--clean --if-exists --no-owner --username=infisical --dbname=roostr_web/);
   assert.match(r.stdout, /objects: 1 table data, 1 index/);
   assert.match(r.stdout, /schema version: 5/);
   assert.match(r.stdout, /healthz: 200 http/);
