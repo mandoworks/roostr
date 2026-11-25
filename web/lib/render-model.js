@@ -4,7 +4,7 @@
 // every dynamic value is escaped here and every link is built from encoded
 // segments.
 
-const { escapeHtml, formatInt, formatPercent, formatCost, formatDay } = require('./render');
+const { escapeHtml, formatInt, formatPercent, formatCost, formatDay, ariaSort, skipLink } = require('./render');
 const { formatDuration } = require('./render-user');
 
 function percent(value) {
@@ -36,14 +36,18 @@ function apiPatternsHref(tool, params = {}) {
 }
 
 function rankCell(row) {
-  if (row.provisional) return '<span class="tag provisional-tag">provisional</span>';
+  if (row.provisional) {
+    return '<span class="tag provisional-tag" title="under the minimum run count">provisional<span class="sr-only"> row, under the minimum run count</span></span>';
+  }
   return `<span class="rank">#${escapeHtml(Number(row.rank) + 1)}</span>`;
 }
 
 function anomalyCell(runs) {
   const n = Number(runs) || 0;
-  if (n < 1) return '<span class="anomaly none">0</span>';
-  return `<span class="anomaly" title="duration or rework outside the normal range">${escapeHtml(formatInt(n))}</span>`;
+  if (n < 1) return '<span class="anomaly none">0<span class="sr-only"> anomalies</span></span>';
+  return `<span class="anomaly" title="duration or rework outside the normal range">${escapeHtml(
+    formatInt(n)
+  )}<span class="sr-only"> anomalies</span></span>`;
 }
 
 function effortRow(row, tool) {
@@ -92,22 +96,27 @@ function splitTable(rows, renderRow, tool, caption, emptyText) {
   if (!rows.length) {
     return `<p class="empty">${escapeHtml(emptyText)}</p>`;
   }
+  // Ranked rows are the one sort this table has: rank ascending, provisional
+  // rows after the ranked block.
+  const sort = { column: 'rank', direction: 'asc' };
+  const th = (label, column, numeric = true) =>
+    `<th scope="col"${numeric ? ' class="num"' : ''} aria-sort="${ariaSort(sort, column)}">${escapeHtml(label)}</th>`;
   return [
     '<div class="scroll">',
     '<table>',
     `<caption>${escapeHtml(caption)}</caption>`,
     '<thead><tr>',
-    '<th scope="col" class="num">Rank</th>',
-    '<th scope="col">Group</th>',
-    '<th scope="col" class="num">Runs</th>',
-    '<th scope="col" class="num">Passed</th>',
-    '<th scope="col" class="num">Failed</th>',
-    '<th scope="col" class="num">Blocked</th>',
-    '<th scope="col" class="num">Pass rate</th>',
-    '<th scope="col" class="num">95% interval</th>',
-    '<th scope="col" class="num">Cost/pass</th>',
-    '<th scope="col" class="num">Median duration</th>',
-    '<th scope="col" class="num">Anomalies</th>',
+    th('Rank', 'rank'),
+    th('Group', 'group', false),
+    th('Runs', 'runs'),
+    th('Passed', 'passed'),
+    th('Failed', 'failed'),
+    th('Blocked', 'blocked'),
+    th('Pass rate', 'passRate'),
+    th('95% interval', 'interval'),
+    th('Cost/pass', 'costPerPass'),
+    th('Median duration', 'medianDuration'),
+    th('Anomalies', 'anomalyRuns'),
     '</tr></thead>',
     '<tbody>',
     rows.map((row) => renderRow(row, tool)).join(''),
@@ -128,10 +137,10 @@ function recentTable(rows, tool) {
         ? `<a class="handle" href="${leaderboardHref(tool)}">${escapeHtml(row.handle)}</a>`
         : '<span class="muted">n/a</span>';
       const anomaly = row.anomaly
-        ? '<span class="tag anomaly">anomaly</span>'
+        ? '<span class="tag anomaly" title="duration or rework outside the normal range">anomaly<span class="sr-only"> run</span></span>'
         : '<span class="tag none">none</span>';
       const signed = row.signed
-        ? '<span class="tag signed">signed</span>'
+        ? '<span class="tag signed" title="the key is claimed by an account">signed<span class="sr-only"> by a claimed key</span></span>'
         : '<span class="tag none">unsigned</span>';
       return [
         '<tr>',
@@ -155,16 +164,16 @@ function recentTable(rows, tool) {
     '<table>',
     '<caption>Recent public runs</caption>',
     '<thead><tr>',
-    '<th scope="col" class="num">Date</th>',
-    '<th scope="col">Task label</th>',
-    '<th scope="col">Kind</th>',
-    '<th scope="col">Effort</th>',
-    '<th scope="col">Outcome</th>',
-    '<th scope="col" class="num">Duration</th>',
-    '<th scope="col" class="num">Cost</th>',
-    '<th scope="col">Anomaly</th>',
-    '<th scope="col">Signed</th>',
-    '<th scope="col">Contributor</th>',
+    '<th scope="col" class="num" aria-sort="descending">Date</th>',
+    '<th scope="col" aria-sort="none">Task label</th>',
+    '<th scope="col" aria-sort="none">Kind</th>',
+    '<th scope="col" aria-sort="none">Effort</th>',
+    '<th scope="col" aria-sort="none">Outcome</th>',
+    '<th scope="col" class="num" aria-sort="none">Duration</th>',
+    '<th scope="col" class="num" aria-sort="none">Cost</th>',
+    '<th scope="col" aria-sort="none">Anomaly</th>',
+    '<th scope="col" aria-sort="none">Signed</th>',
+    '<th scope="col" aria-sort="none">Contributor</th>',
     '</tr></thead>',
     `<tbody>${body}</tbody>`,
     '</table>',
@@ -307,9 +316,10 @@ function renderModelPage(data) {
 <link rel="stylesheet" href="/model.css">
 </head>
 <body>
+${skipLink()}
 <div class="wrap">
 ${headerHtml(data)}
-<main>
+<main id="main" tabindex="-1">
 ${legendHtml()}
 <section class="panel" aria-labelledby="effort-heading">
 <h2 id="effort-heading">Effort</h2>
@@ -361,13 +371,14 @@ function renderNotFound(tool, model) {
 <link rel="stylesheet" href="/model.css">
 </head>
 <body>
+${skipLink()}
 <div class="wrap">
 <header class="masthead">
 <p class="eyebrow">Roostr</p>
 <h1>Unknown model</h1>
 ${bannerHtml()}
 </header>
-<main>
+<main id="main" tabindex="-1">
 <p class="empty">${
     known
       ? `No public run for <strong>${escapeHtml(tool)}</strong> / <strong>${escapeHtml(model)}</strong> yet.`
