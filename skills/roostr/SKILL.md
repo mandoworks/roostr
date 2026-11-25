@@ -69,7 +69,7 @@ roostr run --kind opencode --task "<task>" --model <model> --effort low --json
 
 ## Phase 4: Supervision, Approvals and Failsafes
 
-- **Board**: `roostr board`, or `roostr --json --all` for every workspace as JSON. Tabs: `[A approvals]`, `[L log]`, `[M models]`. The board is registry-first and works with Herdr stopped.
+- **Board**: `roostr board`, or `roostr --json --all` for every workspace as JSON. Only two terminal panes matter: the board and the orchestrator. The board lists orchestrators; expand one to see its background workers with task and state. Tabs: `[A approvals]`, `[L log]`, `[M models]`. The board is registry-first and works with Herdr stopped.
 - **Daemon**: `roostr daemon status`; a failed tick never stops the loop. Reaping kills only the CLI and marks the row detached; sessions stay resumable.
 - **Approvals**: workers file with `roostr approval request` then `roostr approval wait`. You decide with `roostr approval decide <id> --decision approved --auth passkey --actor <you>`, or let policy do it:
   ```bash
@@ -78,7 +78,7 @@ roostr run --kind opencode --task "<task>" --model <model> --effort low --json
   ```
   Policy covers routine, OVH, worktree commands only; `git push`, `git reset --hard`, `rm -rf` and `systemctl` stay manual unless overridden.
 - **Suggestions**: `[A approvals]` and the Web Approvals panel offer allow rules after three approvals with no recent denial. Accept with `roostr approval policy add` or the button.
-- **Fail-safe**: the Sessions tab and `roostr attach <id>` print the resume command from the stored session or thread id. A crashed row stays resumable 24h. Copy the command before touching anything else.
+- **Fail-safe**: the Sessions tab and `roostr attach <id>` print the resume command from the stored session or thread id. A crashed row stays resumable 24h. Copy the command before touching anything else. Backups are now viewer layouts only; Sessions is the real recovery.
 - **T3 questions** appear as routine approvals; the decision text is sent into the thread and the mirror closes if the human answers in T3.
 
 ## Phase 5: Review, Outcome, Warm Reuse

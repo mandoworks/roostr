@@ -832,7 +832,7 @@
       "kind": "feature",
       "brief": "docs/orchestration/tasks/pkg-p5-worker-first-tui.md",
       "report": "docs/orchestration/reports/pkg-p5-worker-first-tui.md",
-      "status": "pending",
+      "status": "working",
       "tool": "opencode",
       "effort": "medium",
       "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
@@ -849,6 +849,32 @@
       ],
       "depends_on": [
         "pkg-p4-active-sessions"
+      ]
+    },
+    {
+      "id": "pkg-p5-orchestrator-tree",
+      "title": "Render orchestrators as an expandable tree with background workers",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p5-orchestrator-tree.md",
+      "report": "docs/orchestration/reports/pkg-p5-orchestrator-tree.md",
+      "status": "pending",
+      "tool": "opencode",
+      "effort": "medium",
+      "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash"
+      ],
+      "owns": [
+        "src/board/model.js",
+        "src/board/render.js",
+        "src/board/views.js",
+        "src/board/index.js",
+        "src/registry.js",
+        "test/orchestrator-tree.test.js",
+        "docs/orchestration/reports/pkg-p5-orchestrator-tree.md"
+      ],
+      "depends_on": [
+        "pkg-p5-worker-first-tui"
       ]
     }
   ]
