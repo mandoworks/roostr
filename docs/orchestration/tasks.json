@@ -567,6 +567,55 @@
       "depends_on": [
         "pkg-p4-user-board"
       ]
+    },
+    {
+      "id": "pkg-p4-patterns",
+      "title": "Add interval-bounded pattern analysis and insights API",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p4-patterns.md",
+      "report": "docs/orchestration/reports/pkg-p4-patterns.md",
+      "status": "pending",
+      "tool": "opencode",
+      "effort": "medium",
+      "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash"
+      ],
+      "owns": [
+        "web/lib/patterns.js",
+        "web/schema-v5.sql",
+        "web/server.js",
+        "web/test/patterns.test.js",
+        "docs/orchestration/reports/pkg-p4-patterns.md"
+      ],
+      "depends_on": [
+        "pkg-p4-web-truth-pass"
+      ]
+    },
+    {
+      "id": "pkg-p4-model-pages",
+      "title": "Add public per-tool and per-model pages",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p4-model-pages.md",
+      "report": "docs/orchestration/reports/pkg-p4-model-pages.md",
+      "status": "pending",
+      "tool": "opencode",
+      "effort": "medium",
+      "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash"
+      ],
+      "owns": [
+        "web/lib/model-page.js",
+        "web/lib/render-model.js",
+        "web/server.js",
+        "web/public/model.css",
+        "web/test/model-page.test.js",
+        "docs/orchestration/reports/pkg-p4-model-pages.md"
+      ],
+      "depends_on": [
+        "pkg-p4-patterns"
+      ]
     }
   ]
 }
