@@ -409,7 +409,7 @@ async function refreshHeadless(options = {}) {
           const mapped = st.blocked
             ? 'waiting-approval'
             : st.status === 'failed' || st.status === 'stopped' ? 'failed'
-              : st.status === 'done' || st.status === 'complete' || st.status === 'settled' ? 'done'
+              : st.status === 'done' || st.status === 'complete' || st.status === 'completed' || st.status === 'settled' ? 'done'
                 : 'working';
           w.state = mapped;
           if (mapped === 'done') {

@@ -193,7 +193,7 @@ function reconcileDeadWorkers({
 function t3State(status, blocked) {
   if (blocked) return 'waiting-approval';
   if (status === 'failed' || status === 'stopped') return 'failed';
-  if (status === 'done' || status === 'complete' || status === 'settled') return 'done';
+  if (status === 'done' || status === 'complete' || status === 'completed' || status === 'settled') return 'done';
   return 'working';
 }
 
