@@ -1,23 +1,29 @@
 'use strict';
 
 // The whole public surface: a read-only leaderboard, its JSON twin, a health
-// probe and the signed contribution endpoint. Node http only, `pg` is the one
+// probe, the signed contribution endpoint, and the account dashboard behind an
+// email magic link plus a passkey. Node http only; `pg` is the one database
 // dependency and it is loaded lazily so the modules stay usable without it.
 
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
-const { ingest, MAX_BODY_BYTES } = require('./lib/ingest');
+const { ingest, MAX_BODY_BYTES, isUuidV4 } = require('./lib/ingest');
 const { rank, parseFilters } = require('./lib/leaderboard');
-const { renderPage } = require('./lib/render');
+const { renderPage, escapeHtml, formatDay } = require('./lib/render');
+const auth = require('./lib/auth');
+const session = require('./lib/session');
+const user = require('./lib/user');
 
 const HOST = process.env.ROOSTR_WEB_HOST || '127.0.0.1';
 const PORT = Number(process.env.ROOSTR_WEB_PORT) || 8970;
 const PUBLIC_DIR = path.join(__dirname, 'public');
+const JSON_BODY_BYTES = 16 * 1024;
 
 const CSP = [
   "default-src 'none'",
   "style-src 'self'",
+  "script-src 'self'",
   "img-src 'self'",
   "form-action 'self'",
   "frame-ancestors 'none'",
@@ -65,6 +71,14 @@ function redirect(res, location) {
   res.end();
 }
 
+function sendAsset(res, status, type, body, method) {
+  res.statusCode = status;
+  setSecurityHeaders(res);
+  res.setHeader('Content-Type', type);
+  res.setHeader('Cache-Control', 'public, max-age=300');
+  res.end(method === 'HEAD' ? undefined : body);
+}
+
 function readBody(req) {
   return new Promise((resolve, reject) => {
     const chunks = [];
@@ -77,6 +91,35 @@ function readBody(req) {
     req.on('end', () => resolve(Buffer.concat(chunks)));
     req.on('error', reject);
   });
+}
+
+async function readJson(req) {
+  const contentType = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+  if (contentType !== 'application/json') return { ok: false, status: 415, reason: 'Content-Type must be application/json' };
+  const body = await readBody(req);
+  if (body.length > JSON_BODY_BYTES) return { ok: false, status: 413, reason: 'body too large' };
+  let parsed;
+  try {
+    parsed = JSON.parse(body.toString('utf8') || '{}');
+  } catch {
+    return { ok: false, status: 400, reason: 'body must be JSON' };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, status: 400, reason: 'body must be a JSON object' };
+  }
+  return { ok: true, body: parsed };
+}
+
+function addCookie(res, value) {
+  const existing = res.getHeader('Set-Cookie');
+  if (!existing) res.setHeader('Set-Cookie', value);
+  else res.setHeader('Set-Cookie', Array.isArray(existing) ? [...existing, value] : [existing, value]);
+}
+
+function csrfOk(req, origin) {
+  if (!origin) return false;
+  if (req.headers['x-roostr-csrf'] !== '1') return false;
+  return req.headers.origin === origin;
 }
 
 const AGGREGATE_SQL = `
@@ -109,6 +152,8 @@ function aggregateQuery(filters) {
   return { text: `${AGGREGATE_SQL} ${clause} group by tool, model, effort`, params };
 }
 
+// Everything a leaderboard page and an account page need. One injected object
+// keeps the tests free of Postgres.
 function createStore(pool) {
   return {
     async getKey(id) {
@@ -186,6 +231,139 @@ function createStore(pool) {
       await pool.query('select 1');
       return true;
     },
+
+    // Auth
+    async getUserByEmail(email) {
+      const { rows } = await pool.query('select * from users where email = $1', [email]);
+      return rows[0] || null;
+    },
+    async getUser(id) {
+      const { rows } = await pool.query('select * from users where id = $1', [id]);
+      return rows[0] || null;
+    },
+    async createUser(email) {
+      const { rows } = await pool.query(
+        'insert into users (email) values ($1) on conflict (email) do update set email = excluded.email returning *',
+        [email]
+      );
+      return rows[0];
+    },
+    async countEmailRequests(ip, since) {
+      const { rows } = await pool.query(
+        'select count(*)::int as n from email_requests where ip = $1 and requested_at >= $2',
+        [ip, since]
+      );
+      return rows[0] ? rows[0].n : 0;
+    },
+    async recordEmailRequest(ip, at) {
+      await pool.query('insert into email_requests (ip, requested_at) values ($1, $2)', [ip, at]);
+    },
+    async createMagicToken({ tokenHash, userId, expiresAt }) {
+      await pool.query(
+        'insert into magic_tokens (token_hash, user_id, expires_at) values ($1, $2, $3)',
+        [tokenHash, userId, expiresAt]
+      );
+    },
+    async consumeMagicToken(tokenHash, now) {
+      const { rows } = await pool.query(
+        `update magic_tokens set used_at = $2
+         where token_hash = $1 and used_at is null and expires_at > $2
+         returning user_id`,
+        [tokenHash, now]
+      );
+      return rows[0] ? this.getUser(rows[0].user_id) : null;
+    },
+    async listPasskeys(userId) {
+      const { rows } = await pool.query(
+        'select credential_id, transports, counter from passkeys where user_id = $1 order by created_at',
+        [userId]
+      );
+      return rows;
+    },
+    async getPasskey(credentialId) {
+      const { rows } = await pool.query('select * from passkeys where credential_id = $1', [credentialId]);
+      return rows[0] || null;
+    },
+    async insertPasskey({ credentialId, userId, publicKey, counter, transports }) {
+      await pool.query(
+        `insert into passkeys (credential_id, user_id, public_key, counter, transports)
+         values ($1, $2, $3, $4, $5) on conflict (credential_id) do nothing`,
+        [credentialId, userId, publicKey, counter, transports]
+      );
+    },
+    async updatePasskeyCounter(credentialId, counter) {
+      await pool.query('update passkeys set counter = $2 where credential_id = $1', [credentialId, counter]);
+    },
+    async createSession({ id, userId, expiresAt }) {
+      await pool.query('insert into sessions (id, user_id, expires_at) values ($1, $2, $3)', [
+        id,
+        userId,
+        expiresAt,
+      ]);
+    },
+    async getSessionUser(sessionId, now) {
+      const { rows } = await pool.query(
+        `select u.* from sessions s join users u on u.id = s.user_id
+         where s.id = $1 and s.expires_at > $2`,
+        [sessionId, now]
+      );
+      return rows[0] || null;
+    },
+    async deleteSession(sessionId) {
+      await pool.query('delete from sessions where id = $1', [sessionId]);
+    },
+
+    // Dashboard
+    async getKeyHandle(keyId) {
+      const { rows } = await pool.query('select id, handle from keys where id = $1', [keyId]);
+      return rows[0] || null;
+    },
+    async claimKey(userId, keyId) {
+      await pool.query(
+        'insert into user_keys (user_id, key_id) values ($1, $2) on conflict do nothing',
+        [userId, keyId]
+      );
+      await pool.query('update keys set verified = true where id = $1', [keyId]);
+    },
+    async listContributions(userId) {
+      const { rows } = await pool.query(
+        `select c.*, k.handle from contributions c
+         join user_keys uk on uk.key_id = c.key_id
+         join keys k on k.id = c.key_id
+         where uk.user_id = $1
+         order by c.at desc, c.id`,
+        [userId]
+      );
+      return rows;
+    },
+    async setContributionPrivate(userId, contributionId, isPrivate) {
+      const result = await pool.query(
+        `update contributions c set private = $3
+         from user_keys uk
+         where uk.key_id = c.key_id and uk.user_id = $1 and c.id = $2`,
+        [userId, contributionId, isPrivate]
+      );
+      return result.rowCount > 0;
+    },
+    async requestDelete(userId, at) {
+      const { rows } = await pool.query(
+        'update users set delete_requested_at = coalesce(delete_requested_at, $2) where id = $1 returning delete_requested_at',
+        [userId, at]
+      );
+      await pool.query(
+        `insert into delete_requests (key_id)
+         select uk.key_id from user_keys uk
+         where uk.user_id = $1
+           and not exists (
+             select 1 from delete_requests d where d.key_id = uk.key_id and d.completed_at is null
+           )`,
+        [userId]
+      );
+      return rows[0] || null;
+    },
+    async setDisplayName(userId, name) {
+      await pool.query('update users set display_name = $2 where id = $1', [userId, name]);
+    },
   };
 }
 
@@ -197,7 +375,156 @@ function pageFromStore(store, filters) {
   });
 }
 
-function createServer({ store, cssPath = path.join(PUBLIC_DIR, 'style.css') }) {
+function panel(title, body) {
+  return `<section class="panel"><h2>${escapeHtml(title)}</h2>${body}</section>`;
+}
+
+function statusLine() {
+  return '<p class="status" id="status" role="status" aria-live="polite"></p>';
+}
+
+function signInMain(expired) {
+  return [
+    panel(
+      'Sign in with email',
+      [
+        expired ? '<p class="status" data-tone="bad">That link was already used or has expired. Ask for a new one.</p>' : '',
+        '<p>We send a one-time link that is valid for 15 minutes. No password, and no account exists until you ask for it.</p>',
+        '<form data-form="email">',
+        '<div class="form-row">',
+        '<label class="field" for="signin-email">Email<input id="signin-email" type="email" data-email autocomplete="email" required></label>',
+        '<button type="submit">Email me a link</button>',
+        '</div>',
+        '</form>',
+        '<p class="hint">Five links per hour per address.</p>',
+        statusLine(),
+      ].join('')
+    ),
+  ].join('');
+}
+
+function passkeyMain({ registering, handle }) {
+  const title = registering ? 'Add a passkey' : 'Sign in with your passkey';
+  const copy = registering
+    ? 'The link is confirmed. Register a passkey now: after this, the passkey is how you sign in. Your handle is below.'
+    : 'The link is confirmed. Use the passkey on this device to finish signing in.';
+  return panel(
+    title,
+    [
+      `<p>${escapeHtml(copy)}</p>`,
+      `<p class="hint">Handle <span class="handle">${escapeHtml(handle)}</span></p>`,
+      '<div class="actions">',
+      `<button type="button" data-action="${registering ? 'register' : 'login'}">${
+        registering ? 'Create a passkey' : 'Use my passkey'
+      }</button>`,
+      '</div>',
+      statusLine(),
+    ].join('')
+  );
+}
+
+function runHtml(row, index) {
+  const privateFlag = Boolean(row.private);
+  const at = formatDay(row.at);
+  return [
+    `<li class="run${privateFlag ? ' is-private' : ''}">`,
+    `<span class="model">${escapeHtml(row.model)}${row.kind ? ` <span class="meta">${escapeHtml(row.kind)}</span>` : ''}</span>`,
+    `<span class="tag">${escapeHtml(row.outcome)}</span>`,
+    `<span class="meta">${escapeHtml(row.tool)} / ${escapeHtml(row.effort)}</span>`,
+    `<span class="meta">${escapeHtml(at)}</span>`,
+    `<span class="tag${privateFlag ? ' private' : ''}">${privateFlag ? 'private' : 'public'}</span>`,
+    `<button type="button" class="ghost" data-action="private" data-id="${escapeHtml(row.id)}" data-next="${
+      privateFlag ? '0' : '1'
+    }" aria-label="${
+      privateFlag ? 'Make run public' : 'Make run private'
+    } run ${index + 1}">${privateFlag ? 'Make public' : 'Make private'}</button>`,
+    '</li>',
+  ].join('');
+}
+
+function dashboardMain(userRow, rows) {
+  const name = userRow.display_name || '';
+  const list = rows.length
+    ? `<ul class="list">${rows.map(runHtml).join('')}</ul>`
+    : '<p class="empty">Nothing yet. Claim a key and its runs appear here, newest first.</p>';
+  return [
+    panel(
+      'Display name',
+      [
+        '<p>Optional, up to 40 characters. Public only when you set one; otherwise the handle is shown.</p>',
+        '<form data-form="name">',
+        '<div class="form-row">',
+        `<label class="field" for="display-name">Display name<input id="display-name" name="displayName" type="text" maxlength="${
+          user.DISPLAY_NAME_MAX
+        }" value="${escapeHtml(name)}"></label>`,
+        '<button type="submit">Save</button>',
+        '</div>',
+        '</form>',
+        statusLine(),
+      ].join('')
+    ),
+    panel(
+      'Claim a share key',
+      [
+        '<p>A key is created by the first signed upload on a machine. Paste its id to attach it to this account. Several people can claim the same key on a shared install.</p>',
+        '<form data-form="claim">',
+        '<div class="form-row">',
+        '<label class="field" for="claim-key">Key id<input id="claim-key" name="keyId" type="text" spellcheck="false" autocomplete="off" placeholder="00000000-0000-4000-8000-000000000000" required></label>',
+        '<button type="submit">Claim key</button>',
+        '</div>',
+        '</form>',
+        statusLine(),
+      ].join('')
+    ),
+    panel(
+      `Your runs (${rows.length})`,
+      [
+        '<p>Newest first. Private runs leave the public leaderboard immediately; they are still in your export.</p>',
+        list,
+        '<div class="actions">',
+        `<a class="button ghost" href="/api/user/export" download>Export JSON</a>`,
+        '<button type="button" class="ghost" data-action="delete">Request deletion</button>',
+        '</div>',
+      ].join('')
+    ),
+  ].join('');
+}
+
+let settingsTemplate = null;
+function settingsShell({ state, handle, main, signedOut }) {
+  if (!settingsTemplate) {
+    settingsTemplate = fs.readFileSync(path.join(PUBLIC_DIR, 'user', 'settings.html'), 'utf8');
+  }
+  return settingsTemplate
+    .replace('{{state}}', escapeHtml(state))
+    .replace('{{handle}}', escapeHtml(handle || 'no handle yet'))
+    .replace('{{signedOut}}', signedOut ? '' : ' hidden')
+    .replace('{{main}}', main);
+}
+
+function asset(name, type, req, res) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return sendText(res, 405, 'method not allowed');
+  let body;
+  try {
+    body = fs.readFileSync(path.join(PUBLIC_DIR, 'user', name));
+  } catch {
+    return sendText(res, 500, 'asset missing');
+  }
+  return sendAsset(res, 200, type, body, req.method);
+}
+
+function createServer({
+  store,
+  cssPath = path.join(PUBLIC_DIR, 'style.css'),
+  sessionSecret,
+  verifier,
+  mailer,
+  now = () => Date.now(),
+}) {
+  const secret = sessionSecret || session.secretFrom();
+  const verifyRegistration = (verifier && verifier.verifyRegistration) || undefined;
+  const verifyLogin = (verifier && verifier.verifyLogin) || undefined;
+
   return http.createServer(async (req, res) => {
     let url;
     try {
@@ -206,7 +533,16 @@ function createServer({ store, cssPath = path.join(PUBLIC_DIR, 'style.css') }) {
       return sendText(res, 400, 'bad request');
     }
 
+    const origin = auth.originFrom(req);
+    const isGet = req.method === 'GET' || req.method === 'HEAD';
+
     try {
+      // CSRF for every browser write. The signed contribution endpoint is
+      // exempt: it authenticates with its own HMAC and no cookie.
+      if (!isGet && url.pathname !== '/api/contribute') {
+        if (!csrfOk(req, origin)) return sendJson(res, 403, { error: 'CSRF check failed' });
+      }
+
       if (req.method === 'GET' && url.pathname === '/') return redirect(res, '/user/');
 
       if (req.method === 'GET' && (url.pathname === '/user/' || url.pathname === '/user')) {
@@ -244,6 +580,228 @@ function createServer({ store, cssPath = path.join(PUBLIC_DIR, 'style.css') }) {
         return sendJson(res, result.status, result.body);
       }
 
+      // ---- auth ----
+
+      if (req.method === 'POST' && url.pathname === '/api/auth/email') {
+        const parsed = await readJson(req);
+        if (!parsed.ok) return sendJson(res, parsed.status, { error: parsed.reason });
+        if (!origin) return sendJson(res, 500, { error: 'no origin' });
+        const result = await auth.startEmail({
+          store,
+          email: parsed.body.email,
+          ip: clientIp(req),
+          origin,
+          nowMs: now(),
+          mailer,
+        });
+        return sendJson(res, result.status, result.body, { 'Cache-Control': 'no-store' });
+      }
+
+      if (req.method === 'GET' && url.pathname === '/auth/verify') {
+        const consumed = await auth.consumeToken({
+          store,
+          token: url.searchParams.get('token') || '',
+          nowMs: now(),
+        });
+        if (!consumed) return redirect(res, '/user/settings?expired=1');
+        addCookie(res, session.pendingCookie(secret, consumed.id, now() + session.PENDING_TTL_MS));
+        return redirect(res, '/user/settings');
+      }
+
+      // The pending user holds a magic-link marker; a session holds a passkey
+      // already. Both resolve to a user for the passkey endpoints.
+      async function awaitingUser() {
+        const signedIn = await auth.sessionUser(req, store, secret, now());
+        if (signedIn) return signedIn;
+        const pending = auth.pendingUser(req, store, secret, now());
+        if (!pending) return null;
+        return store.getUser(pending.userId);
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/auth/passkey/options') {
+        const target = await awaitingUser();
+        if (!target) return sendJson(res, 401, { error: 'sign in first' });
+        const rpID = auth.rpFrom(req.headers.host, process.env.ROOSTR_WEB_RP_ID);
+        const result = await auth.registrationOptions({ store, user: target, secret, rpID, nowMs: now() });
+        addCookie(res, result.cookie);
+        return sendJson(res, 200, { options: result.options });
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/auth/passkey/verify') {
+        const target = await awaitingUser();
+        if (!target) return sendJson(res, 401, { error: 'sign in first' });
+        const parsed = await readJson(req);
+        if (!parsed.ok) return sendJson(res, parsed.status, { error: parsed.reason });
+        const rpID = auth.rpFrom(req.headers.host, process.env.ROOSTR_WEB_RP_ID);
+        const result = await auth.verifyRegistration({
+          store,
+          user: target,
+          secret,
+          rpID,
+          origin,
+          response: parsed.body,
+          cookieValue: session.cookiesOf(req)[session.CHALLENGE_COOKIE],
+          nowMs: now(),
+          verify: verifyRegistration,
+        });
+        if (!result.ok) return sendJson(res, 400, { error: `passkey failed: ${result.reason}` });
+        const sessionId = await startSession(store, res, target.id, secret, now());
+        addCookie(res, session.clearChallengeCookie());
+        addCookie(res, session.clearPendingCookie());
+        return sendJson(res, 200, { ok: true, token: sessionId });
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/auth/login/options') {
+        const parsed = await readJson(req);
+        if (!parsed.ok) return sendJson(res, parsed.status, { error: parsed.reason });
+        const rpID = auth.rpFrom(req.headers.host, process.env.ROOSTR_WEB_RP_ID);
+        const result = await auth.loginOptions({
+          store,
+          email: parsed.body.email,
+          secret,
+          rpID,
+          nowMs: now(),
+        });
+        addCookie(res, result.cookie);
+        return sendJson(res, 200, { options: result.options });
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/auth/login/verify') {
+        const parsed = await readJson(req);
+        if (!parsed.ok) return sendJson(res, parsed.status, { error: parsed.reason });
+        const rpID = auth.rpFrom(req.headers.host, process.env.ROOSTR_WEB_RP_ID);
+        const result = await auth.verifyLogin({
+          store,
+          secret,
+          rpID,
+          origin,
+          response: parsed.body,
+          cookieValue: session.cookiesOf(req)[session.CHALLENGE_COOKIE],
+          nowMs: now(),
+          verify: verifyLogin,
+        });
+        if (!result.ok) return sendJson(res, 401, { error: `passkey failed: ${result.reason}` });
+        await startSession(store, res, result.user.id, secret, now());
+        addCookie(res, session.clearChallengeCookie());
+        addCookie(res, session.clearPendingCookie());
+        return sendJson(res, 200, { ok: true });
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/auth/logout') {
+        const id = session.readSessionId(secret, session.cookiesOf(req)[session.SESSION_COOKIE]);
+        if (id) await store.deleteSession(id);
+        addCookie(res, session.clearSessionCookie());
+        return sendJson(res, 200, { ok: true });
+      }
+
+      // ---- dashboard ----
+
+      if (
+        req.method === 'GET' &&
+        (url.pathname === '/user/settings' || url.pathname === '/user/settings/')
+      ) {
+        if (url.pathname.endsWith('/')) return redirect(res, '/user/settings');
+        const signedIn = await auth.sessionUser(req, store, secret, now());
+        if (signedIn) {
+          const rows = await store.listContributions(signedIn.id);
+          return sendHtml(
+            res,
+            200,
+            settingsShell({
+              state: 'signed-in',
+              handle: signedIn.handle,
+              main: dashboardMain(signedIn, rows),
+              signedOut: false,
+            })
+          );
+        }
+        const pending = auth.pendingUser(req, store, secret, now());
+        if (!pending) {
+          return sendHtml(
+            res,
+            200,
+            settingsShell({
+              state: 'signed-out',
+              handle: '',
+              main: signInMain(url.searchParams.get('expired') === '1'),
+              signedOut: true,
+            })
+          );
+        }
+        const target = await store.getUser(pending.userId);
+        if (!target) return redirect(res, '/user/settings');
+        const passkeys = await store.listPasskeys(target.id);
+        return sendHtml(
+          res,
+          200,
+          settingsShell({
+            state: 'pending',
+            handle: target.handle,
+            main: passkeyMain({ registering: passkeys.length === 0, handle: target.handle }),
+            signedOut: true,
+          })
+        );
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/user/contributions') {
+        const signedIn = await auth.sessionUser(req, store, secret, now());
+        if (!signedIn) return sendJson(res, 401, { error: 'sign in first' });
+        const rows = await store.listContributions(signedIn.id);
+        return sendJson(res, 200, { contributions: rows.map(user.exportable) });
+      }
+
+      if (req.method === 'GET' && (url.pathname === '/api/user/export' || url.pathname === '/api/export')) {
+        const signedIn = await auth.sessionUser(req, store, secret, now());
+        if (!signedIn) return sendJson(res, 401, { error: 'sign in first' });
+        const rows = await store.listContributions(signedIn.id);
+        return sendJson(
+          res,
+          200,
+          { handle: signedIn.handle, exportedAt: new Date(now()).toISOString(), contributions: rows.map(user.exportable) },
+          { 'Content-Disposition': user.exportFilament(new Date(now())) }
+        );
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/user/claim-key') {
+        const signedIn = await auth.sessionUser(req, store, secret, now());
+        if (!signedIn) return sendJson(res, 401, { error: 'sign in first' });
+        const parsed = await readJson(req);
+        if (!parsed.ok) return sendJson(res, parsed.status, { error: parsed.reason });
+        const result = await user.claimKey(store, signedIn.id, parsed.body.keyId);
+        if (!result.ok) return sendJson(res, result.status, { error: result.reason });
+        return sendJson(res, 200, result.body);
+      }
+
+      const privateMatch = url.pathname.match(/^\/(?:api\/user|api)\/contribution\/([^/]+)\/private$/);
+      if (req.method === 'POST' && privateMatch) {
+        const signedIn = await auth.sessionUser(req, store, secret, now());
+        if (!signedIn) return sendJson(res, 401, { error: 'sign in first' });
+        const parsed = await readJson(req);
+        if (!parsed.ok) return sendJson(res, parsed.status, { error: parsed.reason });
+        const result = await user.setPrivate(store, signedIn.id, privateMatch[1], parsed.body.private);
+        if (!result.ok) return sendJson(res, result.status, { error: result.reason });
+        return sendJson(res, 200, result.body);
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/user/delete') {
+        const signedIn = await auth.sessionUser(req, store, secret, now());
+        if (!signedIn) return sendJson(res, 401, { error: 'sign in first' });
+        const result = await user.requestDelete(store, signedIn.id, now());
+        return sendJson(res, 200, result.body);
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/user/display-name') {
+        const signedIn = await auth.sessionUser(req, store, secret, now());
+        if (!signedIn) return sendJson(res, 401, { error: 'sign in first' });
+        const parsed = await readJson(req);
+        if (!parsed.ok) return sendJson(res, parsed.status, { error: parsed.reason });
+        const result = await user.setDisplayName(store, signedIn.id, parsed.body.displayName);
+        if (!result.ok) return sendJson(res, result.status, { error: result.reason });
+        return sendJson(res, 200, result.body);
+      }
+
+      // ---- assets ----
+
       if (url.pathname === '/style.css') {
         if (req.method !== 'GET' && req.method !== 'HEAD') return sendText(res, 405, 'method not allowed');
         let css;
@@ -252,16 +810,39 @@ function createServer({ store, cssPath = path.join(PUBLIC_DIR, 'style.css') }) {
         } catch {
           return sendText(res, 500, 'style missing');
         }
-        res.statusCode = 200;
-        setSecurityHeaders(res);
-        res.setHeader('Content-Type', 'text/css; charset=utf-8');
-        res.setHeader('Cache-Control', 'public, max-age=300');
-        return res.end(req.method === 'HEAD' ? undefined : css);
+        return sendAsset(res, 200, 'text/css; charset=utf-8', css, req.method);
       }
 
-      if (['/user/', '/api/leaderboard', '/api/healthz', '/api/contribute', '/style.css'].includes(url.pathname)) {
-        return sendText(res, 405, 'method not allowed');
+      if (url.pathname === '/user/settings.css') {
+        return asset('settings.css', 'text/css; charset=utf-8', req, res);
       }
+
+      if (url.pathname === '/user/settings.js') {
+        return asset('settings.js', 'text/javascript; charset=utf-8', req, res);
+      }
+
+      const known = [
+        '/user/',
+        '/user/settings',
+        '/api/leaderboard',
+        '/api/healthz',
+        '/api/contribute',
+        '/api/auth/email',
+        '/api/auth/logout',
+        '/api/auth/passkey/options',
+        '/api/auth/passkey/verify',
+        '/api/auth/login/options',
+        '/api/auth/login/verify',
+        '/api/user/claim-key',
+        '/api/user/contributions',
+        '/api/user/export',
+        '/api/export',
+        '/api/user/delete',
+        '/api/user/display-name',
+        '/style.css',
+        '/auth/verify',
+      ];
+      if (known.includes(url.pathname)) return sendText(res, 405, 'method not allowed');
 
       return sendText(res, 404, 'not found');
     } catch (err) {
@@ -270,6 +851,19 @@ function createServer({ store, cssPath = path.join(PUBLIC_DIR, 'style.css') }) {
       res.end();
     }
   });
+}
+
+async function startSession(store, res, userId, secret, nowMs) {
+  const id = user.newSessionId();
+  await store.createSession({ id, userId, expiresAt: new Date(nowMs + session.SESSION_TTL_MS) });
+  addCookie(res, session.sessionCookie(secret, id));
+  return id;
+}
+
+function clientIp(req) {
+  const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  if (forwarded) return forwarded;
+  return req.socket && req.socket.remoteAddress ? req.socket.remoteAddress : 'unknown';
 }
 
 function dbUrlFrom(env = process.env) {
@@ -293,6 +887,9 @@ function start() {
     process.exit(1);
   }
   const { Pool } = require('pg');
+  if (!process.env.ROOSTR_WEB_SESSION_SECRET) {
+    process.stderr.write('roostr-web: ROOSTR_WEB_SESSION_SECRET unset, sessions end on restart\n');
+  }
   const pool = new Pool({ connectionString: url, max: 4, connectionTimeoutMillis: 5000 });
   const server = createServer({ store: createStore(pool) });
   server.listen(PORT, HOST, () => {
@@ -315,4 +912,5 @@ module.exports = {
   createStore,
   dbUrlFrom,
   aggregateQuery,
+  isUuidV4,
 };

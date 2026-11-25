@@ -1,0 +1,277 @@
+/* Personal dashboard. Same palette as the leaderboard, no fonts, no images. */
+
+:root {
+  --bg: #f7f6f3;
+  --surface: #ffffff;
+  --ink: #1d1c1a;
+  --muted: #5f5b54;
+  --line: #d9d5cd;
+  --accent: #7a3f00;
+  --accent-ink: #ffffff;
+  --banner: #fff3d6;
+  --banner-line: #d8a53a;
+  --good: #1b6b3a;
+  --bad: #8f2d1f;
+  --pad: 0.85rem 1rem;
+  --radius: 10px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16150f;
+    --surface: #1e1d17;
+    --ink: #edeae2;
+    --muted: #a8a29a;
+    --line: #3a3830;
+    --accent: #f0b357;
+    --accent-ink: #241a05;
+    --banner: #2b2412;
+    --banner-line: #7a5c1c;
+    --good: #7ec79a;
+    --bad: #f09a86;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 16px/1.55 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+.wrap {
+  max-width: 60rem;
+  margin: 0 auto;
+  padding: 1.25rem 1rem 3rem;
+}
+
+.masthead h1 {
+  margin: 0.15rem 0 0.6rem;
+  font-size: clamp(1.6rem, 4vw, 2.3rem);
+  letter-spacing: -0.02em;
+}
+
+.eyebrow {
+  margin: 0;
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.lede {
+  margin: 0 0 0.75rem;
+  max-width: 44rem;
+  color: var(--muted);
+}
+
+.who {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem 1rem;
+  margin: 0 0 1.25rem;
+  font-size: 0.92rem;
+}
+
+.handle {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  background: var(--banner);
+  border: 1px solid var(--banner-line);
+  border-radius: 999px;
+  padding: 0.1rem 0.6rem;
+}
+
+a {
+  color: var(--accent);
+}
+
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.panel {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 1.1rem;
+  margin: 0 0 1rem;
+}
+
+.panel h2 {
+  margin: 0 0 0.35rem;
+  font-size: 1.15rem;
+}
+
+.panel p {
+  margin: 0 0 0.75rem;
+  color: var(--muted);
+}
+
+.form-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.65rem;
+}
+
+label.field {
+  display: grid;
+  gap: 0.3rem;
+  font-size: 0.85rem;
+  color: var(--muted);
+  flex: 1 1 16rem;
+}
+
+input[type="email"],
+input[type="text"],
+input[type="search"] {
+  width: 100%;
+  padding: 0.55rem 0.65rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--ink);
+  font: inherit;
+}
+
+button,
+.button {
+  padding: 0.55rem 0.9rem;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+button.ghost,
+.button.ghost {
+  background: transparent;
+  color: var(--accent);
+}
+
+button:disabled {
+  opacity: 0.55;
+  cursor: progress;
+}
+
+.hint {
+  margin: 0.7rem 0 0;
+  font-size: 0.87rem;
+  color: var(--muted);
+}
+
+.status {
+  margin: 0.75rem 0 0;
+  font-size: 0.9rem;
+  min-height: 1.3em;
+}
+
+.status[data-tone="good"] {
+  color: var(--good);
+}
+
+.status[data-tone="bad"] {
+  color: var(--bad);
+}
+
+.list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.55rem;
+}
+
+.run {
+  display: grid;
+  grid-template-columns: 1.6fr repeating(3, minmax(4rem, 0.7fr)) auto;
+  gap: 0.6rem 0.8rem;
+  align-items: center;
+  padding: var(--pad);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 0.9rem;
+}
+
+.run .model {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.run .meta {
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.run .tag {
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 0.05rem 0.5rem;
+  color: var(--muted);
+  justify-self: start;
+}
+
+.run .tag.private {
+  border-color: var(--bad);
+  color: var(--bad);
+}
+
+.run button {
+  font-size: 0.82rem;
+  padding: 0.35rem 0.65rem;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  margin: 0 0 1rem;
+}
+
+.empty {
+  color: var(--muted);
+  padding: 0.8rem 0;
+}
+
+.foot {
+  margin-top: 1.5rem;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.foot p {
+  margin: 0;
+}
+
+.hidden {
+  display: none !important;
+}
+
+@media (max-width: 46rem) {
+  .run {
+    grid-template-columns: 1fr auto;
+  }
+
+  .run .model {
+    grid-column: 1 / -1;
+  }
+
+  .run .meta {
+    grid-column: 1 / -1;
+  }
+}
