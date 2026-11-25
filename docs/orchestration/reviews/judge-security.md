@@ -60,7 +60,7 @@ warns about the session secret (`web/server.js:1341-1343`).
 
 Consequence: two failures. (a) Whatever hostname is used to reach the app becomes
 the passkey's RP ID and the magic link's origin; a passkey enrolled via a
-non-canonical name (tailnet name, container name, an IP) is silently unusable
+non-canonical name (Tailscale name, container name, an IP) is silently unusable
 later, and the operator gets "passkey failed" with no hint. (b) Any request whose
 `Host` Caddy accepts yields a link to that host; if Caddy has a catch-all (not
 verifiable from the repo) a forged `Host`/`Origin` pair steers the victim's

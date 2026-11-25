@@ -11,7 +11,7 @@ were both right. The corrections:
 
 - **SEC-6 is not P2. It is P0 and it is live.** The report scored it from the repo
   alone and filed the env vars as unknown. The unit on the box
-  (`/home/ubuntu/.config/systemd/user/roostr-dashboard.service`, mtime 13:04,
+  (`~/.config/systemd/user/roostr-dashboard.service`, mtime 13:04,
   process started 16:58:13) sets `PORT` and `GRILLD_PUBLIC_URL` only — no
   `ORIGIN`, no `RP_ID`. So the served origin `https://ovh.tail5f1fde.ts.net` never
   equals `config.origin` (`https://ovh`), and every browser write is a 403. The
@@ -39,7 +39,7 @@ tier is also unthrottled on both reads and writes.
 |---|---:|---:|---|---|
 | Data correctness | 25% | 1 | P0 from the data panel carries over (cost/pass biased by partial coverage), and the security-adjacent headline number is self-asserted. | `web/lib/leaderboard.js:104`; `web/server.js:617-623`; `web/lib/render.js:106` |
 | Security and privacy | 20% | 1 | P0 (origin lockout) caps at 1; four P1 behind it: request-derived auth origin with an inert fix (SEC-2), key id as the write secret (SEC-1), account-chosen `verified` (SEC-1/SEC-4), step-up bypass on `/skills/trust` (NEW-1). No unauthenticated session bypass. | below |
-| Reliability and ops | 20% | 2 | Two P1: the public tier has no limiter and no cache on a pool of 4, and the deployed fix contract (`ROOSTR_WEB_PUBLIC_HOST`) matches no code. Several P2. | `web/server.js:1344`; `/home/ubuntu/.secrets/roostr_web.env:1-6`; `web/lib/auth.js:92` |
+| Reliability and ops | 20% | 2 | Two P1: the public tier has no limiter and no cache on a pool of 4, and the deployed fix contract (`ROOSTR_WEB_PUBLIC_HOST`) matches no code. Several P2. | `web/server.js:1344`; `~/.secrets/roostr_web.env:1-6`; `web/lib/auth.js:92` |
 | UX and accessibility | 15% | 1 | P0 by consequence: nobody can reach the control board. Also a shared filter link with `%00` renders a 500 instead of an empty table. | `dashboard/src/app.js:356,411,537,570`; `web/lib/leaderboard.js:138-141` |
 | Verification quality | 10% | 1 | Two P1: a test asserts the malformed `ssh … -- cmd` vector, and the config that makes CSRF work is always injected so the shipped defaults are never exercised. | `test/t3remote.test.js:129,177,204`; `dashboard/test/app.test.js:99-100` |
 | Clarity and docs | 10% | 1 | Docs promise what the code cannot show: `dashboard/README.md:22` "defaults match OVH deployment" is false on the box, and the env comment points at `scripts/render-web-env.sh`, which is not in the repo. | below |
@@ -134,7 +134,7 @@ via Caddy h1.1, Host=evil.example, Origin=https://evil.example     -> 200
 
 The fix that was supposed to stop this shipped at 17:35 and does nothing: the
 rendered env has `ROOSTR_WEB_PUBLIC_HOST=roostr.mando.works`
-(`/home/ubuntu/.secrets/roostr_web.env:6`) while the code reads
+(`~/.secrets/roostr_web.env:6`) while the code reads
 `ROOSTR_WEB_ORIGIN` (`web/lib/auth.js:92`); the running process
 (`/proc/3711681/environ`) has the former and not the latter.
 
