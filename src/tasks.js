@@ -351,8 +351,22 @@ async function dispatch(argv = [], deps = {}) {
     if (error) {
       results.push({ id: t.id, action: 'failed', worktree, branch, error });
     } else {
+      let runId = null;
+      try {
+        const spawned = ledger.spawn({
+          pane: t.id,
+          task: t.id,
+          role: 'worker',
+          kind: t.kind || 'feature',
+          model: t.model || null,
+          effort: t.effort || null,
+        }, deps.ledgerFile);
+        runId = spawned.entry.runId;
+      } catch {
+        // A ledger hiccup never fails a live dispatch.
+      }
       markTaskStatus(raw, t.id, 'working');
-      results.push({ id: t.id, action: 'dispatched', worktree, branch, worker });
+      results.push({ id: t.id, action: 'dispatched', worktree, branch, worker, runId });
     }
   }
 

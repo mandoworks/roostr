@@ -437,6 +437,7 @@ test('dispatch: cuts a worktree and spawns a headless worker, then marks it work
     execFile: exec,
     spawnHeadless,
     cwd: tmpRoot,
+    ledgerFile: path.join(tmpRoot, 'ledger.jsonl'),
     stdout: { write: () => {} },
     stderr: { write: () => {} },
   });
@@ -444,6 +445,10 @@ test('dispatch: cuts a worktree and spawns a headless worker, then marks it work
   assert.deepEqual(gitCalls[0].slice(0, 3), ['git', 'worktree', 'add']);
   assert.equal(spawned[0].kind, 'opencode');
   assert.equal(spawned[0].orchestrator, 'head-honcho');
+  assert.match(spawned[0].task, /Read and follow b/);
+  const entry = JSON.parse(fs.readFileSync(path.join(tmpRoot, 'ledger.jsonl'), 'utf8').trim());
+  assert.equal(entry.event, 'spawn');
+  assert.equal(entry.task, 'a');
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).tasks[0].status, 'working');
 });
 
