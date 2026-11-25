@@ -705,7 +705,7 @@
       "kind": "feature",
       "brief": "docs/orchestration/tasks/pkg-p4-ui-readability.md",
       "report": "docs/orchestration/reports/pkg-p4-ui-readability.md",
-      "status": "pending",
+      "status": "working",
       "tool": "opencode",
       "effort": "medium",
       "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
@@ -723,6 +723,104 @@
         "web/public/model.css",
         "web/test/ui-readability.test.js",
         "docs/orchestration/reports/pkg-p4-ui-readability.md"
+      ],
+      "depends_on": [
+        "pkg-p4-model-pages"
+      ]
+    },
+    {
+      "id": "pkg-p5-public-number-integrity",
+      "title": "Null costs, unranked provisional rows and a data quality line",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p5-public-number-integrity.md",
+      "report": "docs/orchestration/reports/pkg-p5-public-number-integrity.md",
+      "status": "pending",
+      "tool": "opencode",
+      "effort": "low",
+      "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash"
+      ],
+      "owns": [
+        "web/lib/leaderboard.js",
+        "web/lib/render.js",
+        "web/lib/render-model.js",
+        "web/lib/model-page.js",
+        "web/test/number-integrity.test.js",
+        "docs/orchestration/reports/pkg-p5-public-number-integrity.md"
+      ],
+      "depends_on": [
+        "pkg-p4-model-pages"
+      ]
+    },
+    {
+      "id": "pkg-p5-approval-role-cli",
+      "title": "Require an explicit role for token approvals",
+      "kind": "tooling",
+      "brief": "docs/orchestration/tasks/pkg-p5-approval-role-cli.md",
+      "report": "docs/orchestration/reports/pkg-p5-approval-role-cli.md",
+      "status": "pending",
+      "tool": "opencode",
+      "effort": "low",
+      "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash"
+      ],
+      "owns": [
+        "src/approvals.js",
+        "bin/roostr",
+        "test/approval-role.test.js",
+        "docs/orchestration/reports/pkg-p5-approval-role-cli.md"
+      ],
+      "depends_on": [
+        "pkg-p3-approval-policy"
+      ]
+    },
+    {
+      "id": "pkg-p5-ops-hardening",
+      "title": "Persist the firewall rule and render web env from secra",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p5-ops-hardening.md",
+      "report": "docs/orchestration/reports/pkg-p5-ops-hardening.md",
+      "status": "pending",
+      "tool": "opencode",
+      "effort": "low",
+      "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash"
+      ],
+      "owns": [
+        "scripts/render-web-env.sh",
+        "deploy/README.md",
+        "deploy/iptables-roostr.rules",
+        "web/README.md",
+        "test/ops-hardening.test.js",
+        "docs/orchestration/reports/pkg-p5-ops-hardening.md"
+      ],
+      "depends_on": []
+    },
+    {
+      "id": "pkg-p5-accessibility",
+      "title": "Add table captions, sort state, skip link and badge text",
+      "kind": "feature",
+      "brief": "docs/orchestration/tasks/pkg-p5-accessibility.md",
+      "report": "docs/orchestration/reports/pkg-p5-accessibility.md",
+      "status": "pending",
+      "tool": "opencode",
+      "effort": "low",
+      "model": "explabs/deepseek-v4.1-flash-uncensored-fast:free",
+      "fallbacks": [
+        "explabs/deepseek-v4.1-flash"
+      ],
+      "owns": [
+        "web/lib/render.js",
+        "web/lib/render-model.js",
+        "web/lib/render-user.js",
+        "web/public/style.css",
+        "web/public/model.css",
+        "web/public/user/board.css",
+        "web/test/accessibility.test.js",
+        "docs/orchestration/reports/pkg-p5-accessibility.md"
       ],
       "depends_on": [
         "pkg-p4-model-pages"
