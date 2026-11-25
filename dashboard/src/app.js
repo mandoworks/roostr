@@ -42,6 +42,7 @@ const {
 } = require('./registry-bridge');
 const { createApprovalsBridge } = require('./approvals-bridge');
 const { createModelsBridge } = require('./models-bridge');
+const { createActiveSessionsBridge } = require('./active-sessions-bridge');
 
 const MAX_JSON_BYTES = 64 * 1024;
 // A cooked callback can carry the whole spec record, not just the path.
@@ -270,6 +271,10 @@ function createApp({ config, store, auth, herdr, rateLimiter, audit, names, fetc
   });
 
   const modelsBridge = createModelsBridge(modelsDeps);
+
+  const activeSessionsBridge = createActiveSessionsBridge({
+    roostrStateDir: config.roostrStateDir,
+  });
 
   function getSession(req) {
     const cookies = parseCookies(req.headers.cookie);
@@ -777,6 +782,14 @@ function createApp({ config, store, auth, herdr, rateLimiter, audit, names, fetc
 
     if (pathname === '/agents/api/registry' && method === 'GET') {
       return sendJson(res, 200, getRegistrySnapshot(config.roostrStateDir));
+    }
+
+    // Failsafe view: registry rows only, so it still answers with the board
+    // down. Read-only, and the command strings are only copied in the browser.
+    if (pathname === '/agents/api/active-sessions' && method === 'GET') {
+      return sendJson(res, 200, activeSessionsBridge.list({
+        limit: url.searchParams.get('limit'),
+      }));
     }
 
     // Model routing evidence and pins. The session is already required here;

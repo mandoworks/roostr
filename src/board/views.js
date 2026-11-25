@@ -15,6 +15,7 @@ const state = require('../state');
 const sessions = require('../sessions');
 const backup = require('../backup');
 const ledger = require('../ledger');
+const activeSessions = require('../active-sessions');
 const ui = require('../ui');
 const names = require('../names');
 const tasks = require('../tasks');
@@ -455,6 +456,7 @@ function helpLines(menu, sources, width = 100) {
       ['l / ↵', 'logs: tail the selected worker log in a split'],
       ['i', 'attach: open the worker CLI in this terminal'],
       ['D', 'detail: rich context for the selected pane'],
+      ['c', 'in detail: copy the resume command (no execution)'],
       ['M', 'sort rows by RAM, heaviest first'],
       ['u', 'install the offered update'],
       ['r', 'refresh now'],
@@ -514,7 +516,9 @@ function detailBox(r, width, ts = null, notice = null) {
     : ` ${modelText} (${r.kind}) `;
   const copied = Boolean(notice && notice.includes(r.paneId));
   const copyBtn = copied ? '[✓ copied]' : '[y copy id]';
-  const buttons = [['copy-id', copyBtn], ['jump', '[f jump]'], ['close', '[esc close]']];
+  // The same resume handle the failsafe view uses. Copy only, never execute.
+  const resume = r.session ? activeSessions.resumeCommand(r.kind, r.session) : null;
+  const buttons = [['copy-id', copyBtn], ...(resume ? [['copy-command', '[c copy cmd]']] : []), ['jump', '[f jump]'], ['close', '[esc close]']];
   const btnW = buttons.reduce((n, [, t]) => n + ui.strWidth(t) + 1, 0);
   const rule = Math.max(2, width - 2 - ui.strWidth(title) - ui.strWidth(who) - btnW);
   let head = C.dim('──') + (r.isNamed ? bold(C.title(ui.clean(title))) : C.dim(ui.clean(title))) + C.dim(ui.clean(who)) + C.dim('─'.repeat(rule));
@@ -570,6 +574,7 @@ function detailBox(r, width, ts = null, notice = null) {
   if (r.price) {
     lines.push(field('price', C.text(`~${_model.fmtCost(r.cost.v)} at API rates · ${_model.fmtCost(r.price.input)} in / ${_model.fmtCost(r.price.output)} out per 1M tokens`)));
   }
+  lines.push(field('resume', resume ? C.text(` ${ui.truncate(resume, room)}`) : C.dim(' fresh')));
   // tokscale knows the session's split for today when the pane reports its
   // session id (Claude Code's statusline does).
   const s = ts && r.session ? ts.sessions[r.session] : null;

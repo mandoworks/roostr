@@ -1151,15 +1151,64 @@ dialog input[type="text"] {
 body.page-approvals #main-layout,
 body.page-approvals #orchestration-details,
 body.page-approvals #registry-details,
+body.page-approvals #sessions-details,
 body.page-approvals #models-details,
 body.page-approvals #audit-details,
 body.page-models #main-layout,
 body.page-models #orchestration-details,
 body.page-models #registry-details,
 body.page-models #approvals-details,
+body.page-models #sessions-details,
 body.page-models #audit-details,
-body.page-monitor #models-details {
+body.page-sessions #main-layout,
+body.page-sessions #orchestration-details,
+body.page-sessions #registry-details,
+body.page-sessions #approvals-details,
+body.page-sessions #models-details,
+body.page-sessions #audit-details,
+body.page-monitor #models-details,
+body.page-monitor #sessions-details {
   display: none;
+}
+
+/* ---------------------------------------------------------------- sessions */
+
+.sessions-banner {
+  margin: 10px 0;
+  padding: 8px 10px;
+  border: 1px solid #2c3440;
+  border-left: 3px solid #1f6feb;
+  border-radius: 6px;
+  color: #9aa7b5;
+  font-size: 0.85rem;
+  line-height: 1.45;
+}
+
+.sessions-banner code {
+  color: #dbe4ee;
+}
+
+.sessions-limit-row {
+  gap: 12px;
+}
+
+.sessions-limit-row input {
+  width: 72px;
+  background: #10151c;
+  color: #dbe4ee;
+  border: 1px solid #2c3440;
+  border-radius: 6px;
+  padding: 3px 6px;
+}
+
+.session-command {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+
+.session-fresh {
+  color: #9aa7b5;
 }
 
 /* ----------------------------------------------------------------- models */

@@ -14,6 +14,7 @@
       <nav id="page-tabs" class="page-tabs" aria-label="Control view">
         <button type="button" class="page-pill active" data-page="monitor" aria-pressed="true">Monitor</button>
         <button type="button" class="page-pill" data-page="approvals" aria-pressed="false">Approvals</button>
+        <button type="button" class="page-pill" data-page="sessions" aria-pressed="false">Sessions</button>
         <button type="button" class="page-pill" data-page="models" aria-pressed="false">Models</button>
       </nav>
       <a class="back-link" href="/agents/">Agents Site</a>
@@ -277,6 +278,32 @@
         <span class="muted">Expand to load the decision log.</span>
       </div>
     </details>
+  </details>
+
+  <details id="sessions-details" class="card audit-details sessions-card" open>
+    <summary>Active Sessions <span id="sessions-count" class="badge">0</span></summary>
+    <div class="sessions-banner" role="note">
+      Rows stay for 24 hours after a crash, taken from the registry and never from a live process.
+      Every resume command is the failsafe when the dashboard or board is gone: copy it, or run
+      <code>roostr attach</code> when no command exists. Nothing here executes.
+    </div>
+    <div class="orch-toolbar">
+      <span id="sessions-status" class="muted" role="status" aria-live="polite"></span>
+      <button id="sessions-refresh-btn" type="button" class="small">Refresh Sessions</button>
+    </div>
+    <div class="orch-toolbar sessions-limit-row">
+      <label class="models-filter">limit
+        <input id="sessions-limit" type="number" min="1" max="500" value="100" aria-label="Maximum sessions">
+      </label>
+      <span class="muted">resumable first, then newest</span>
+    </div>
+    <div id="sessions-content" class="orchestration-content">
+      <span class="muted">Active sessions appear here. Use <code>roostr attach</code> when a row has no session.</span>
+    </div>
+    <div class="registry-log-wrap">
+      <div class="orch-section-title">Log Tail</div>
+      <pre id="session-log-preview" class="worker-log-preview">Select Log tail on a session row.</pre>
+    </div>
   </details>
 
   <details id="models-details" class="card audit-details models-card">
