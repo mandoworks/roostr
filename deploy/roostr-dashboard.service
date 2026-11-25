@@ -1,0 +1,16 @@
+[Unit]
+Description=Roostr dashboard (authenticated /agents)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/workspace/roostr/dashboard
+EnvironmentFile=-%h/.roostr/dashboard.env
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PORT=8960
+ExecStart=/usr/bin/env node %h/workspace/roostr/dashboard/server.js
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

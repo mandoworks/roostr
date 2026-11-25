@@ -67,3 +67,12 @@ at Caddy.
 
 Caddy has `admin off`, so its config reload path is validate then
 `docker restart caddy`. See `web/README.md`.
+
+## Units in this directory
+
+`roostr-web.service`, `roostr-dashboard.service` and `roostrd.service` are the
+user units. They assume a checkout at `%h/workspace/roostr` and secrets at
+`%h/.roostr/`; the dashboard reads `%h/.roostr/dashboard.env` when present and
+must contain `ROOSTR_PUBLIC_ORIGIN=https://<public-host>` for browser writes.
+Install with `cp deploy/*.service ~/.config/systemd/user/` and
+`systemctl --user daemon-reload`.

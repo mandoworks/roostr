@@ -1,0 +1,16 @@
+[Unit]
+Description=Roostr public leaderboard
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/workspace/roostr/web
+EnvironmentFile=%h/.roostr/web.env
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/env node %h/workspace/roostr/web/server.js
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,14 @@
+[Unit]
+Description=Roostr control daemon (registry, RSS, reap, approvals)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/workspace/roostr
+Environment=PATH=%h/.opencode/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/env node %h/workspace/roostr/bin/roostr daemon serve
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target
