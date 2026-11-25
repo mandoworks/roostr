@@ -128,24 +128,20 @@ test('a token label cannot escalate a non-ovh or big-decision approval', async (
   assert.match(bigRes.err, /passkey/);
 });
 
-test('the default passkey path is unchanged and needs no role or label', async () => {
+test('an explicit passkey claim needs an actor and records that it was CLI-claimed', async () => {
   const a = freshRoutine();
-  const passkey = await approvals.main(
-    ['decide', a.id, '--decision', 'approved', '--actor', 'pio'],
-    { dir, stdout: capture(), stderr: capture() }
-  );
-  assert.equal(passkey, 0);
+  const passkey = await decide([a.id, '--decision', 'approved', '--auth', 'passkey', '--actor', 'pio']);
+  assert.equal(passkey.code, 0, passkey.err);
   const decided = approvals.getApproval(a.id, { dir });
   assert.equal(decided.status, 'approved');
   assert.equal(decided.decidedBy, 'pio');
+  assert.equal(decided.actorAuth, 'cli-passkey');
+  assert.equal(decided.authType, 'passkey');
 
   const mac = approvals.createApproval({
     agentId: 'passkey-mac', action: 'mac thing', riskClass: 'routine', host: 'mac',
   }, { dir });
-  const code = await approvals.main(
-    ['decide', mac.id, '--decision', 'approved', '--auth', 'passkey'],
-    { dir, stdout: capture(), stderr: capture() }
-  );
-  assert.equal(code, 0);
-  assert.equal(approvals.getApproval(mac.id, { dir }).decidedBy, 'operator-passkey');
+  const noActor = await decide([mac.id, '--decision', 'approved', '--auth', 'passkey']);
+  assert.equal(noActor.code, 2);
+  assert.match(noActor.err, /--actor/);
 });

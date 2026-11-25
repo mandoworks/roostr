@@ -88,12 +88,13 @@ function createSkillsBridge(deps = {}) {
           ? body.items
           : [{ name: body && body.name, hash: body && body.hash }];
         if (!items.length) return { status: 400, body: { error: 'no revisions selected' } };
+        const hashes = items.map((i) => (i && i.hash) || null).filter(Boolean);
         if (items.length === 1) {
           const out = lib.verify(items[0].name, items[0].hash, { actor, note: body && body.note });
-          return ok({ name: out.name, hash: out.revision.hash, state: 'verified' });
+          return ok({ name: out.name, hash: out.revision.hash, state: 'verified', actor, hashes });
         }
         const out = lib.verifyBulk(items.map((i) => i && i.name), { actor, note: body && body.note });
-        return ok(out);
+        return ok({ ...out, actor, hashes });
       }
 
       if (urlPath === '/disable' || urlPath === '/enable') {

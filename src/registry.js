@@ -27,6 +27,7 @@ const PATCH_FIELDS = [
   'state', 'task', 'session', 'rssKb', 'pid', 'command',
   'lastHeartbeat', 'updatedAt', 'archived', 'archivedAt',
   'hibernated', 'pendingApprovalId', 'threadLink', 'reapedAt', 'exitCode',
+  'resumeError', 'resumeWarning', 'resumedAt',
 ];
 
 // Every field of a worker record, in schema order.
@@ -37,6 +38,7 @@ const RECORD_FIELDS = [
   'updatedAt', 'archived', 'archivedAt', 'source',
   't3Provider', 't3Options', 'threadLink', 'usage', 'costUsd',
   'hibernated', 'pendingApprovalId', 'reapedAt', 'exitCode',
+  'resumeError', 'resumeWarning', 'resumedAt', 'note',
 ];
 
 // A worker parked on a live turn or a pending approval must stay visible.

@@ -92,7 +92,7 @@ test('sampleWorkerRss: sums the tree for a live pid and reports dead ones', () =
 
 // ---- reconciliation --------------------------------------------------------
 
-test('reconcileDeadWorkers: fails crashed workers, keeps hibernated and alive ones', () => {
+test('reconcileDeadWorkers: fails crashed and dead-hibernated workers, keeps alive ones', () => {
   const table = new Map([[20, { ppid: 1, rss: 10 }]]);
   const updated = [];
   const reconciled = roostrd.reconcileDeadWorkers({
@@ -100,13 +100,18 @@ test('reconcileDeadWorkers: fails crashed workers, keeps hibernated and alive on
       { id: 'crashed', state: 'working', pid: 77 },
       { id: 'alive', state: 'working', pid: 20 },
       { id: 'asleep', state: 'working', pid: 88, hibernated: true },
+      { id: 'asleep-alive', state: 'waiting-approval', pid: 20, hibernated: true },
       { id: 'done', state: 'done', pid: 55 },
     ],
     table,
     updateStatus: (id, patch) => updated.push([id, patch]),
   });
-  assert.deepEqual(reconciled, ['crashed']);
-  assert.deepEqual(updated, [['crashed', { state: 'failed', exitCode: null }]]);
+  assert.deepEqual(reconciled, ['crashed', 'asleep']);
+  assert.deepEqual(updated[0], ['crashed', { state: 'failed', exitCode: null }]);
+  assert.equal(updated[1][0], 'asleep');
+  assert.equal(updated[1][1].state, 'failed');
+  assert.equal(updated[1][1].note, 'died while hibernated');
+  assert.equal(updated[1][1].hibernated, false);
 });
 
 // ---- idle reap -------------------------------------------------------------

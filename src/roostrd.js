@@ -172,8 +172,12 @@ function reconcileDeadWorkers({
   const reconciled = [];
   for (const w of workers) {
     if (!w || !w.id) continue;
-    if (w.state !== 'working') continue;
-    if (w.hibernated === true) continue;
+    const hibernated = w.hibernated === true;
+    // A normal row only reconciles while working. A hibernated row is inspected
+    // too: the whole point of hibernation is that the heavy process is gone, so
+    // a pid that never left (or a session that died) must be visible, not
+    // skipped forever.
+    if (!hibernated && w.state !== 'working') continue;
     // A t3 worker's truth is the server-side thread, not the local CLI pid.
     if (w.kind === 't3' && w.session) continue;
     if (!Number.isInteger(w.pid)) continue;
@@ -189,8 +193,18 @@ function reconcileDeadWorkers({
       // No code yet: treat as a crash.
     }
     const stopped = code === 0 || code === 129 || code === 130 || code === 143;
+    const next = stopped && !hibernated ? 'done' : 'failed';
     if (typeof updateStatus === 'function') {
-      updateStatus(w.id, { state: stopped ? 'done' : 'failed', exitCode: code }, { now });
+      updateStatus(w.id, {
+        state: next,
+        exitCode: code,
+        ...(hibernated ? {
+          hibernated: false,
+          rssKb: null,
+          note: 'died while hibernated',
+          resumeError: 'died while hibernated',
+        } : {}),
+      }, { now });
     }
     reconciled.push(w.id);
   }
@@ -322,20 +336,43 @@ async function sweepT3Questions({
         }
         const link = st.link || w.threadLink || null;
         const threadId = w.session;
-        const approval = approvalsApi.createApproval({
-          agentId: w.id,
-          action: 'answer T3 question',
-          host: w.host || 'ovh',
-          cwd: w.cwd || process.cwd(),
-          riskClass: 'routine',
-          owner: w.owner || 'orchestrator',
-          context: {
-            kind: 't3-question',
-            summary: `T3 thread ${link || threadId} is waiting for an answer`,
-            threadLink: link,
-            threadId,
-          },
-        }, approvalsOptions);
+        let approval;
+        let wasCreated = true;
+        if (typeof approvalsApi.createT3Approval === 'function') {
+          // The engine re-checks under the approvals file lock, so two sweeps
+          // racing on the same thread still produce one row.
+          const out = approvalsApi.createT3Approval({
+            agentId: w.id,
+            action: 'answer T3 question',
+            host: w.host || 'ovh',
+            cwd: w.cwd || process.cwd(),
+            riskClass: 'routine',
+            owner: w.owner || 'orchestrator',
+            context: {
+              kind: 't3-question',
+              summary: `T3 thread ${link || threadId} is waiting for an answer`,
+              threadLink: link,
+              threadId,
+            },
+          }, approvalsOptions);
+          approval = out.approval;
+          wasCreated = out.created !== false;
+        } else {
+          approval = approvalsApi.createApproval({
+            agentId: w.id,
+            action: 'answer T3 question',
+            host: w.host || 'ovh',
+            cwd: w.cwd || process.cwd(),
+            riskClass: 'routine',
+            owner: w.owner || 'orchestrator',
+            context: {
+              kind: 't3-question',
+              summary: `T3 thread ${link || threadId} is waiting for an answer`,
+              threadLink: link,
+              threadId,
+            },
+          }, approvalsOptions);
+        }
         // A t3 local CLI is disposable and the thread keeps running, so park
         // the row as hibernated: the decision resumes it with a thread send.
         patch(w.id, {
@@ -344,7 +381,7 @@ async function sweepT3Questions({
           hibernated: true,
           rssKb: 0,
         }, { now });
-        created.push({ id: w.id, approvalId: approval.id });
+        if (wasCreated) created.push({ id: w.id, approvalId: approval.id });
       } else if (w.pendingApprovalId) {
         const markAnswered = approvalsApi && approvalsApi.markApprovalAnswered;
         if (typeof markAnswered !== 'function') continue;
@@ -504,9 +541,17 @@ function expireApprovals(options = {}, now = Date.now()) {
   const api = options.approvals || approvals;
   if (!api || typeof api.expireStaleApprovals !== 'function') return [];
   const opts = options.approvalsOptions || (options.dir ? { dir: options.dir } : {});
+  const deps = options.resumeDeps || {
+    ...(options.spawnHeadless ? { spawnHeadless: options.spawnHeadless } : {}),
+    ...(options.threadStatus ? { threadStatus: options.threadStatus } : {}),
+    ...(options.processAlive ? { processAlive: options.processAlive } : {}),
+    ...(options.killImpl ? { kill: options.killImpl } : {}),
+    ...(options.delay ? { delay: options.delay } : {}),
+    ...(options.warn ? { warn: options.warn } : {}),
+  };
   let list;
   try {
-    list = api.expireStaleApprovals(now, opts);
+    list = api.expireStaleApprovals(now, opts, deps);
   } catch {
     return [];
   }
@@ -565,6 +610,13 @@ async function runCycle(options = {}) {
     killImpl: options.killImpl,
   });
   const expired = expireApprovals(options, now);
+  // Let any timeout-triggered resume land before the tick is broadcast, so the
+  // board never shows a decided approval next to a still-parked row.
+  const resumeMap = (options.approvals && options.approvals.pendingResumes)
+    || approvals.pendingResumes;
+  if (resumeMap && resumeMap.size) {
+    await Promise.allSettled([...resumeMap.values()]);
+  }
 
   const event = {
     type: 'tick',

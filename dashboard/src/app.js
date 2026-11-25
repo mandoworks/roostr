@@ -454,6 +454,7 @@ function createApp({ config, store, auth, herdr, rateLimiter, audit, names, fetc
           authType,
           actorRole,
           actorHostScope: tokenHostScope || body.actorHostScope || body.hostScope,
+          actorAuth: authType === 'passkey' ? 'passkey-session' : 'token',
           note: body.note,
           grillSpecPath: body.grillSpecPath,
         });
@@ -564,6 +565,14 @@ function createApp({ config, store, auth, herdr, rateLimiter, audit, names, fetc
         ok: true,
       });
       return sendJson(res, 200, { ok: true, worker: spawnRes.worker });
+    }
+
+    // Skill verification is a human act. A bare X-Roostr-Token call is refused
+    // even though other skills routes can be read with one.
+    if (method === 'POST' && pathname === '/agents/api/skills/verify'
+      && !getSession(req) && authenticateToken(req, config.roostrStateDir)) {
+      audit.log({ ip: clientIp, action: 'skills.verify', summary: 'via=token err=passkey session required', ok: false });
+      return sendJson(res, 403, { error: 'passkey session required for skill verification' });
     }
 
     if (method === 'POST') {
@@ -696,7 +705,14 @@ function createApp({ config, store, auth, herdr, rateLimiter, audit, names, fetc
     // All remaining routes require a valid session cookie, except the agent
     // long-poll and the read-only recommendation that a headless worker needs.
     const session = getSession(req);
-    const tokenRoute = authenticateToken(req, config.roostrStateDir)
+    const tokenRequest = !session && authenticateToken(req, config.roostrStateDir);
+    // Skill verification is a human act. A bare X-Roostr-Token call is refused
+    // even though other skills routes can be read with one.
+    if (tokenRequest && method === 'POST' && pathname === '/agents/api/skills/verify') {
+      audit.log({ ip: clientIp, action: 'skills.verify', summary: 'via=token err=passkey session required', ok: false });
+      return sendJson(res, 403, { error: 'passkey session required for skill verification' });
+    }
+    const tokenRoute = tokenRequest
       && ((method === 'GET' && /^\/agents\/api\/approvals\/[^/]+\/wait$/.test(pathname))
         || (method === 'GET' && pathname === '/agents/api/recommend'));
     if (!session && !tokenRoute) {
@@ -878,12 +894,13 @@ function createApp({ config, store, auth, herdr, rateLimiter, audit, names, fetc
       }
       const out = await skillsBridge.handle({ method, pathname, body, session, steppedUp });
       const action = `skills.${pathname.slice(skillsBridge.base.length + 1) || 'list'}`;
-      audit.log({
-        ip: clientIp,
-        action,
-        summary: out.status === 200 ? `ok=${pathname}` : `err=${(out.body && out.body.error) || 'failed'}`,
-        ok: out.status === 200,
-      });
+      let summary = out.status === 200 ? `ok=${pathname}` : `err=${(out.body && out.body.error) || 'failed'}`;
+      if (pathname === '/agents/api/skills/verify' && out.status === 200) {
+        const actor = (out.body && out.body.actor) || (session && (session.label || session.sub)) || 'unknown';
+        const hashes = Array.isArray(out.body && out.body.hashes) ? out.body.hashes : [];
+        summary = `actor=${actor} hashes=${hashes.join(',') || '-'}`;
+      }
+      audit.log({ ip: clientIp, action, summary, ok: out.status === 200 });
       return sendJson(res, out.status, out.body);
     }
 
