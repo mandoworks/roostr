@@ -1,0 +1,13 @@
+[Unit]
+Description=Nightly backup of the roostr_web database
+Documentation=man:pg_dump(1)
+Requires=docker.service
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/roostr/web-backup.env
+ExecStart=/usr/local/bin/backup-web.sh
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
