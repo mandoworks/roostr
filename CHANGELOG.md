@@ -2,6 +2,23 @@
 
 All notable changes to `roostr` are documented in this file.
 
+## [Unreleased] - Roostr Standalone P3: T3 Backend & Lifecycle Webhooks
+
+### T3 as an optional backend
+- **`t3` runner kind (`src/t3.js`, `roostr run --kind t3 --t3-provider <id>`)**: Builds `t3 thread start/send --wait --json` argv with an explicit provider, model and options, gates on an available binary and a tested minimum version, and stores the thread id and link on the worker row.
+- **Thread semantics**: a task is one thread, resumed by `thread send`; a killed CLI detaches and thread status drives the row, so hibernation never forks a second thread. Usage and cost are captured from the final JSON when present, otherwise null.
+- **Picker support**: `t3` appears as a separate tool only when T3 is available, with its providers and models and an effort-to-option map. Direct agy, opencode, claude and kilo are unchanged.
+- **Native questions** are mirrored into exactly one Roostr approval per blocked thread; the decision is sent back and the mirror closes as answered when the thread unblocks itself.
+- **Retention**: terminal t3 workers archive after `ROOSTR_THREAD_RETENTION_DAYS` (default 7) and hide from the board by default, with `registry archive/unarchive`.
+- **Version gate**: T3 older than 0.1.12 is refused with an upgrade note.
+
+### Lifecycle webhooks
+- **Signed emitter (`src/webhooks.js`)**: v1 envelope, Standard Webhooks HMAC signing, severity routing, per-host token bucket, heartbeat coalescing, dedupe, the 1s-to-30m retry ladder and a dead-letter file. Hooks dispatch, approvals and roostrd transitions; `roostr webhook test` and `webhook status`.
+- The contract is shared with the Muse desk reporting: stable id, `status` kept separate from `event`, tokens and cost null or explicitly provenanced.
+
+### Verification
+- 719 core tests and 35 dashboard tests pass; `env -u HERDR_ENV ./verify.sh --public` has 0 failures and 0 warnings.
+
 ## [Unreleased] - Roostr Standalone P2: Control Plane, Approvals & Decoupling
 
 ### Control Plane & Standalone Decoupling
