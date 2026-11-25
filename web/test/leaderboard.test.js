@@ -209,6 +209,14 @@ test('the server redirects / and serves the page, JSON and health', async () => 
     assert.equal(root.status, 302);
     assert.equal(root.headers.get('location'), '/user/');
 
+    const plural = await get(port, '/leaderboards');
+    assert.equal(plural.status, 301);
+    assert.equal(plural.headers.get('location'), '/leaderboard');
+
+    const summary = await get(port, '/arena/global-summary.json');
+    assert.equal(summary.status, 200);
+    assert.equal(JSON.parse(summary.text).schema, 1);
+
     const page = await get(port, '/leaderboard');
     assert.equal(page.status, 200);
     assert.ok(page.text.includes('Public leaderboard'));
@@ -283,4 +291,11 @@ test('a large perfect sample outranks a small perfect one', () => {
     raw({ model: 'large', runs: 200, first_try_pass: 200 }),
   ], { minRuns: 0 });
   assert.deepEqual(rows.map((r) => r.model), ['large', 'small']);
+});
+
+test('a signed-in visitor gets a board link instead of a sign-in prompt', () => {
+  const html = renderPage({ rows: [], provisional: [], signedIn: true });
+  assert.ok(html.includes('href="/user/"'));
+  assert.equal(html.includes('>Sign in<'), false);
+  assert.ok(renderPage({ rows: [] }).includes('>Sign in<'));
 });

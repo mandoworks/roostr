@@ -175,12 +175,12 @@ function tableHtml(rows, caption, sort = DEFAULT_SORT) {
   ].join('');
 }
 
-function footerHtml(generatedAt) {
+function footerHtml(generatedAt, minRuns = DEFAULT_MIN_RUNS) {
   return [
     '<footer>',
     '<p>Only metrics leave a machine. No prompt, diff or file content is sent or shown.</p>',
     `<p>Ranked by Wilson lower bound, then cost per pass (null last), then runs. Provisional rows are under ${escapeHtml(
-      DEFAULT_MIN_RUNS
+      minRuns
     )} runs, carry no rank and always follow the table. Cap: ${escapeHtml(DAILY_CAP)} rows per key per UTC day.</p>`,
     `<p class="generated">Generated ${escapeHtml(generatedAt)}</p>`,
     '</footer>',
@@ -201,13 +201,14 @@ function renderPage({
   options = { efforts: [], tools: [] },
   sort = DEFAULT_SORT,
   generatedAt = new Date().toISOString(),
+  signedIn = false,
 } = {}) {
   const filtered = Boolean(filters.effort || filters.tool || filters.minRuns !== DEFAULT_MIN_RUNS);
   const body = rows.length ? tableHtml(rows, 'Ranked runs', sort) : emptyHtml(filtered);
   const provisionalBlock = provisional.length
     ? [
         '<section class="provisional" aria-labelledby="provisional-heading">',
-        `<h2 id="provisional-heading">Provisional (under ${escapeHtml(DEFAULT_MIN_RUNS)} runs)</h2>`,
+        `<h2 id="provisional-heading">Provisional (under ${escapeHtml(filters.minRuns)} runs)</h2>`,
         '<p class="note">Shown for direction only. Too few runs to rank against the table.</p>',
         tableHtml(provisional, 'Provisional runs', sort),
         '</section>',
@@ -229,7 +230,9 @@ ${skipLink()}
 <header class="masthead">
 <p class="eyebrow">Roostr</p>
 <h1>Public leaderboard</h1>
-<p class="banner" role="status"><strong>Beta.</strong> Metrics only, never prompts. Each install marks a key as a generated handle. <a href="/user/settings">Sign in</a> to claim your runs, export them or make one private.</p>
+<p class="banner" role="status"><strong>Beta.</strong> Metrics only, never prompts. Each install marks a key as a generated handle. ${
+  signedIn ? '<a href="/user/">Your board</a> and <a href="/user/settings">settings</a>.' : '<a href="/user/settings">Sign in</a> to claim your runs, export them or make one private.'
+}</p>
 </header>
 <form class="filters" method="get" action="/user/">
 ${filterSelect('effort', 'Effort', options.efforts || [], filters.effort)}
@@ -247,7 +250,7 @@ ${rows.length ? legendHtml() : ''}
 ${body}
 ${provisionalBlock}
 </main>
-${footerHtml(generatedAt)}
+${footerHtml(generatedAt, filters.minRuns)}
 </div>
 </body>
 </html>

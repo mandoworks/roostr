@@ -422,6 +422,25 @@ test('the settings page walks sign-in, register and dashboard', async () => {
   }
 });
 
+test('a signed-in settings page shows the sign-out button and one status id', async () => {
+  const store = makeStore();
+  const userRow = await store.createUser('seen@example.com');
+  const id = crypto.randomUUID();
+  await store.createSession({ id, userId: userRow.id, expiresAt: new Date(Date.now() + 60000) });
+  const cookie = `roostr_user=${session.signSessionId(SECRET, id)}`;
+  const server = createServer({ store, sessionSecret: SECRET });
+  const port = await once(server);
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/user/settings`, { headers: { cookie } });
+    const html = await res.text();
+    assert.equal(res.status, 200);
+    assert.match(html, /data-action="logout">Sign out</);
+    assert.equal((html.match(/id="status"/g) || []).length, 1);
+  } finally {
+    server.close();
+  }
+});
+
 test('logout clears the session row and the cookie', async () => {
   const store = makeStore();
   const userRow = await store.createUser('bye@example.com');

@@ -95,15 +95,26 @@ systemctl enable --now roostr-web-backup.timer
 | `ROOSTR_WEB_BACKUP_REMOTE` | `user@host:dir`. Set means every dump is copied with `scp`; a failed copy fails the run. |
 | `ROOSTR_WEB_BACKUP_DIR` | Default `~/.roostr/web-backups`. |
 | `ROOSTR_WEB_BACKUP_KEEP_DAYS` | Default 14. |
-| `ROOSTR_WEB_DB_CONTAINER` / `ROOSTR_WEB_DB` / `ROOSTR_WEB_DB_USER` | Default `infisical-postgres-1`, `roostr_web`, `postgres`. |
+| `ROOSTR_WEB_DB_CONTAINER` / `ROOSTR_WEB_DB` / `ROOSTR_WEB_DB_USER` | Default `infisical-postgres-1`, `roostr_web`, `infisical`. |
 | `ROOSTR_WEB_HEALTH_URL` | Default `http://127.0.0.1:8970/api/healthz`. |
 
 Encryption is client side: `age -r <key>` before the file leaves the temp name,
 and the private identity never touches the box. Set `ROOSTR_WEB_BACKUP_AGE`
 before the first run if the offsite copy sits on someone else's disk.
 
-Backups land at `~/.roostr/web-backups/roostr_web-<UTC>.dump` (`0600`, directory
-`0700`, `.dump.age` when encrypted). Each dump is listed with `pg_restore
+## Retention
+
+Public rows older than 730 days are folded into `model_folds` and leave
+`contributions`; a folded row is still counted, never destroyed silently.
+`ROOSTR_WEB_RETENTION_DAYS` overrides the window. Lowering it deletes the extra
+history at the next startup fold and the change is not reversible, so export
+first. Private rows always stay live. Expired sessions, magic tokens and email
+requests are swept by the same daily job.
+
+Backups land at `~/.roostr/web-backups/roostr_web-<UTC>-<reason>.dump` (`0600`,
+directory `0700`, `.dump.age` when encrypted). The default reason is
+`scheduled`; an orchestrator creation writes `orchestrator` and is debounced to
+one dump per 10 minutes. The newest event dump survives pruning. Each dump is listed with `pg_restore
 --list` before it is moved into place, and old dumps are deleted only after the
 new one lists. A failed dump or list check leaves the previous dumps untouched.
 Fourteen days are kept.

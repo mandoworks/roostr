@@ -92,7 +92,7 @@ function kindRow(row, tool) {
   ].join('');
 }
 
-function splitTable(rows, renderRow, tool, caption, emptyText) {
+function splitTable(rows, renderRow, tool, caption, emptyText, options = {}) {
   if (!rows.length) {
     return `<p class="empty">${escapeHtml(emptyText)}</p>`;
   }
@@ -107,7 +107,7 @@ function splitTable(rows, renderRow, tool, caption, emptyText) {
     `<caption>${escapeHtml(caption)}</caption>`,
     '<thead><tr>',
     th('Rank', 'rank'),
-    th('Group', 'group', false),
+    th(options.group || 'Group', 'group', false),
     th('Runs', 'runs'),
     th('Passed', 'passed'),
     th('Failed', 'failed'),
@@ -115,7 +115,7 @@ function splitTable(rows, renderRow, tool, caption, emptyText) {
     th('Pass rate', 'passRate'),
     th('95% interval', 'interval'),
     th('Cost/pass', 'costPerPass'),
-    th('Median duration', 'medianDuration'),
+    ...(options.duration === false ? [] : [th('Median duration', 'medianDuration')]),
     th('Anomalies', 'anomalyRuns'),
     '</tr></thead>',
     '<tbody>',
@@ -356,7 +356,7 @@ ${splitTable(data.efforts, effortRow, data.tool, 'Runs by effort', 'No effort ro
 <section class="panel" aria-labelledby="kind-heading">
 <h2 id="kind-heading">Kind</h2>
 <p class="note">Every kind on its own, never mixed with an effort. Sufficient rows are ranked first. ${kindNote}</p>
-${splitTable(data.kinds, kindRow, data.tool, 'Runs by kind', 'No kind row yet.')}
+${splitTable(data.kinds, kindRow, data.tool, 'Runs by kind', 'No kind row yet.', { group: 'Kind', duration: false })}
 </section>
 <section class="panel" aria-labelledby="recent-heading">
 <h2 id="recent-heading">Recent runs</h2>

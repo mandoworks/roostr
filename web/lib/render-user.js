@@ -296,7 +296,7 @@ function renderBoard({ template, state, handle, signedOut, actionsHtml, main }) 
     .replace('{{state}}', escapeHtml(state))
     .replace('{{handle}}', escapeHtml(handle || 'signed out'))
     .replace('{{actions}}', actionsHtml)
-    .replace('{{signedOut}}', signedOut ? '' : ' hidden')
+    .replace('{{signedOut}}', signedOut ? ' hidden' : '')
     .replace('{{main}}', main);
 }
 

@@ -76,8 +76,8 @@ function sendText(res, status, body) {
   res.end(body);
 }
 
-function redirect(res, location) {
-  res.statusCode = 302;
+function redirect(res, location, status = 302) {
+  res.statusCode = status;
   setSecurityHeaders(res);
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Location', location);
@@ -860,21 +860,21 @@ function createStore(pool) {
   };
 }
 
-function pageFromStore(store, filters) {
+function pageFromStore(store, filters, signedIn = false) {
   return Promise.all([store.leaderboard(filters), store.folds ? store.folds(filters) : []]).then(
     async ([raw, folds]) => {
       const { rows, provisional } = rank(raw, { minRuns: filters.minRuns, folds });
       for (const row of [...rows, ...provisional]) row.href = modelPage.modelPath(row.tool, row.model);
       const options = store.filterOptions ? await store.filterOptions() : { efforts: [], tools: [] };
-      return renderPage({ rows, provisional, filters, options, generatedAt: new Date().toISOString() });
+      return renderPage({ rows, provisional, filters, options, generatedAt: new Date().toISOString(), signedIn });
     }
   );
 }
 
 // The public page keeps its own filters. renderPage still targets `/user/`, so
 // the two links that go with the filter form are moved to the new path.
-async function leaderboardPage(store, filters) {
-  return (await pageFromStore(store, filters))
+async function leaderboardPage(store, filters, signedIn = false) {
+  return (await pageFromStore(store, filters, signedIn))
     .replaceAll('action="/user/"', 'action="/leaderboard"')
     .replaceAll('href="/user/"', 'href="/leaderboard"');
 }
@@ -883,8 +883,11 @@ function panel(title, body) {
   return `<section class="panel"><h2>${escapeHtml(title)}</h2>${body}</section>`;
 }
 
-function statusLine() {
-  return '<p class="status" id="status" role="status" aria-live="polite"></p>';
+// One `#status` per page: later panels take a plain live region so the id
+// stays unique and `getElementById` cannot pick the wrong panel.
+function statusLine(id = 'status') {
+  const attr = id ? ` id="${id}"` : '';
+  return `<p class="status"${attr} role="status" aria-live="polite"></p>`;
 }
 
 function signInMain(expired) {
@@ -983,7 +986,7 @@ function dashboardMain(userRow, rows) {
         '</div>',
         '</form>',
         '<p class="hint">Empty the field and save to unlink.</p>',
-        statusLine(),
+        statusLine(null),
       ].join('')
     ),
     panel(
@@ -996,7 +999,7 @@ function dashboardMain(userRow, rows) {
         '<button type="submit">Claim key</button>',
         '</div>',
         '</form>',
-        statusLine(),
+        statusLine(null),
       ].join('')
     ),
     panel(
@@ -1030,7 +1033,7 @@ function settingsShell({ state, handle, main, signedOut }) {
   return settingsTemplate
     .replace('{{state}}', escapeHtml(state))
     .replace('{{handle}}', escapeHtml(handle || 'no handle yet'))
-    .replace('{{signedOut}}', signedOut ? '' : ' hidden')
+    .replace('{{signedOut}}', signedOut ? ' hidden' : '')
     .replace('{{main}}', main);
 }
 
@@ -1073,11 +1076,16 @@ function createServer({
       }
 
       if (req.method === 'GET' && url.pathname === '/') return redirect(res, '/user/');
+      // The arena help and older docs print this plural path.
+      if (req.method === 'GET' && (url.pathname === '/leaderboards' || url.pathname === '/leaderboards/')) {
+        return redirect(res, '/leaderboard', 301);
+      }
 
       if (req.method === 'GET' && (url.pathname === '/leaderboard/' || url.pathname === '/leaderboard')) {
         if (url.pathname.endsWith('/')) return redirect(res, '/leaderboard');
         const filters = parseFilters(url.searchParams);
-        return sendHtml(res, 200, await leaderboardPage(store, filters));
+        const signedIn = Boolean(await auth.sessionUser(req, store, secret, now()));
+        return sendHtml(res, 200, await leaderboardPage(store, filters, signedIn));
       }
 
       if (req.method === 'GET' && (url.pathname === '/patterns/' || url.pathname === '/patterns')) {
@@ -1162,6 +1170,33 @@ function createServer({
         const row = store.getContribution ? await store.getContribution(signedIn.id, runMatch[1]) : null;
         if (!row) return sendHtml(res, 404, renderUser.renderRunNotFound());
         return sendHtml(res, 200, renderUser.renderRunDetail({ row }));
+      }
+
+      // The community import file `roostr arena import --from` expects. Built
+      // from the same aggregate as the page, with no per-run data.
+      if (req.method === 'GET' && url.pathname === '/arena/global-summary.json') {
+        const filters = parseFilters(new URLSearchParams('minRuns=0'));
+        const [raw, folds] = await Promise.all([
+          store.leaderboard(filters),
+          store.folds ? store.folds(filters) : [],
+        ]);
+        const ranked = rank(raw, { minRuns: 0, folds });
+        const byKindModel = {};
+        for (const row of [...ranked.rows, ...ranked.provisional]) {
+          const kind = row.kind || 'feature';
+          if (!byKindModel[kind]) byKindModel[kind] = {};
+          byKindModel[kind][row.model] = {
+            count: row.runs,
+            first_try_pass_rate: row.runs ? Math.round((row.firstTryPass / row.runs) * 1000) / 10 : null,
+            avg_cost_usd: row.costPerPass == null ? null : Math.round(row.costPerPass * 10000) / 10000,
+            avg_rework: null,
+          };
+        }
+        return sendJson(res, 200, {
+          schema: 1,
+          generatedAt: new Date(now()).toISOString(),
+          by_kind_model: byKindModel,
+        });
       }
 
       if (req.method === 'GET' && url.pathname === '/api/leaderboard') {
@@ -1527,6 +1562,8 @@ function createServer({
         '/user',
         '/leaderboard',
         '/leaderboard/',
+        '/leaderboards',
+        '/arena/global-summary.json',
         '/patterns',
         '/patterns/',
         '/skills',
@@ -1648,6 +1685,7 @@ function cacheKeyFor(method, url) {
   if (method !== 'GET') return null;
   const pathname = url.pathname;
   if (pathname === '/leaderboard' || pathname === '/api/leaderboard') return `${pathname}${url.search}`;
+  if (pathname === '/arena/global-summary.json') return pathname;
   if (pathname === '/api/patterns' || pathname === '/api/patterns/insights') return `${pathname}${url.search}`;
   if (pathname === '/skills' || pathname === '/api/skills') return `${pathname}${url.search}`;
   if (skillPage.parseSkillPath(pathname)) return `${pathname}${url.search}`;

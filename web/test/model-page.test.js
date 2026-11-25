@@ -240,6 +240,22 @@ test('the rendered effort and kind tables carry only their own dimension', () =>
   assert.equal(kind.includes('>high<'), false);
 });
 
+test('each table has exactly one header per cell', () => {
+  const html = renderModelPage(
+    page({ patternRows: [raw({ effort: 'low', kind: 'feature' }), raw({ effort: 'high', kind: 'bug' })] })
+  );
+  for (const heading of ['effort-heading', 'kind-heading']) {
+    const block = section(html, heading);
+    const head = /<thead>([\s\S]*?)<\/thead>/.exec(block);
+    const body = /<tbody>([\s\S]*?)<\/tbody>/.exec(block);
+    assert.ok(head && body, `${heading} has a table`);
+    const headers = (head[1].match(/<th /g) || []).length;
+    const firstRow = /<tr>([\s\S]*?)<\/tr>/.exec(body[1]);
+    const cells = (firstRow[1].match(/<td /g) || []).length;
+    assert.equal(cells, headers, `${heading}: ${cells} cells for ${headers} headers`);
+  }
+});
+
 // ---- provisional -----------------------------------------------------------
 
 test('provisional rows follow the sufficient rows in both tables', () => {
