@@ -1,0 +1,30 @@
+# roostr public leaderboard
+
+Read-only model leaderboard at `/user/`, signed contribution ingest at
+`/api/contribute`. Contract: `docs/orchestration/public-routing-contract.md`.
+
+## Local run
+
+```bash
+npm ci --prefix web
+ROOSTR_WEB_DB_URL_FILE=... ROOSTR_WEB_HOST=127.0.0.1 node web/server.js
+```
+
+## Deployment (OVH)
+
+- Database: `roostr_web` on the `infisical-postgres-1` container, owner role
+  `roostr_web_app`. The host reaches it at the container IP, not `127.0.0.1:5432`
+  (that is the Supabase pooler).
+- Service: `roostr-web.service`, `EnvironmentFile=~/.secrets/roostr_web.env`,
+  host `0.0.0.0:8970`.
+- Caddy on the box listens publicly and proxies `roostr.mando.works` to
+  `172.18.0.1:8970`. The INPUT chain drops by default, so the bridge needs
+  `-s 172.18.0.0/16 -d 172.18.0.1 -p tcp --dport 8970 -j ACCEPT`.
+- Caddy has `admin off`; validate then `docker restart caddy`.
+- Health: `curl -sS https://roostr.mando.works/api/healthz`.
+
+## Share client
+
+`roostr share status`, `share sync --limit N`, `share private <run>`. Sharing is
+on by default and `roostr share disable` opts out. The key lives at
+`~/.roostr/share.json` (0600) and the key id doubles as the HMAC secret in v1.
