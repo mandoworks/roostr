@@ -298,6 +298,26 @@ tr.is-private td {
   color: var(--good);
 }
 
+.tag.anomaly {
+  border-color: var(--banner-line);
+  color: var(--accent);
+}
+
+.tag.signed {
+  border-color: var(--good);
+  color: var(--good);
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.task-label {
+  display: inline-block;
+  max-width: 22rem;
+  overflow-wrap: anywhere;
+}
+
 .tag.private {
   border-color: var(--bad);
   color: var(--bad);

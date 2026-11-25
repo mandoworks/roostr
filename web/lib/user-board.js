@@ -59,16 +59,46 @@ function durationMs(row) {
   return Number.isFinite(n) && n >= 0 ? n : null;
 }
 
+function tokensFrom(raw) {
+  let value = raw;
+  if (typeof value === 'string') {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return null;
+    }
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const n = Number(value.v);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : null;
+}
+
+// The stored label already went through ingest, but sanitize again so a row
+// written by an older or hand-fed driver still renders as one quiet line.
+function labelFrom(raw) {
+  if (typeof raw !== 'string') return null;
+  const text = raw.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!text) return null;
+  return Array.from(text).slice(0, 80).join('').trim();
+}
+
 function recentFrom(row) {
   return {
     id: row.id,
     at: row.at,
+    host: row.host,
     tool: row.tool,
     model: row.model,
     effort: row.effort,
+    kind: row.kind,
+    taskLabel: labelFrom(row.task_label),
     outcome: row.outcome,
     durationMs: durationMs(row),
+    rework: count(row.rework),
+    tokens: tokensFrom(row.tokens),
     costUsd: row.cost_usd === null || row.cost_usd === undefined ? null : money(row.cost_usd),
+    anomaly: Boolean(row.anomaly),
+    signed: Boolean(row.verified),
     private: Boolean(row.private),
   };
 }
@@ -92,6 +122,8 @@ module.exports = {
   RECENT_LIMIT,
   totalsFrom,
   breakdownFrom,
+  labelFrom,
+  tokensFrom,
   recentFrom,
   load,
 };

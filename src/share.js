@@ -31,6 +31,7 @@ const RETRIES = 2;
 const RETRY_DELAY_MS = 250;
 const MAX_QUEUE = 500;
 const MAX_UPLOADED = 5000;
+const TASK_LABEL_MAX = 80;
 
 const RUN_ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
 
@@ -133,6 +134,16 @@ function hashTask(task) {
   return crypto.createHash('sha256').update(typeof task === 'string' ? task : '').digest('hex');
 }
 
+// The label is a title prefix, never the prompt body: control characters and
+// newlines fold to one space, whitespace collapses, and the result stops at 80
+// characters. Empty stays null so the envelope can leave the key out.
+function taskLabelFrom(task) {
+  if (typeof task !== 'string') return null;
+  const line = task.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!line) return null;
+  return Array.from(line).slice(0, TASK_LABEL_MAX).join('').trim();
+}
+
 function finiteOrNull(value) {
   if (value === null || value === undefined || value === '') return null;
   const n = Number(value);
@@ -142,6 +153,7 @@ function finiteOrNull(value) {
 // Keep the contract field order so a body is stable and inspectable.
 function envelopeFor(spawn, outcome, deps = {}) {
   const host = deps.host || 'ovh';
+  const taskLabel = deps.labels === false ? null : taskLabelFrom(spawn.task);
   return {
     schema: SCHEMA,
     id: outcome.runId,
@@ -156,6 +168,7 @@ function envelopeFor(spawn, outcome, deps = {}) {
     durationMs: finiteOrNull(outcome.durationMs),
     ...(finiteOrNull(outcome.cost) !== null ? { costUsd: finiteOrNull(outcome.cost) } : {}),
     taskHash: hashTask(spawn.task),
+    ...(taskLabel ? { taskLabel } : {}),
     tokens: { v: Math.max(0, finiteOrNull(outcome.tokens) ?? 0), provenance: 'reported' },
     source: `roostr/${version.VERSION}`,
   };
@@ -203,6 +216,7 @@ function pendingEnvelopes(opts = {}) {
     chosen.push(envelopeFor(spawn, outcome, {
       host: opts.host || defaultHost(env),
       tool: opts.tool || configuredTool,
+      labels: opts.labels,
     }));
   };
 
@@ -249,13 +263,14 @@ async function sync(opts = {}) {
   const mode = config.SHARE_MODES.includes(String(env.ROOSTR_SHARE || '').toLowerCase())
     ? String(env.ROOSTR_SHARE).toLowerCase()
     : loaded.config.share.mode;
+  const labels = effectiveLabelsFor(env, loaded);
   const url = String(opts.url || loaded.config.share.url || config.SHARE_URL).replace(/\/+$/, '');
   const stateFile = opts.stateFile || shareStatePath();
   const stored = readState(stateFile);
-  const result = { mode, url, dryRun: Boolean(opts.dryRun), sent: 0, failed: 0, stopped: false, pending: 0, envelopes: [] };
+  const result = { mode, labels, url, dryRun: Boolean(opts.dryRun), sent: 0, failed: 0, stopped: false, pending: 0, envelopes: [] };
 
   try {
-    const envelopes = pendingEnvelopes({ ...opts, config: loaded, state: stored });
+    const envelopes = pendingEnvelopes({ ...opts, labels, config: loaded, state: stored });
     result.envelopes = envelopes;
     result.pending = envelopes.length;
     if (mode === 'off' || opts.dryRun || envelopes.length === 0) {
@@ -308,12 +323,14 @@ async function sync(opts = {}) {
 const USAGE = [
   'usage: roostr share status [--json]',
   '       roostr share enable | disable',
+  '       roostr share disable-labels | enable-labels',
   '       roostr share private <run-id> | unprivate <run-id>',
   '       roostr share sync [--dry-run] [--limit N] [--json] [--if-enabled]',
   '       roostr share export [--json]',
   '',
   'Shared by default, globally opt-outable, one run at a time private.',
-  'Only metrics leave the machine: the task travels as a SHA-256 hash.',
+  'Only metrics leave the machine: the task travels as a SHA-256 hash and an',
+  'optional 80 character title prefix that disable-labels turns off.',
 ].join('\n');
 
 function flagValue(args, name) {
@@ -330,6 +347,14 @@ function effectiveMode(loaded) {
   return effectiveModeFor(process.env, loaded);
 }
 
+function effectiveLabelsFor(env, loaded) {
+  return config.labelsFromEnv(env.ROOSTR_SHARE_LABELS, loaded.config.share.taskLabels !== false);
+}
+
+function effectiveLabels(loaded) {
+  return effectiveLabelsFor(process.env, loaded);
+}
+
 function statusPayload(opts = {}) {
   const loaded = opts.config || config.loadRaw(config.configPath());
   const stateFile = opts.stateFile || shareStatePath();
@@ -337,7 +362,8 @@ function statusPayload(opts = {}) {
   const keyInfo = loadKey({ create: false, keyFile: opts.keyFile });
   const pending = pendingEnvelopes({ ...opts, state: stored });
   return {
-    mode: effectiveMode(loaded),
+    mode: effectiveModeFor(opts.env || process.env, loaded),
+    labels: effectiveLabelsFor(opts.env || process.env, loaded),
     url: loaded.config.share.url,
     keyId: keyInfo.key ? keyInfo.key.id : null,
     keyFile: keyInfo.file,
@@ -365,6 +391,13 @@ function setMode(mode) {
   const loaded = config.loadRaw(config.configPath());
   const next = { ...loaded.config, share: { ...loaded.config.share, mode } };
   // saveConfig normalizes and writes atomically, and drops the mtime cache.
+  const saved = config.saveConfig(next);
+  return saved.config.share;
+}
+
+function setLabels(taskLabels) {
+  const loaded = config.loadRaw(config.configPath());
+  const next = { ...loaded.config, share: { ...loaded.config.share, taskLabels } };
   const saved = config.saveConfig(next);
   return saved.config.share;
 }
@@ -414,6 +447,7 @@ async function main(argv = [], deps = {}) {
         out.write(JSON.stringify(payload, null, 2) + '\n');
       } else {
         out.write(`mode:      ${payload.mode}\n`);
+        out.write(`labels:    ${payload.labels ? 'on' : 'off'}\n`);
         out.write(`url:       ${payload.url}\n`);
         out.write(`key id:    ${payload.keyId || '(none yet, minted on first sync)'}\n`);
         out.write(`pending:   ${payload.pending}\n`);
@@ -430,6 +464,13 @@ async function main(argv = [], deps = {}) {
       const share = setMode(mode);
       if (json) out.write(JSON.stringify({ mode: share.mode, url: share.url }) + '\n');
       else out.write(`share: ${share.mode} (${share.url})\n`);
+      return 0;
+    }
+
+    if (sub === 'enable-labels' || sub === 'disable-labels') {
+      const share = setLabels(sub === 'enable-labels');
+      if (json) out.write(JSON.stringify({ taskLabels: share.taskLabels }) + '\n');
+      else out.write(`share: task labels ${share.taskLabels ? 'on' : 'off'}\n`);
       return 0;
     }
 
@@ -479,7 +520,12 @@ async function main(argv = [], deps = {}) {
     }
 
     if (sub === 'export') {
-      const envelopes = pendingEnvelopes(opts);
+      const loaded = opts.config || config.loadRaw(config.configPath());
+      const envelopes = pendingEnvelopes({
+        ...opts,
+        config: loaded,
+        labels: effectiveLabelsFor(opts.env || process.env, loaded),
+      });
       out.write(JSON.stringify(envelopes, null, json ? 0 : 2) + '\n');
       return 0;
     }
@@ -496,6 +542,7 @@ module.exports = {
   SCHEMA,
   WINDOW_DAYS,
   RETRIES,
+  TASK_LABEL_MAX,
   keyPath,
   shareStatePath,
   newKey,
@@ -503,6 +550,7 @@ module.exports = {
   sign,
   headersFor,
   hashTask,
+  taskLabelFrom,
   envelopeFor,
   pendingEnvelopes,
   readState,
@@ -511,7 +559,10 @@ module.exports = {
   statusPayload,
   setPrivate,
   setMode,
+  setLabels,
   effectiveMode,
   effectiveModeFor,
+  effectiveLabels,
+  effectiveLabelsFor,
   main,
 };

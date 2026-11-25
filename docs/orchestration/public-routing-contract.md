@@ -19,13 +19,16 @@ Only metrics leave a machine. No prompt, diff or file content.
   "durationMs": 120000,
   "costUsd": 0.04,
   "taskHash": "sha256 hex of the task title",
-  "taskLabel": "optional first 80 chars of the task title, not the prompt",
+  "taskLabel": "optional first 80 chars of the task title prefix, never the prompt body",
   "tokens": { "v": 1234, "provenance": "reported" },
   "source": "roostr/0.0.0"
 }
 ```
 
 - `outcome` is `pass` | `fail` | `blocked`. `rework` is an integer.
+- `taskLabel` is optional, at most 80 characters, and is the title prefix, not
+  the prompt body. Control characters are folded to spaces and the rest is
+  stored as one line. A client may switch labels off and omit the key entirely.
 - `tokens` and `costUsd` are optional; `tokens` may be `{ v, provenance }` or null.
 - `private` runs are simply not sent.
 - `model` includes the provider prefix when the tool has one.
@@ -47,7 +50,8 @@ The first upload self-registers the key: the server stores `sha256(key-id)`; in 
 - 500 accepted rows per key per UTC day; excess is `429`.
 - Dedupe on `(key_id, id)`; a repeat is `200 { duplicate: true }` and is not counted.
 - `durationMs` under 1000 or over 24h, or `rework` over 20, is stored and flagged `anomaly`.
-- Unknown extra fields are ignored.
+- `taskLabel` over 80 characters is rejected; unknown extra fields, including
+  `prompt`, are ignored.
 
 ## Leaderboard
 

@@ -282,8 +282,8 @@ function createStore(pool) {
       await pool.query(
         `insert into contributions
           (key_id, id, at, host, tool, model, effort, kind, outcome, rework, duration_ms,
-           cost_usd, task_hash, tokens, source, private, anomaly)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+           cost_usd, task_hash, task_label, tokens, source, private, anomaly)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
          on conflict (key_id, id) do nothing`,
         [
           row.key_id,
@@ -299,6 +299,7 @@ function createStore(pool) {
           row.duration_ms,
           row.cost_usd,
           row.task_hash,
+          row.task_label,
           row.tokens === null ? null : JSON.stringify(row.tokens),
           row.source,
           row.private,
@@ -482,7 +483,7 @@ function createStore(pool) {
     },
     async recentContributions(userId, limit) {
       const { rows } = await pool.query(
-        `select c.*, k.handle from contributions c
+        `select c.*, k.handle, k.verified from contributions c
          join user_keys uk on uk.key_id = c.key_id
          join keys k on k.id = c.key_id
          where uk.user_id = $1

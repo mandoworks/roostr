@@ -16,6 +16,7 @@ const LIMITS = {
   effort: 32,
   kind: 40,
   taskHash: 64,
+  taskLabel: 80,
   source: 80,
   provenance: 32,
 };
@@ -34,6 +35,24 @@ function header(headers, name) {
 
 function isUuidV4(value) {
   return typeof value === 'string' && UUID_V4.test(value);
+}
+
+// A shared task label is a title prefix, so it may arrive with a newline or a
+// stray control character from a terminal. Fold those to one space instead of
+// rejecting the row like the fixed single-line fields.
+function cleanLabel(value, errors) {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'string') {
+    errors.push({ field: 'taskLabel', message: 'must be a string' });
+    return null;
+  }
+  const text = value.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!text) return null;
+  if (Array.from(text).length > LIMITS.taskLabel) {
+    errors.push({ field: 'taskLabel', message: `longer than ${LIMITS.taskLabel}` });
+    return null;
+  }
+  return text;
 }
 
 // Signing material is the key id in v1. A registered key may also be signed
@@ -179,6 +198,7 @@ function validateEnvelope(raw, nowMs) {
     durationMs: integerIn(raw.durationMs, 'durationMs', errors, 0, 1000000000),
     costUsd: null,
     taskHash: null,
+    taskLabel: cleanLabel(raw.taskLabel, errors),
     tokens: null,
     source: cleanString(raw.source, 'source', errors),
     private: raw.private === true,
@@ -311,6 +331,7 @@ async function ingest({ headers, body, store, nowMs }) {
     duration_ms: row.durationMs,
     cost_usd: row.costUsd,
     task_hash: row.taskHash,
+    task_label: row.taskLabel,
     tokens: row.tokens,
     source: row.source,
     private: row.private,
@@ -330,6 +351,7 @@ module.exports = {
   parseSignature,
   verifySignature,
   validateEnvelope,
+  cleanLabel,
   anomalyOf,
   ingest,
 };

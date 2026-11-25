@@ -119,14 +119,14 @@ after(() => {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 });
 
-test('share: envelope joins spawn and outcome, hashes the task and never carries it', () => {
+test('share: envelope joins spawn and outcome, hashes the task and carries only the title prefix', () => {
   const spawn = run('fix the login timeout in secret-repo');
   const outcome = end(spawn, { rework: 2 });
   const envl = share.envelopeFor(spawn, outcome, { host: 'test-host' });
 
   assert.deepEqual(Object.keys(envl), [
     'schema', 'id', 'at', 'host', 'tool', 'model', 'effort', 'kind',
-    'outcome', 'rework', 'durationMs', 'costUsd', 'taskHash', 'tokens', 'source',
+    'outcome', 'rework', 'durationMs', 'costUsd', 'taskHash', 'taskLabel', 'tokens', 'source',
   ]);
   assert.equal(envl.schema, 1);
   assert.equal(envl.id, spawn.runId);
@@ -141,16 +141,17 @@ test('share: envelope joins spawn and outcome, hashes the task and never carries
   assert.equal(envl.taskHash, crypto.createHash('sha256').update('fix the login timeout in secret-repo').digest('hex'));
   assert.deepEqual(envl.tokens, { v: 0, provenance: 'reported' });
   assert.match(envl.source, /^roostr\//);
+  assert.equal(envl.taskLabel, 'fix the login timeout in secret-repo');
   assert.equal(Object.prototype.hasOwnProperty.call(envl, 'task'), false);
   const raw = JSON.stringify(envl);
-  assert.equal(raw.includes('secret-repo'), false);
   assert.equal(raw.includes('w1:p1'), false);
+  assert.equal(raw.includes('"task"'), false);
 });
 
 test('share: config defaults on and ROOSTR_SHARE=off wins over the stored mode', () => {
-  assert.deepEqual(config.defaultConfig().share, { mode: 'on', url: 'https://roostr.mando.works' });
+  assert.deepEqual(config.defaultConfig().share, { mode: 'on', url: 'https://roostr.mando.works', taskLabels: true });
   const parsed = config.normalize({ share: { mode: 'off', url: 'https://example.test/' } });
-  assert.deepEqual(parsed.config.share, { mode: 'off', url: 'https://example.test' });
+  assert.deepEqual(parsed.config.share, { mode: 'off', url: 'https://example.test', taskLabels: true });
 
   config.saveConfig({ ...config.defaultConfig(), share: { mode: 'on', url: 'https://roostr.mando.works' } });
   assert.equal(config.loadConfig().config.share.mode, 'on');
