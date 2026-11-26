@@ -9,13 +9,13 @@ Canonical runbook for the headless worker workflow. `roostr` supersedes `crew-bo
 
 ## Critical Traps (Read First)
 
-0. **Headless by default**: Every worker runs through `roostr run` or `roostr tasks dispatch` and is detached with a log under `~/.roostr/logs/`. No terminal pane, no `HERDR_ENV`. `herdr` only appears if the human opens a viewer with `roostr attach --herdr`.
-1. **One writer**: `roostrd` owns registry, RSS, reaping and approval expiry. Never hand-edit `~/.roostr/registry.json` or `~/.roostr/approvals.json` while it runs. Mutations go through the CLI.
-2. **Never guess models**: Unreported fields stay `?`. Route with `roostr summary` and `roostr recommend`; pins live on the Models screens and are evidence, not vibes.
-3. **Token discipline**: Orchestrator stays under 20% of batch tokens and below 30% context. Do not spawn for a single-file or under-30-line fix. Do not paste briefs into prompts; dispatch the brief path.
-4. **Worktree boundary**: dispatch creates the worktree and branch. A worker must not `cd` to the main repo. Gitignored assets (`.env`, `node_modules`) still need a link or copy in the worktree.
-5. **Approvals are real**: routine work can be auto-approved by policy, big decisions need a passkey. Never mark a decision without the engine (`roostr approval decide`), or the log, hibernation and resume are skipped.
-6. **T3 threads are remote state**: a t3 worker's truth is the thread, not the CLI pid. Never treat a dead CLI as failure. Kill detaches; resume is `thread send`.
+0. **Headless by default**: Every worker runs detached via `roostr run` or `roostr tasks dispatch` with logs in `~/.roostr/logs/`. No terminal pane, no `HERDR_ENV`. `herdr` appears only if a human opens a viewer with `roostr attach --herdr`.
+1. **One writer**: `roostrd` owns registry, RSS, reaping and approval expiry. Never hand-edit `~/.roostr/registry.json` or `~/.roostr/approvals.json` while it runs; mutate via CLI.
+2. **Never guess models**: Unreported fields stay `?`. Route with `roostr summary` and `roostr recommend`; pins on Models screens are evidence, not vibes.
+3. **Token discipline**: Orchestrator stays under 20% of batch tokens and below 30% context. Never spawn for a single-file or <30-line fix. Dispatch brief paths, never pasted briefs.
+4. **Worktree boundary**: Dispatch creates the worktree and branch; workers must not `cd` to the main repo. Gitignored assets (`.env`, `node_modules`) still need linking/copying in the worktree.
+5. **Approvals are real**: Routine work can be auto-approved by policy; big decisions need a passkey. Always decide via `roostr approval decide` so logging, hibernation, and resume run.
+6. **T3 threads are remote state**: A t3 worker's truth is the thread, not the CLI pid. Never treat a dead CLI as failure. Kill detaches; resume is `thread send`.
 
 ## Preconditions
 
@@ -25,9 +25,9 @@ roostr daemon status          # roostrd should be active; start with `roostr dae
 roostr board                  # or the Web dashboard at /agents/control/
 ```
 
-- Dashboard: `/agents/control/` behind the passkey session; Sessions tab for resume handles, Approvals tab for the queue, Models tab for routing evidence.
-- T3 optional: `roostr t3 capabilities` shows whether it is installed and which providers respond. A provider must be enabled once in T3 Settings > Providers; opencode works through the explabs key.
-- Sharing to the public leaderboard is on by default; `roostr share disable` opts out.
+- Dashboard: `/agents/control/` behind passkey; Sessions for resume, Approvals for queue, Models for routing evidence.
+- T3 optional: `roostr t3 capabilities` shows status/providers. Enable a provider once in T3 Settings > Providers.
+- Public leaderboard sharing is on by default; `roostr share disable` opts out.
 
 ## Phase 1: Grill and Empirical Summary
 
