@@ -175,8 +175,11 @@ function rowCells(r, shortState) {
     tag: { text: r.tag || '', paint: (s) => s },
     name: {
       // The human name, then the role in a dim suffix when it is set. A
-      // reported owner is who the worker belongs to, so it wins the head.
-      text: `${`${r.owner || r.name}${r.role ? ` · ${r.role}` : ''}`}${sourceTag}${skillsTag}`,
+      // reported owner is who the worker belongs to, so it wins the head. An
+      // orchestrator carries the rooster so it reads at a glance.
+      text: `${`${
+        _model.ORCH_ROLES.has(String(r.role || '').toLowerCase()) && !String(r.name || '').startsWith('🐓') ? '🐓 ' : ''
+      }${r.owner || r.name}${r.role ? ` · ${r.role}` : ''}`}${sourceTag}${skillsTag}`,
       paint: (s) => {
         const i = s.indexOf(_state.SEP);
         const head = i >= 0 ? s.slice(0, i) : s;

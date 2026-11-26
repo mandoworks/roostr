@@ -328,3 +328,14 @@ test('task label: prose with a slash stays a label, a bare path keeps its dim li
   })]);
   assert.equal(bare.rows.find((r) => r.paneId === 'worker-2').taskPath, 'docs/orchestration/tasks/pkg-a.md');
 });
+
+test('an orchestrator name carries the rooster, a worker does not', () => {
+  const m = build([
+    registryRow({ id: 'orch-1', name: 'la-jefa', owner: 'la-jefa', role: 'orchestrator', parentId: null }),
+    registryRow({ id: 'worker-1', parentId: 'orch-1' }),
+  ]);
+  ui.setColor(false);
+  const out = board.render(m, { width: 160, treeOpen: new Map([['orch-1', true]]) }).split('\n');
+  assert.ok(out.some((l) => l.includes('🐓 la-jefa')));
+  assert.ok(!out.some((l) => l.includes('🐓 worker-1')));
+});

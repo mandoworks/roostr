@@ -3,7 +3,7 @@
 ◼ 1 BLOCKED: copy 30s
 ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 state                owner                        worker      model     eff  ram  cost ctx tokens    task line
-▾ ● working 0s · hb 0s head-honcho · head-honcho […  5 workers · 1 blocked/failed ?         ?      ?     ?
+▾ ● working 0s · hb 0s 🐓 head-honcho · head-honch…  5 workers · 1 blocked/failed ?         ?      ?     ?
    └ ○ idle 4m            docs                         w1:p1       opus      med 1.5G $2.03 17%    34K 🟦
    write the API guide  REPORT READY   GREEN 
    └ ● working 27m        api                          w1:p2       ?         ?   640M $2.17 18% 208.4K 🟩
