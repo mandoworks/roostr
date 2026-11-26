@@ -20,8 +20,9 @@ const t3 = require('./t3');
 const t3remote = require('./t3remote');
 const t3mcp = require('./t3mcp');
 const skillLibrary = require('./skill-library');
+const capabilities = require('./tools/capabilities');
 
-const KINDS = ['opencode', 'kilo', 'claude', 'agy', 't3', 'custom'];
+const KINDS = ['opencode', 'kilo', 'claude', 'agy', 'codex', 't3', 'custom'];
 const LOG_DIR_ENV = ['ROOSTR_STATE_DIR', 'CREW_BOARD_STATE_DIR'];
 const REGISTRY_ENV = ['ROOSTR_REGISTRY', 'CREW_BOARD_REGISTRY'];
 const ID_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
@@ -29,7 +30,7 @@ const TERMINAL_STATES = new Set(['done', 'failed']);
 const SKILLS_WINDOW_MS = 2 * 60 * 1000;
 
 const USAGE = [
-  'usage: roostr run --kind <opencode|kilo|claude|agy|t3|custom> --task <text> [--cwd <dir>] [--owner <name>] [--model <m>] [--effort <e>] [--session <id>] [--placement ovh|mac] [--mac-reason <why>] [--json]',
+  'usage: roostr run --kind <opencode|kilo|claude|agy|codex|t3|custom> --task <text> [--cwd <dir>] [--owner <name>] [--model <m>] [--effort <e>] [--session <id>] [--placement ovh|mac] [--mac-reason <why>] [--json]',
   '       roostr run --kind t3 --t3-provider <id> --t3-option <id=value> [--t3-option <id=value>] ...',
   '       roostr run logs <id> [--lines 40]',
   '       roostr run refresh [--json]',
@@ -86,6 +87,15 @@ function buildRunnerCommand(kind, opts = {}) {
       if (model) args.push('--model', model);
       if (effort) args.push('--effort', effort);
       break;
+    case 'codex': {
+      bin = 'codex';
+      if (session) args.push('exec', 'resume', session, task, '--json');
+      else args.push('exec', task, '--json');
+      if (model) args.push('--model', model);
+      const eff = capabilities.effectiveEffort('codex', effort);
+      if (eff) args.push('-c', `model_reasoning_effort=${eff}`);
+      break;
+    }
     case 't3': {
       // T3 owns the provider session; Roostr still owns the run, registry row
       // and ledger. A provider instance and its options are explicit. A stored
@@ -437,6 +447,7 @@ async function spawnHeadless(opts = {}, deps = {}) {
     localCwd: remote ? spawnCwd : null,
     model: opts.model || null,
     effort: opts.effort || null,
+    effortSupported: Boolean(capabilities.getCapability(kind) && capabilities.getCapability(kind).effortFlag),
     t3Provider: opts.t3Provider || null,
     t3Options: opts.kind === 't3' && opts.t3Options ? [...opts.t3Options] : null,
     skills: Array.isArray(opts.skills)
