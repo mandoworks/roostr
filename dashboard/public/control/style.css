@@ -22,7 +22,7 @@ html,
 body {
   margin: 0;
   max-width: 100%;
-  overflow-x: hidden;
+  overflow-x: clip;
   background: var(--bg);
   color: var(--text);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -67,6 +67,10 @@ body {
   border-radius: 6px;
 }
 
+.menu-icon {
+  display: none;
+}
+
 .topbar-right {
   display: flex;
   align-items: center;
@@ -106,6 +110,11 @@ button:hover:not(:disabled) {
 button:disabled {
   opacity: 0.55;
   cursor: not-allowed;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 button.primary {
@@ -701,6 +710,36 @@ dialog input[type="text"] {
 .ws-group.collapsed .ws-children,
 .tab-group.collapsed .tab-children {
   display: none;
+}
+
+/* ------------------------------------------------------------------ orch tree */
+
+.orch-tree {
+  margin-bottom: 14px;
+}
+
+.orch-toggle {
+  color: var(--text);
+}
+
+.orch-label {
+  font-weight: 700;
+}
+
+.orch-children {
+  padding-left: 10px;
+  margin: 2px 0 8px 6px;
+  border-left: 2px solid var(--border);
+}
+
+.orch-note {
+  margin: 0 0 10px;
+  font-size: 0.82rem;
+}
+
+.badge.orch-count {
+  background: rgba(137, 87, 229, 0.22);
+  color: #c297ff;
 }
 
 /* Collapsible detail sections & quick chips */
@@ -1435,3 +1474,67 @@ body.page-sessions #skills-details {
 .model-no-evidence {
   font-size: 11px;
 }
+
+/* ------------------------------------------------------------------ phone top bar */
+
+/* Under 600px the top bar is one row. The left group (menu, brand, page pills,
+   links) scrolls sideways so every control stays reachable; the session control
+   stays pinned at the right. */
+@media (max-width: 600px) {
+  .topbar {
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+  }
+
+  .topbar-left {
+    flex: 1 1 auto;
+    flex-wrap: nowrap;
+    gap: 8px;
+    min-width: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+
+  .topbar-left::-webkit-scrollbar {
+    display: none;
+  }
+
+  .brand,
+  .page-tabs,
+  .page-pill,
+  .back-link {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+
+  .page-tabs {
+    flex-wrap: nowrap;
+  }
+
+  .topbar-right {
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
+    gap: 6px;
+  }
+
+  .user-pill {
+    max-width: 84px;
+  }
+
+  .topbar button.small {
+    min-height: 40px;
+  }
+
+  .menu-icon {
+    display: inline;
+  }
+
+  #sidebar-toggle-btn .toggle-text {
+    display: none;
+  }
+}
+

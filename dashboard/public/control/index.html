@@ -9,7 +9,7 @@
 <body class="page-monitor">
   <header class="topbar">
     <div class="topbar-left">
-      <button id="sidebar-toggle-btn" type="button" class="small" aria-expanded="true" aria-controls="sidebar-panel">Sidebar</button>
+      <button id="sidebar-toggle-btn" type="button" class="small" aria-expanded="true" aria-controls="sidebar-panel" aria-label="Toggle sidebar"><span class="menu-icon" aria-hidden="true">☰</span><span class="toggle-text">Sidebar</span></button>
       <span class="brand">Herdr Control</span>
       <nav id="page-tabs" class="page-tabs" aria-label="Control view">
         <button type="button" class="page-pill active" data-page="monitor" aria-pressed="true">Monitor</button>
@@ -391,6 +391,7 @@
     </div>
   </dialog>
 
+  <script src="/agents/control/tree.js"></script>
   <script src="/agents/control/app.js"></script>
 </body>
 </html>
