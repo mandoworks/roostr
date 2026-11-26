@@ -190,7 +190,7 @@ describe('TUI detail', () => {
 describe('bridge', () => {
   it('scopes the list to the injected state dir', () => {
     writeRegistry([worker()]);
-    const bridge = createActiveSessionsBridge({ roostrStateDir: dir });
+    const bridge = createActiveSessionsBridge({ roostrStateDir: dir, now: NOW });
     assert.equal(bridge.list().sessions.length, 1);
   });
 });
@@ -240,6 +240,7 @@ describe('GET /agents/api/active-sessions', () => {
         publicDir: path.join(__dirname, '..', 'dashboard', 'public'),
         staticDir: dir,
         roostrStateDir: dir,
+        now: NOW,
         roostrRepoDir: dir,
         namesPath: path.join(dir, 'names.json'),
         statusPath: path.join(dir, 'status.json'),

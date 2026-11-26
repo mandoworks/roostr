@@ -118,7 +118,11 @@ test.after(() => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-test('real local and pinned URL imports are checked, diffed, bulk verified and override attached', { timeout: 120000 }, async () => {
+test('real local and pinned URL imports are checked, diffed, bulk verified and override attached', { timeout: 120000 }, async (t) => {
+  if (!skillExists('human-please') || !skillExists('code-review')) {
+    t.skip(`needs a local skills-repo with human-please and code-review (looked in ${REPO})`);
+    return;
+  }
   assert.ok(skillExists('human-please'), `skills-repo at ${REPO}`);
   assert.ok(skillExists('code-review'), `skills-repo at ${REPO}`);
   tasksFile();

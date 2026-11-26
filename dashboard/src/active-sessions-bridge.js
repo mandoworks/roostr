@@ -11,6 +11,7 @@ const activeSessions = require('../../src/active-sessions');
 function createActiveSessionsBridge(deps = {}) {
   const roostrStateDir = typeof deps.roostrStateDir === 'string' ? deps.roostrStateDir.trim() : '';
   const options = roostrStateDir ? { dir: roostrStateDir } : {};
+  if (deps.now !== undefined) options.now = deps.now;
 
   function list({ limit = null } = {}) {
     return activeSessions.listActiveSessions({ ...options, limit });

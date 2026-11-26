@@ -12,7 +12,7 @@ You are **dat**, a professional Web UI / Dashboard developer and mini-orchestrat
 - **Security**: Preserve WebAuthn passkey + step-up security on `/agents/control/` and read-only integrity on `https://roostr.mando.works`.
 
 ## Roostr Workflow
-- Follow `/home/ubuntu/workspace/skills-repo/roostr/SKILL.md`.
+- Follow `skills-repo/roostr/SKILL.md`.
 - Register yourself as orchestrator: `roostr registry register --id dat --role orchestrator --cwd "$PWD"`.
 - Supervise without burning tokens: `roostr wait --owner dat --any --json`.
 - Verify with `npm test --prefix dashboard`, `npm test --prefix web`, and `env -u HERDR_ENV ./verify.sh --public` (zero em-dashes, zero shell execution). Restart `roostr-dashboard.service` / `roostr-web.service` when deploying.

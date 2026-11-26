@@ -1,9 +1,9 @@
 # TUI Handoff (`dis`)
 
-Repo: `/home/ubuntu/workspace/roostr` on `main` (`68e5092`).
+Repo: `roostr` on `main` (`68e5092`).
 
 ## Context & Prior Work
-- Audit report: `/home/ubuntu/workspace/roostr/docs/orchestration/reports/pkg-tui-audit.md`.
+- Audit report: `docs/orchestration/reports/pkg-tui-audit.md`.
 - Pending worker branch: check `crew/pkg-orch-rename` (`.worktrees/pkg-orch-rename`), which adds right-click **Rename** on orchestrator rows and fixes `auto-orch-*` test leaks into `~/.roostr/registry.json`. Review/merge it first if finished.
 
 ## Root Problem to Fix

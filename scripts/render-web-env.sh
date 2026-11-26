@@ -66,11 +66,15 @@ ORDER=(
 # run; an older hand-written file is exactly what this script is meant to
 # replace.
 START=$(date +%s)
+# Portable mtime in epoch seconds: GNU stat first, BSD stat (macOS) as fallback.
+mtime() {
+  stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"
+}
 NEWER=0
 if [ -e "$TARGET" ]; then
   if [ -e "$MARKER" ]; then
-    if [ "$(stat -c %Y "$TARGET")" -gt "$(stat -c %Y "$MARKER")" ]; then NEWER=1; fi
-  elif [ "$(stat -c %Y "$TARGET")" -ge "$START" ]; then
+    if [ "$(mtime "$TARGET")" -gt "$(mtime "$MARKER")" ]; then NEWER=1; fi
+  elif [ "$(mtime "$TARGET")" -ge "$START" ]; then
     NEWER=1
   fi
 fi
@@ -82,15 +86,27 @@ fi
 mkdir -p "$(dirname "$TARGET")"
 
 # Fetch first, so a secra failure leaves the existing file untouched.
-declare -A VALUES=()
+# Fetched values as "KEY=value" pairs in an indexed array: associative
+# arrays need bash 4, and this script also runs under the bash 3.2 macOS
+# ships. Keys come from the fixed ORDER list and never contain '='.
+VALUES=()
+value_for() {
+  local pair
+  if [ "${#VALUES[@]}" -eq 0 ]; then return 0; fi
+  for pair in "${VALUES[@]}"; do
+    case "$pair" in
+      "$1="*) printf '%s' "${pair#*=}"; return 0 ;;
+    esac
+  done
+}
 MISSING=()
 for key in "${ORDER[@]}"; do
   if value="$(secra get "$key" --project "$PROJECT" --env "$ENVF" 2>/dev/null)" && [ -n "$value" ]; then
-    VALUES[$key]="$value"
+    VALUES+=("$key=$value")
   fi
 done
 for key in "${REQUIRED[@]}"; do
-  [ -n "${VALUES[$key]:-}" ] || MISSING+=("$key")
+  [ -n "$(value_for "$key")" ] || MISSING+=("$key")
 done
 if [ "${#MISSING[@]}" -gt 0 ]; then
   echo "Error: secra has no value in $PROJECT/$ENVF for: ${MISSING[*]}" >&2
@@ -105,7 +121,7 @@ umask 077
     "$PROJECT" "$ENVF" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   printf '# regenerate with scripts/render-web-env.sh --force\n'
   for key in "${ORDER[@]}"; do
-    if [ -n "${VALUES[$key]:-}" ]; then printf '%s=%s\n' "$key" "${VALUES[$key]}"; fi
+    if [ -n "$(value_for "$key")" ]; then printf '%s=%s\n' "$key" "$(value_for "$key")"; fi
   done
 ) > "$TMP"
 chmod 600 "$TMP"
@@ -115,5 +131,5 @@ touch "$MARKER"
 
 echo "Wrote $TARGET (mode 600) from secra $PROJECT/$ENVF"
 for key in "${ORDER[@]}"; do
-  if [ -n "${VALUES[$key]:-}" ]; then echo "  $key"; fi
+  if [ -n "$(value_for "$key")" ]; then echo "  $key"; fi
 done

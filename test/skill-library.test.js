@@ -88,7 +88,7 @@ test('local import copies, hashes and leaves the revision unverified', async () 
   assert.equal(out.skill.state, 'unverified');
   assert.match(out.revision.hash, /^[0-9a-f]{64}$/);
   const pointer = lib.pointer(out.revision);
-  assert.ok(pointer.startsWith(path.join(dir, 'skills')));
+  assert.ok(pointer.startsWith(path.join(fs.realpathSync(dir), 'skills')));
   assert.ok(fs.existsSync(pointer));
   assert.equal(fs.readFileSync(pointer, 'utf8').includes('docs-writer'), true);
   const mode = fs.statSync(lib.libraryFile()).mode & 0o777;

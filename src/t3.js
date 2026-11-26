@@ -61,8 +61,9 @@ function compareVersions(a, b) {
 
 function version(options = {}) {
   if (options.t3Version) return Promise.resolve(String(options.t3Version));
+  const execFn = options.execFile || execFile;
   return new Promise((resolve) => {
-    execFile(resolveBin(options), ['--version'], { timeout: 1000 }, (error, stdout) => {
+    execFn(resolveBin(options), ['--version'], { timeout: 1000 }, (error, stdout) => {
       if (error) return resolve(null);
       resolve(String(stdout).trim());
     });
@@ -83,9 +84,10 @@ function resetAvailabilityCache() {
 
 // Run the short probe. A timed out probe still proves the binary exists, so a
 // killed child counts as available; only a spawn failure means "not installed".
-function probe(binPath) {
+function probe(binPath, options = {}) {
+  const execFn = options.execFile || execFile;
   return new Promise((resolve) => {
-    execFile(binPath, ['status'], { timeout: PROBE_TIMEOUT_MS }, (error) => {
+    execFn(binPath, ['status'], { timeout: PROBE_TIMEOUT_MS }, (error) => {
       resolve(!error || Boolean(error.killed));
     });
   });
@@ -97,7 +99,7 @@ async function isAvailable(options = {}) {
   if (!options.force && availability && now - availability.at < ttl) return availability.value;
   let value = false;
   try {
-    value = options.probe ? Boolean(await options.probe()) : await probe(resolveBin(options));
+    value = options.probe ? Boolean(await options.probe()) : await probe(resolveBin(options), options);
   } catch {
     value = false;
   }

@@ -275,6 +275,7 @@ function createApp({ config, store, auth, herdr, rateLimiter, audit, names, fetc
 
   const activeSessionsBridge = createActiveSessionsBridge({
     roostrStateDir: config.roostrStateDir,
+    now: config.now,
   });
 
   const skillsBridge = createSkillsBridge({

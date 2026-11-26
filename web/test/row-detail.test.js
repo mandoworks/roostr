@@ -120,7 +120,7 @@ function loadedWith(taskLabels) {
 
 test('share: the label is the title prefix, not the task body', () => {
   const run = spawn('Fix the login timeout');
-  const envl = share.envelopeFor(run, end(run), { host: 'test-host' });
+  const envl = share.envelopeFor(run, end(run), { host: 'test-host', labels: true });
   assert.equal(envl.taskLabel, 'Fix the login timeout');
   assert.equal(Object.hasOwn(envl, 'task'), false);
 });
@@ -128,7 +128,7 @@ test('share: the label is the title prefix, not the task body', () => {
 test('share: the label is cut at 80 characters and the tail never travels', () => {
   const task = `${'a'.repeat(70)}SECRET-TAIL`;
   const run = spawn(task);
-  const envl = share.envelopeFor(run, end(run), { host: 'test-host' });
+  const envl = share.envelopeFor(run, end(run), { host: 'test-host', labels: true });
   assert.equal(envl.taskLabel.length, 80);
   assert.equal(envl.taskLabel, `${'a'.repeat(70)}SECRET-TAI`);
   assert.equal(JSON.stringify(envl).includes('L'), true);
@@ -140,7 +140,7 @@ test('share: newlines, tabs and control characters fold to one line', () => {
   assert.equal(labelFrom('   '), null);
   assert.equal(labelFrom(null), null);
   const run = spawn('fix\r\nthe login');
-  const envl = share.envelopeFor(run, end(run), { host: 'test-host' });
+  const envl = share.envelopeFor(run, end(run), { host: 'test-host', labels: true });
   assert.equal(envl.taskLabel, 'fix the login');
 });
 
@@ -152,20 +152,20 @@ test('share: an empty or missing task leaves taskLabel out entirely', () => {
   }
 });
 
-test('share: labels are on by default and the off switches win', () => {
-  assert.equal(config.defaultConfig().share.taskLabels, true);
-  assert.equal(config.normalize({ share: { taskLabels: false } }).config.share.taskLabels, false);
+test('share: labels are off by default and the switches win', () => {
+  assert.equal(config.defaultConfig().share.taskLabels, false);
+  assert.equal(config.normalize({ share: { taskLabels: true } }).config.share.taskLabels, true);
   const typo = config.normalize({ share: { taskLabels: 'off' } });
-  assert.equal(typo.config.share.taskLabels, true);
+  assert.equal(typo.config.share.taskLabels, false);
   assert.ok(typo.warnings.some((w) => w.includes('share.taskLabels')));
 
-  config.saveConfig({ ...config.defaultConfig(), share: { mode: 'on', url: 'https://roostr.test', taskLabels: true } });
-  process.env.ROOSTR_SHARE_LABELS = 'off';
-  assert.equal(config.loadConfig().config.share.taskLabels, false);
+  config.saveConfig({ ...config.defaultConfig(), share: { mode: 'on', url: 'https://roostr.test', taskLabels: false } });
+  process.env.ROOSTR_SHARE_LABELS = 'on';
+  assert.equal(config.loadConfig().config.share.taskLabels, true);
   assert.equal(share.effectiveLabelsFor({ ROOSTR_SHARE_LABELS: 'off' }, loadedWith(true)), false);
   assert.equal(share.effectiveLabelsFor({ ROOSTR_SHARE_LABELS: 'on' }, loadedWith(false)), true);
   delete process.env.ROOSTR_SHARE_LABELS;
-  assert.equal(config.loadConfig().config.share.taskLabels, true);
+  assert.equal(config.loadConfig().config.share.taskLabels, false);
 });
 
 test('share: enable-labels and disable-labels flip the stored preference', async () => {
