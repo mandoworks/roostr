@@ -218,7 +218,7 @@ function boardInput(entries) {
 }
 
 const archivedRow = { id: 'archived-row', mode: 'headless', state: 'done', kind: 't3', task: 'old thread', archived: true, archivedAt: iso(NOW - DAY), rssKb: 500 };
-const liveRow = { id: 'live-row', mode: 'headless', state: 'done', kind: 'opencode', task: 'still here', rssKb: 100 };
+const liveRow = { id: 'live-row', mode: 'headless', state: 'working', kind: 'opencode', task: 'still here', rssKb: 100 };
 
 test('board: archived rows are hidden by default', () => {
   const m = board.buildModel(boardInput([archivedRow, liveRow]));

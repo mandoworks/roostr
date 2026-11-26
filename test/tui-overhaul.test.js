@@ -39,7 +39,7 @@ function build(registry, extra = {}) {
   });
 }
 
-function treeModel() {
+function treeModel(extra = {}) {
   return build([
     registryRow({ id: 'orch-1', owner: 'lead-a', role: 'orchestrator', parentId: null, task: null, state: 'idle' }),
     registryRow({ id: 'orch-2', owner: 'lead-b', role: 'orchestrator', parentId: null, task: null, state: 'idle' }),
@@ -47,7 +47,7 @@ function treeModel() {
     registryRow({ id: 'worker-2', parentId: 'orch-1', state: 'blocked' }),
     registryRow({ id: 'worker-3', parentId: 'orch-1', state: 'failed' }),
     registryRow({ id: 'worker-4', parentId: 'orch-2' }),
-  ]);
+  ], { showArchived: true, ...extra });
 }
 
 test('tree: only orchestrators are top level and children count blocked/failed', () => {
