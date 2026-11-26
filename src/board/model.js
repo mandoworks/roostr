@@ -55,9 +55,14 @@ function headlessRow(entry, rss, now, showArchived = false, extra = {}) {
   const tsTokens = ts && (Number.isFinite(ts.input) || Number.isFinite(ts.output))
     ? (ts.input || 0) + (ts.output || 0) + (ts.cacheRead || 0) + (ts.cacheWrite || 0)
     : null;
+  // No session-level match: the workspace totals stand in, sourced by directory.
+  const ws = extra.tokscaleWorkspace || null;
+  const wsTokens = ws && (Number.isFinite(ws.input) || Number.isFinite(ws.output))
+    ? (ws.input || 0) + (ws.output || 0) + (ws.cacheRead || 0) + (ws.cacheWrite || 0)
+    : null;
   const ctxField = _state.pick([rep.ctx, 'exact']);
-  const tokensField = _state.pick([rep.tokens, 'exact'], [tsTokens, 'exact']);
-  const costField = _state.pick([rep.cost, 'exact'], [ts && Number.isFinite(ts.cost) ? ts.cost : null, 'exact']);
+  const tokensField = _state.pick([rep.tokens, 'exact'], [tsTokens, 'exact'], [wsTokens, 'tokscale']);
+  const costField = _state.pick([rep.cost, 'exact'], [ts && Number.isFinite(ts.cost) ? ts.cost : null, 'exact'], [ws && Number.isFinite(ws.cost) ? ws.cost : null, 'tokscale']);
   return {
     paneId: entry.id,
     workspaceId: null,
@@ -84,7 +89,9 @@ function headlessRow(entry, rss, now, showArchived = false, extra = {}) {
     effort: entry.effort || rep.effort || null,
     advisory: null,
     advisoryKind: null,
-    modelStats: null,
+    modelStats: _state.plainObject(entry.modelStats) ? entry.modelStats : null,
+    skills: Array.isArray(entry.skills) ? entry.skills.slice() : null,
+    skillsRead: _state.plainObject(entry.skillsRead) ? { ...entry.skillsRead } : null,
     status,
     statusFor,
     statusExact: false,
@@ -402,12 +409,35 @@ function visibleTree(model, treeOpen = null) {
 }
 
 
+// A worker's cwd against tokscale's workspace keys: an exact resolved path
+// first, then the nearest ancestor repository for legacy rows that stored a
+// subdirectory. Returns the workspace totals or null.
+function matchWorkspace(cwd, wsData) {
+  const table = wsData && wsData.workspaces ? wsData.workspaces : null;
+  if (!cwd || !table) return null;
+  const resolved = path.resolve(String(cwd));
+  let best = null;
+  let bestLen = -1;
+  for (const [key, w] of Object.entries(table)) {
+    if (!w) continue;
+    const k = path.resolve(String(key));
+    if (k === resolved) return w;
+    const prefix = k.endsWith(path.sep) ? k : `${k}${path.sep}`;
+    if (resolved.startsWith(prefix) && k.length > bestLen) {
+      best = w;
+      bestLen = k.length;
+    }
+  }
+  return best;
+}
+
+
 // Pure: Herdr snapshot + screens + reports + crew files -> board model.
 // `budget` is the --budget default; `trust` maps crew files to the content
 // hash you allowed (a crew file runs commands, so a new or changed one runs
 // none until you allow it).
 function buildModel({
-  snap, agents, screens = {}, reports = {}, events = {}, rss = {}, headlessRss = {}, tokscale = null, crewFor = () => null, mem, now, budget = null, trust = {}, tagScope = null,
+  snap, agents, screens = {}, reports = {}, events = {}, rss = {}, headlessRss = {}, tokscale = null, tokscaleWorkspaces = null, crewFor = () => null, mem, now, budget = null, trust = {}, tagScope = null,
   registry = [], hostMem = null, herdrOnline = true, sort = null, showArchived = false, headName = null, headNames = [], taskTitles = {}, hidePanes = false,
   hereCwd = null,
 }) {
@@ -621,7 +651,8 @@ function buildModel({
     // entry with no live pane is a stale record, not a row.
     if (entryMode !== 'headless' && entryMode !== 'orchestrator' && !entryIsOrchestrator) continue;
     const tokscaleSession = entry.session && tokscale && tokscale.sessions ? tokscale.sessions[entry.session] : null;
-    const row = headlessRow(entry, rss, now, showArchived, { report: reports[entry.id], tokscaleSession });
+    const tokscaleWorkspace = !tokscaleSession ? matchWorkspace(entry.cwd, tokscaleWorkspaces) : null;
+    const row = headlessRow(entry, rss, now, showArchived, { report: reports[entry.id], tokscaleSession, tokscaleWorkspace });
     byPane.set(row.paneId, row);
     rows.push(row);
   }
@@ -835,4 +866,4 @@ function toJson(model) {
 
 
 
-Object.assign(module.exports, { BUDGET_PAINT, DEFAULT_TITLES, ORCH_ROLES, TASK_LABEL_MAX, blockedChildren, budgetState, buildModel, buildTree, fmtCost, fmtCtx, fmtDuration, fmtRam, fmtTokens, headNameSet, headlessRow, isBoardAgent, isOrchestratorRow, isPathLike, loadTaskTitles, needsScreen, orchestratorSummary, selectAgents, shortModel, sortRowsByRam, taskLabelFor, taskTitlesFrom, titleTask, toJson, toJsonRows, treeIsOpen, treeOpenDefault, visibleTree });
+Object.assign(module.exports, { BUDGET_PAINT, DEFAULT_TITLES, ORCH_ROLES, TASK_LABEL_MAX, blockedChildren, budgetState, buildModel, buildTree, matchWorkspace, fmtCost, fmtCtx, fmtDuration, fmtRam, fmtTokens, headNameSet, headlessRow, isBoardAgent, isOrchestratorRow, isPathLike, loadTaskTitles, needsScreen, orchestratorSummary, selectAgents, shortModel, sortRowsByRam, taskLabelFor, taskTitlesFrom, titleTask, toJson, toJsonRows, treeIsOpen, treeOpenDefault, visibleTree });

@@ -307,11 +307,21 @@ function runLive(opts) {
   let spawn = null;     // spawnState while the [S spawn] drawer is open
   let skillsDrawer = null; // skillState while the [K skills] drawer is open
   let contextMenu = null; // { index } while a right-click menu is open
+  let stopConfirm = null; // a plan from planStopGroup, armed by Delete
   // Orchestrators are folded by explicit choice; the model decides the default
   // (single orchestrator open, several folded).
   const treeOpen = new Map();
+  // Worker mode is the default; P flips to the flat pane table and back.
+  let viewMode = opts.panes === 'show' ? 'panes' : 'workers';
+  const paneMode = () => viewMode === 'panes';
 
-  const treeEntries = () => (model ? _model.visibleTree(model, treeOpen) : []);
+  const treeEntries = () => {
+    if (!model) return [];
+    if (paneMode()) {
+      return (model.paneRows || []).map((row, index) => ({ row, depth: 0, index, open: true, node: null }));
+    }
+    return _model.visibleTree(model, treeOpen);
+  };
   const selectedEntry = () => treeEntries()[selected] || null;
   const selectedRow = () => {
     const e = selectedEntry();
@@ -345,6 +355,8 @@ function runLive(opts) {
       approvals: true,
       spawn: true,
       skills: true,
+      paneMode: paneMode(),
+      paneCount: model ? (model.paneRows || []).length : 0,
       notice: notice || null,
       update: updating
         ? (updating.state === 'done' ? `✓ v${updating.version} installed · reopen` : `⬆ installing v${updating.version}…`)
@@ -366,7 +378,7 @@ function runLive(opts) {
     let frame = _render.render(model, {
       width: out.columns || 100, height: out.rows || 0, error, view: opts.view, menu: menu(), selected, edit, hits, folded,
       provider: prov, subview: prov ? shownSubview(prov) : null, help, detail, today, metric, backups, logView, setup, headPicker, options, orchestrate, approvals, spawn, skills: skillsDrawer,
-      treeOpen, contextMenu,
+      treeOpen, contextMenu, paneMode: paneMode(), stop: stopConfirm,
     });
     // The collapsible log-tail split is composited over the bottom of the frame.
     if (logTail) {
@@ -522,6 +534,48 @@ function runLive(opts) {
     tick();
   };
 
+  // P: flip between the worker tree and the flat pane table.
+  const togglePanes = () => {
+    viewMode = paneMode() ? 'workers' : 'panes';
+    selected = 0;
+    selectedPane = null;
+    draw();
+  };
+
+  // Delete: arm a stop. For an orchestrator that is its whole group, workers
+  // first; the confirmation waits for a second key and never fires alone.
+  const armStop = () => {
+    const plan = _views.planStopGroup(selectedEntry());
+    if (!plan) {
+      flash('no row selected');
+      return;
+    }
+    stopConfirm = plan;
+    draw();
+  };
+
+  const confirmStop = () => {
+    const plan = stopConfirm;
+    stopConfirm = null;
+    if (!plan) return;
+    const targets = [...(plan.workers || []), ...(plan.orchestrator ? [plan.orchestrator] : [])];
+    const result = _views.stopGroup(targets);
+    // A live pane orchestrator ends with its pane; a headless one keeps its
+    // registry identity. The workers first, then the orchestrator.
+    if (plan.orchestrator && plan.orchestrator.mode === 'pane') {
+      herdr.closePane(plan.orchestrator.paneId).catch(() => {});
+    }
+    const stopped = new Set(result.killed.map((r) => r.paneId));
+    const doneWorkers = (plan.workers || []).filter((w) => w && stopped.has(w.paneId));
+    try {
+      _views.stoppedStates({ workers: doneWorkers, orchestrator: plan.orchestrator });
+    } catch (e) {
+      error = (e && e.message ? e.message : String(e)).split('\n')[0];
+    }
+    flash(result.text, 4000);
+    tick();
+  };
+
   const runContextAction = (action) => {
     const row = selectedRow();
     if (!row && action !== 'approvals') {
@@ -540,6 +594,9 @@ function runLive(opts) {
     }
     else if (action === 'approvals') toggleApprovals();
     else if (action === 'kill') killSelected();
+    else if (action === 'stop' || action === 'stop-group') { armStop(); return; }
+    else if (action === 'detail') { detail = true; }
+    else if (action === 'jump') { if (row) herdr.focusAgent(row.paneId).catch(() => {}); }
     else if (action === 'close-pane') closeSelectedPane();
     draw();
   };
@@ -973,6 +1030,10 @@ function runLive(opts) {
     }
     else if (action === 'detail') detail = !detail;
     else if (action === 'close') detail = false;
+    else if (action === 'panemode') { togglePanes(); return; }
+    else if (action === 'stop' || action === 'stop-group') { armStop(); return; }
+    else if (action === 'rename' && row) { edit = { kind: 'rename', text: row.name || row.paneId || '', current: row.name || row.paneId || '', row }; }
+    else if (action === 'fold') { toggleSelected(); return; }
     else if (action === 'jump' && row) herdr.focusAgent(row.paneId).catch(() => {});
     else if (action === 'trust' && model && model.untrusted && model.untrusted.length) {
       try {
@@ -1067,7 +1128,7 @@ function runLive(opts) {
   // log tail.
   const toggleSelected = () => {
     const e = selectedEntry();
-    if (e && e.depth === 0) {
+    if (!paneMode() && e && e.depth === 0 && e.node) {
       treeOpen.set(e.node.id, !e.open);
       draw();
       return;
@@ -1134,6 +1195,14 @@ function runLive(opts) {
       else if (e.action === 'backspace') edit.text = Array.from(edit.text).slice(0, -1).join('');
       else if (e.action === 'ignore') return; // arrows and other escapes do nothing while typing
       else edit.text += e.text;
+      draw();
+      return;
+    }
+    if (stopConfirm) {
+      if (k === 'y') { confirmStop(); return; }
+      if (k === '\x03') return quit();
+      // n, Esc or any other key cancels; nothing is ever stopped on one key.
+      stopConfirm = null;
       draw();
       return;
     }
@@ -1328,7 +1397,9 @@ function runLive(opts) {
     else if (k === 'w') act('workspace');
     else if (k === 's') act('scope');
     else if (k === 'p') act('provider');
-    else if (k === 'P') act('subview');
+    else if (k === '[') act('subview');
+    else if (k === 'P') togglePanes();
+    else if (k === '\x1b[3~') armStop();
     else if (k === 'M') { opts.sort = opts.sort === 'ram' ? null : 'ram'; tick(); }
     else if (k === 'a') act('trust');
     else if (k === 'h') act('archived');
@@ -1367,7 +1438,7 @@ function runLive(opts) {
       draw();
       return;
     }
-    if (h && ['orchestrate', 'today', 'log', 'backups', 'respawn', 'options', 'help', 'approvals', 'spawn', 'skills'].includes(h.action)) {
+    if (h && ['orchestrate', 'today', 'log', 'backups', 'respawn', 'options', 'help', 'approvals', 'spawn', 'skills', 'panemode'].includes(h.action)) {
       if (h.action === 'orchestrate') {
         if (orchestrate) orchestrate = null;
         else act('orchestrate');
@@ -1394,6 +1465,9 @@ function runLive(opts) {
         else act('spawn');
       } else if (h.action === 'skills') {
         toggleSkills();
+      } else if (h.action === 'panemode') {
+        togglePanes();
+        return;
       }
       draw();
       return;
@@ -1464,9 +1538,12 @@ function runLive(opts) {
     }
     if (!h || edit || setup || orchestrate || headPicker) return;
     if (h.action !== 'row' && h.action !== 'jump') lastRowClick = null;
-    if (typeof h.index === 'number' && model && model.rows[h.index]) {
-      selected = h.index;
-      selectedPane = model.rows[h.index].paneId;
+    if (typeof h.index === 'number') {
+      const entry = treeEntries()[h.index];
+      if (entry && entry.row) {
+        selected = h.index;
+        selectedPane = entry.row.paneId;
+      }
     }
     if (h.action === 'tooltip') {
       flash(h.text, 4000);
@@ -1513,8 +1590,8 @@ function runLive(opts) {
       lastRowClick = { paneId: row.paneId, at: now };
       selected = index;
       selectedPane = row.paneId;
+      if (double) detail = true; // double click opens the detail drawer
       draw();
-      if (double) herdr.focusAgent(row.paneId).catch(() => {});
       return;
     }
     if (h.action === 'fold') {

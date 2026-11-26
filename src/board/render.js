@@ -47,23 +47,21 @@ function editedLabel(r, task) {
 // ------------------------------------------------------------------ render
 
 
-// Table columns in display order: state, owner, short id, model/effort, RAM,
-// cost, then the optional numbers. A narrow terminal first drops the state
+// Table columns in display order: state, worker (name else id), model, effort,
+// skills, RAM, cost, ctx, tokens, tag. A narrow terminal first drops the state
 // word (keeping glyph and age), then columns give way in `drop` order, lowest
-// first: tag, ctx, tokens, cost, id, model, effort, ram. State and owner never
-// drop; the task line under the row carries the rest.
+// first: tag, tokens, ctx, skills, cost, eff, ram. State, worker and model never
+// drop; the section header is the owner, so there is no owner column.
 const COLUMNS = [
   { key: 'state', head: 'state' },
-  { key: 'name', head: 'owner', max: 28 },
-  // The worker id, for commands (`roostr report`, `herdr pane read`): a
-  // renamed row no longer shows it anywhere else.
-  { key: 'id', head: 'worker', drop: 5 },
-  { key: 'agent', head: 'model', max: 20, drop: 6 },
-  { key: 'effort', head: 'eff', drop: 7 },
-  { key: 'ram', head: 'ram', right: true, drop: 8 },
-  { key: 'cost', head: 'cost', right: true, drop: 4 },
-  { key: 'ctx', head: 'ctx', right: true, drop: 2 },
-  { key: 'tokens', head: 'tokens', right: true, drop: 3 },
+  { key: 'worker', head: 'worker', max: 32 },
+  { key: 'agent', head: 'model', max: 20 },
+  { key: 'effort', head: 'eff', drop: 6 },
+  { key: 'skills', head: 'skills', drop: 4 },
+  { key: 'ram', head: 'ram', right: true, drop: 7 },
+  { key: 'cost', head: 'cost', right: true, drop: 5 },
+  { key: 'ctx', head: 'ctx', right: true, drop: 3 },
+  { key: 'tokens', head: 'tokens', right: true, drop: 2 },
   { key: 'tag', head: '', drop: 1 },
 ];
 
@@ -79,6 +77,33 @@ const TAG_MODES = ['tokens', 'label', 'metadata', 'off'];
 
 // Reasoning effort as it fits in the eff column.
 const EFFORT = { low: 'low', medium: 'med', high: 'high', xhigh: 'xh', max: 'max' };
+
+
+// An orchestrator is live while it works or its heartbeat is fresh; otherwise
+// it is idle. It is never "ended": the identity is permanent.
+function isLiveRow(r, now) {
+  if (!r) return false;
+  if (r.status === 'working') return true;
+  const hb = r.heartbeatAt ? (typeof r.heartbeatAt === 'number' ? r.heartbeatAt : Date.parse(r.heartbeatAt)) : NaN;
+  return Number.isFinite(hb) && (now - hb) <= 120e3;
+}
+
+
+// An orchestrator row, whichever shape it arrived in.
+function isOrchRow(r) {
+  return Boolean(r) && (r.isOrchestrator === true || r.mode === 'orchestrator'
+    || _model.ORCH_ROLES.has(String(r.role || '').toLowerCase()));
+}
+
+
+// Every visible worker row, for the pulse and the banner: the orchestrators
+// never mix in, and a legacy pane census stands in when workerRows is empty.
+function workerView(model) {
+  const treeChildren = Array.isArray(model.orchestrators) ? model.orchestrators.flatMap((n) => n.children || []) : null;
+  if (Array.isArray(model.workerRows) && model.workerRows.length) return model.workerRows.filter((r) => !isOrchRow(r));
+  if (treeChildren && treeChildren.length) return treeChildren.filter((r) => !isOrchRow(r));
+  return (model.rows || []).filter((r) => !isOrchRow(r));
+}
 
 
 // The agent column: the model when known, else "?".
@@ -117,12 +142,13 @@ function orchestratorPseudo(node, now) {
   return {
     _synthetic: true,
     paneId: node.id, name: node.name, displayName: node.name, isNamed: true, label: null,
-    role: node.role || 'orchestrator', parentId: null, about: null, task: null, taskSrc: 'unknown',
+    role: node.role || 'orchestrator', isOrchestrator: true, parentId: null, about: null, task: null, taskSrc: 'unknown',
     kind: 'orchestrator', model: { v: null, src: 'unknown' }, effort: null, status: 'working',
     statusFor: 0, statusExact: true, ctx: { v: null, src: 'unknown' }, tokens: { v: null, src: 'unknown' },
     cost: { v: null, src: 'unknown' }, ram: { v: null, src: 'unknown' }, budget: null, tab: null,
     tabNumber: 1, tag: null, displayAgent: null, labelName: null, badges: [], archived: false,
-    surge: false, surgeMarker: null, mode: 'headless', source: 'reported', session: null,
+    surge: false, surgeMarker: null, mode: 'orchestrator', source: 'reported', session: null,
+    skills: null, skillsRead: null, modelStats: null,
     cwd: null, logFile: null, threadLink: null, pid: null, command: null, hibernated: false, now,
   };
 }
@@ -156,42 +182,44 @@ function ramCell(r) {
 }
 
 
+// The worker cell: the optional alias when there is one, else the id. When both
+// exist and the column has room, the id rides dim in parentheses.
+function workerCell(r) {
+  const tb = tabBadge(r);
+  const idPart = tb ? `${r.paneId} ${tb}` : r.paneId;
+  const named = Boolean(r.name && r.name !== r.paneId);
+  if (!named) return { text: idPart, paint: C.dim };
+  const text = `${r.name} (${idPart})`;
+  return {
+    text,
+    paint: (s) => {
+      const at = s.indexOf(` (${r.paneId}`);
+      if (at < 0) return bold(C.title(s));
+      return bold(C.title(s.slice(0, at))) + C.dim(s.slice(at));
+    },
+  };
+}
+
+
 function rowCells(r, shortState) {
   const paintStatus = _state.STATUS_PAINT[r.status] || C.dim;
   const time = r.statusExact ? _model.fmtDuration(r.statusFor) : `≥${_model.fmtDuration(r.statusFor)}`;
   const glyph = _state.STATUS_GLYPH[r.status] || '?';
   const label = shortState ? glyph : `${glyph} ${r.status}`;
   const asleep = r.hibernated === true;
-  const tb = tabBadge(r);
   const readSkills = Object.values(r.skillsRead || {}).filter(Boolean).length;
-  const skillsTag = Array.isArray(r.skills) && r.skills.length ? ` [skills ${readSkills}/${r.skills.length}]` : '';
-  const heartbeat = r.mode === 'headless' ? ` · hb ${_model.fmtDuration(r.statusFor)}` : '';
+  const skillsText = Array.isArray(r.skills) && r.skills.length ? `${readSkills}/${r.skills.length}` : '?';
   const val = (f, fmt) => (f.v === null
     ? { text: '?', paint: C.dim }
     : { text: fmt(f.v), paint: f.src === 'screen' ? C.screen : C.text });
-  const ownerBase = r.owner || (r.mode !== 'headless' && r.name && r.name !== r.paneId ? r.name : null);
-  const orchPrefix = _model.ORCH_ROLES.has(String(r.role || '').toLowerCase()) && !String(ownerBase || r.name || '').startsWith('🐓') ? '🐓 ' : '';
-  const ownerText = ownerBase
-    ? `${orchPrefix}${ownerBase}${r.role ? ` · ${r.role}` : ''}${skillsTag}`
-    : (skillsTag ? skillsTag.trimStart() : '-');
   return {
     tag: { text: r.tag || '', paint: (s) => s },
-    name: {
-      text: ownerText,
-      paint: (s) => {
-        if (s === '-') return C.dim(s);
-        const i = s.indexOf(_state.SEP);
-        const head = i >= 0 ? s.slice(0, i) : s;
-        const tail = i >= 0 ? s.slice(i) : '';
-        const base = r.status === 'blocked' ? C.red : (r.isNamed ? C.title : C.dim);
-        return bold(base(head)) + (tail ? C.dim(tail) : '');
-      },
-    },
-    id: { text: tb ? `${r.paneId} ${tb}` : r.paneId, paint: C.dim },
+    worker: workerCell(r),
     agent: agentCell(r),
     effort: effortCell(r),
+    skills: { text: skillsText, paint: skillsText === '?' ? C.dim : C.text },
     state: {
-      text: `${label} ${time}${heartbeat}${asleep ? ' hibernated' : ''}`,
+      text: `${label} ${time}${asleep ? ' hibernated' : ''}`,
       paint: (s) => {
         const head = paintStatus(s.slice(0, label.length));
         const rest = s.slice(label.length);
@@ -299,11 +327,9 @@ function taskCell(r, width) {
 function isOptionalColumnEmpty(key, rows) {
   const data = rows.filter((r) => r && !r._synthetic);
   if (!data.length) return false;
-  if (key === 'name') return data.every((r) => !r.owner && (r.mode === 'headless' || !r.isNamed || r.name === r.paneId));
+  // ctx, tokens and cost always render: an unknown row shows a dim "?".
   if (key === 'effort') return data.every((r) => !r.effort);
-  if (key === 'ctx') return data.every((r) => !r.ctx || r.ctx.v == null);
-  if (key === 'tokens') return data.every((r) => !r.tokens || r.tokens.v == null);
-  if (key === 'cost') return data.every((r) => !r.cost || r.cost.v == null);
+  if (key === 'skills') return data.every((r) => !Array.isArray(r.skills) || !r.skills.length);
   if (key === 'tag') return data.every((r) => !r.tag);
   return false;
 }
@@ -386,6 +412,9 @@ function menuBar(arg1, arg2, arg3, arg4, arg5, arg6) {
   if (menu.skills) {
     items.push(['skills', 'K skills']);
   }
+  if (menu.paneCount || menu.paneMode) {
+    items.push(['panemode', menu.paneMode ? 'P workers' : 'P panes']);
+  }
   items.push(['options', 'o options']);
   if (menu.orchestration) {
     items.push(
@@ -416,7 +445,7 @@ function menuBar(arg1, arg2, arg3, arg4, arg5, arg6) {
     line += (isActive ? bold(C.cyan(t)) : C.cyan(t)) + ' ';
     x += ui.strWidth(t) + 1;
   }
-  const pKeys = provider ? (menu.hasSubviews ? ' p P' : ' p') : '';
+  const pKeys = provider ? (menu.hasSubviews ? ' p [' : ' p') : '';
   const orchKeys = menu.orchestration ? ' O C' : '';
   const hint = menu.notice
     ? bold(C.green(` ✓ ${menu.notice}`))
@@ -438,22 +467,72 @@ function wsHeader(name, rows, folded, paint) {
 }
 
 
+// Pane mode: a flat table of the live Herdr panes, the full pane id first. It
+// never mixes into the worker tree; it is a separate view (`P`).
+const PANE_COLUMNS = [
+  { key: 'pane', head: 'pane' },
+  { key: 'workspace', head: 'workspace' },
+  { key: 'agent', head: 'agent' },
+  { key: 'state', head: 'state' },
+  { key: 'model', head: 'model', max: 20 },
+  { key: 'ram', head: 'ram', right: true },
+];
+
+function paneTableLines(paneRows, width, selected) {
+  const rows = Array.isArray(paneRows) ? paneRows : [];
+  const hits = [];
+  if (!rows.length) return { lines: [C.dim('  no live Herdr panes · P workers')], hits };
+  const cells = rows.map((r) => ({
+    pane: { text: r.paneId, paint: C.text },
+    workspace: { text: r.workspace || '?', paint: C.text },
+    agent: { text: r.displayAgent || r.kind || '?', paint: C.text },
+    state: rowCells(r, true).state,
+    model: agentCell(r),
+    ram: ramCell(r),
+  }));
+  const cols = PANE_COLUMNS.map((c) => ({
+    ...c,
+    w: Math.min(c.max || Infinity, Math.max(ui.strWidth(c.head), ...cells.map((x) => ui.strWidth(x[c.key].text)))),
+  }));
+  // Narrow terminals give up columns from the right, never the pane id.
+  const used = () => 2 + cols.reduce((n, c) => n + c.w + 1, 0);
+  for (let i = cols.length - 1; i >= 1 && used() > width; i--) cols.splice(i, 1);
+  const head = '  ' + cols.map((c) => (c.right ? ui.padStart(c.head, c.w) : ui.padEnd(c.head, c.w))).join(' ');
+  const lines = [C.dim(head)];
+  rows.forEach((r, i) => {
+    const line = '  ' + cols.map((c) => ui.cell(cells[i][c.key].text, c.w, cells[i][c.key].paint, c.right)).join(' ');
+    const bg = i === selected ? BG.selected : r.status === 'blocked' ? BG.alarm : null;
+    let colX = 2;
+    for (const c of cols) {
+      if (c.key === 'pane' && colX < width) {
+        hits.push({ action: 'copy-id', paneId: r.paneId, index: i, y: lines.length, x0: Math.max(0, colX - 1), x1: Math.min(width - 1, colX + c.w) });
+      }
+      colX += c.w + 1;
+    }
+    hits.push({ action: 'row', index: i, y: lines.length, x0: 0, x1: width - 1 });
+    lines.push(bgLine(ui.clip(line, width), bg, width));
+  });
+  return { lines, hits };
+}
+
+
 // The alarm line at the top: blocked workers, workers over budget, and today's
 // spend over the daily budget. Each alert keeps its kind so blocked reads
 // differently from a budget warning. Empty when all is well.
 function banner(model) {
   const parts = [];
-  const blocked = model.rows.filter((r) => r.status === 'blocked');
+  const rows = workerView(model);
+  const blocked = rows.filter((r) => r.status === 'blocked');
   if (blocked.length) {
     const who = blocked.map((r) => `${r.name} ${_model.fmtDuration(r.statusFor)}`).join(' · ');
     parts.push({ kind: 'blocked', text: `◼ ${blocked.length} BLOCKED: ${who}` });
   }
-  const compact = model.rows.filter((r) => r.ctx && typeof r.ctx.v === 'number' && r.ctx.v >= 75);
+  const compact = rows.filter((r) => r.ctx && typeof r.ctx.v === 'number' && r.ctx.v >= 75);
   if (compact.length) {
     const who = compact.map((r) => `${r.name} ${Math.round(r.ctx.v)}%`).join(' · ');
     parts.push({ kind: 'compact', text: `⚡ ${compact.length} HIGH CTX: ${who} (compact recommended)` });
   }
-  const over = model.rows.filter((r) => _model.budgetState(r.cost.v, r.budget) === 'over');
+  const over = rows.filter((r) => _model.budgetState(r.cost.v, r.budget) === 'over');
   if (over.length) {
     const who = over.map((r) => `${r.name} ${_model.fmtCost(r.cost.v)}/${_model.fmtCost(r.budget)}`).join(' · ');
     parts.push({ kind: 'budget', text: `$ ${over.length} OVER BUDGET: ${who}` });
@@ -579,7 +658,7 @@ function render(model, {
   width = 100, height = 0, error = null, load = os.loadavg(), view = 'auto', menu = null, selected = -1, edit = null, hits = null,
   folded = new Set(), provider = null, subview = null, help = false, detail = false, today = false, metric = 'tokens',
   backups = null, logView = null, setup = null, headPicker = null, options = false, orchestrate = null, approvals = null, spawn = null, skills = null,
-  treeOpen = null, contextMenu = null,
+  treeOpen = null, contextMenu = null, paneMode = false, stop = null,
 } = {}) {
   const lines = [];
   const regions = [];
@@ -588,18 +667,21 @@ function render(model, {
   // Line 0 is a four-zone live status bar: the crew, the crew pulse, today's
   // spend and burn pace, then the clock and load. The Herdr pane header already
   // carries the board name, so the line does not repeat it.
-  const statusOf = (s) => model.rows.filter((r) => r.status === s).length;
+  // Only workers count: orchestrators are permanent identities, never a
+  // working row. `model.workerRows` is the truth; a legacy pane board with no
+  // registry worker still shows its census under the section header, so the
+  // tree children stand in when workerRows is empty.
+  const workerSource = workerView(model);
+  const statusOf = (s) => workerSource.filter((r) => r.status === s).length;
   const working = statusOf('working');
   const idle = statusOf('idle');
   const blocked = statusOf('blocked');
   const done = statusOf('done');
-  const orchCount = (model.orchestrators || []).length;
-  const workerCount = Math.max(0, model.rows.length - (model.orchestrators || []).filter((n) => n.row).length);
+  const orchCount = Number.isFinite(model.orchestratorCount) ? model.orchestratorCount : (model.orchestrators || []).length;
+  const workerCount = workerSource.length;
   const crewName = ui.clean(crewTitle(model));
   const tight = width < 110;
-  const z1 = bold(C.accent(tight
-    ? `${orchCount} orch · ${workerCount} workers`
-    : `${orchCount} orchestrator${orchCount === 1 ? '' : 's'} · ${workerCount} worker${workerCount === 1 ? '' : 's'}`))
+  const z1 = bold(C.accent(`${orchCount} jefa${orchCount === 1 ? '' : 's'} · ${workerCount} worker${workerCount === 1 ? '' : 's'}`))
     + (crewName && !tight ? C.dim(`   ${crewName}`) : '');
   const tiny = width < 90;
   let z2 = tiny
@@ -729,6 +811,10 @@ function render(model, {
     lines.push(..._views.backupLines(backups, width, model.now));
   } else if (options) {
     lines.push(..._views.optionsLines(model, menu, width, metric));
+  } else if (paneMode) {
+    const pt = paneTableLines(model.paneRows, width, selected);
+    for (const h of pt.hits) regions.push({ ...h, y: lines.length + h.y });
+    lines.push(...pt.lines);
   } else if (view === 'cards') {
     const multiWs = new Set(model.rows.map((r) => r.workspace)).size > 1;
     let lastWs = null;
@@ -744,7 +830,8 @@ function render(model, {
       const bg = isSel ? BG.selected : (r.status === 'blocked' ? BG.alarm : null);
       const c = rowCells(r, false);
       const tagStr = r.tag ? `${r.tag} ` : '';
-      const nameText = c.name.paint(r.name);
+      const namePaint = r.status === 'blocked' ? C.red : (r.isNamed || r.name !== r.paneId ? C.title : C.dim);
+      const nameText = bold(namePaint(r.name));
       const effStr = r.effort ? ` (${r.effort})` : '';
       const modelStr = r.model.v ? `${_model.shortModel(r.model.v)}${effStr}` : '?';
       const surgeBadge = (r.surge || r.surgeMarker) ? ` ${bold(C.amber('▲ 2× SURGE'))}` : '';
@@ -808,9 +895,10 @@ function render(model, {
       const bg = i === selected ? BG.selected : r.status === 'blocked' ? BG.alarm : null;
       let colX = colStart;
       for (const c of cols) {
-        if (c.key === 'id' && colX < width) {
+        if (c.key === 'worker' && colX < width) {
+          regions.push({ action: 'jump', paneId: r.paneId, index: i, y: lines.length, x0: Math.max(0, colX - 1), x1: Math.min(width - 1, colX + c.w) });
           regions.push({ action: 'copy-id', paneId: r.paneId, index: i, y: lines.length, x0: Math.max(0, colX - 1), x1: Math.min(width - 1, colX + c.w) });
-        } else if (['tag', 'name'].includes(c.key) && colX < width) {
+        } else if (c.key === 'tag' && colX < width) {
           regions.push({ action: 'jump', paneId: r.paneId, index: i, y: lines.length, x0: Math.max(0, colX - 1), x1: Math.min(width - 1, colX + c.w) });
         } else if (c.key === 'state' && colX < width) {
           const canRecover = r.status === 'blocked' && _index.orchestrationEnabled(model.config, { menu });
@@ -825,23 +913,19 @@ function render(model, {
       if (isOrch) {
         regions.push({ action: 'fold-tree', treeId: e.node.id, index: i, y: lines.length, x0: 0, x1: width - 1 });
         const bad = _model.blockedChildren(e.node).length;
-        const summaryCell = bad
-          ? C.text(`${e.node.children.length} workers `) + bold(C.red(`· ${bad} blocked/failed`))
-          : C.dim(_model.orchestratorSummary(e.node));
+        const summary = `  ${_model.orchestratorSummary(e.node)}`;
+        // An orchestrator never shows a state timer, hb, model, ram or cost: its
+        // record is an identity, not a measurement. A real one adds live/idle
+        // and its task; a synthetic head stays a bare section header.
         if (e.node.synthetic) {
-          const orchLine = `${mark}🐓 ${bold(C.title(e.node.name))}  ${summaryCell}`;
+          const orchLine = `${mark}🐓 ${bold(C.title(e.node.name))}${C.text(summary)}`;
           lines.push(bgLine(ui.clip(orchLine, width), bg, width));
           return;
         }
-        const seg = (key) => {
-          const col = cols.find((c) => c.key === key);
-          if (!col) return '';
-          const cell = cells[i][key];
-          if (!cell || cell.text === '?' || cell.text === '-') return '';
-          return ui.cell(cell.text, col.w, cell.paint, col.right);
-        };
-        const orchName = (r && r.owner) || e.node.name || '';
-        const orchLine = `${mark}🐓 ${bold(C.title(orchName))} 🐓  ${summaryCell}`;
+        const orchName = (r && (r.owner || r.name)) || e.node.name || '';
+        let orchLine = `${mark}🐓 ${bold(C.title(orchName))} 🐓${C.text(summary)}`;
+        if (r && r.task) orchLine += C.dim(` · ${ui.truncate(ui.clean(r.task), 40)}`);
+        orchLine += C.dim(isLiveRow(r, model.now) ? ' · live' : ' · idle');
         lines.push(bgLine(ui.clip(orchLine, width), bg, width));
         return;
       }
@@ -889,6 +973,7 @@ function render(model, {
   }
   else if (setup) foot = C.dim('↑↓ row · space effort/toggle · ←→ tool · enter model · f fallbacks · esc cancel');
   else if (headPicker) foot = C.dim('↑↓ pick · enter confirm · y start · esc close');
+  else if (paneMode) foot = C.dim('↑↓ select · ↵ logs · y copy id · f focus · D detail · P workers · ? keys · q quit');
   if (edit) {
     const r = entryRow(model, treeOpen, selected);
     const current = edit.current || (r ? r.name : '?');
@@ -900,7 +985,8 @@ function render(model, {
     const text = ui.strWidth(edit.text) > room ? `…${edit.text.slice(-(room - 1))}` : edit.text;
     foot = bold(C.gold(prompt)) + C.text(text) + C.gold('█') + C.dim(keys);
   }
-  if (contextMenu) foot = C.dim('menu: o viewer · t tail · r resume · y id · n rename · a approvals · k kill · esc close');
+  if (contextMenu) foot = C.dim('menu: o viewer · t tail · r resume · y id · n rename · a approvals · Del stop · c close · esc close');
+  if (stop) foot = bold(C.amber(ui.clean(stop.message || 'confirm?')));
 
   const all = _views.providers(model.limits);
   const shown = provider === 'off' ? 'off' : (all.includes(provider) ? provider : all[0]);
@@ -931,8 +1017,14 @@ function render(model, {
         const nextSubPaint = nextSubHint ? C.dim(nextSubHint) : '';
         return ui.clip(line + nextProvPaint + nextSubPaint, width);
       });
-  const box = detail && !help && !today && !backups && !logView && !options && !orchestrate && !contextMenu && entryRow(model, treeOpen, selected)
-    ? _views.detailBox(entryRow(model, treeOpen, selected), width, model.tokscale, menu && menu.notice, model.now, { herdrOnline: model.herdrOnline })
+  const selEntry = treeEntries(model, treeOpen)[selected] || null;
+  const boxRow = selEntry ? selEntry.row : entryRow(model, treeOpen, selected);
+  const box = detail && !help && !today && !backups && !logView && !options && !orchestrate && !contextMenu && boxRow
+    ? _views.detailBox(boxRow, width, model.tokscale, menu && menu.notice, model.now, {
+      herdrOnline: model.herdrOnline,
+      node: selEntry ? selEntry.node : null,
+      isOrchestrator: isOrchRow(boxRow),
+    })
     : null;
   const body = lines.map((l) => ui.clip(l, width));
   const footer = ui.clip(foot, width);
@@ -1084,4 +1176,4 @@ function contextMenuLines(menu, model, width, target = null) {
   return { lines, hits };
 }
 
-Object.assign(module.exports, { BG, COLUMNS, CTX_PAINT, EFFORT, MIN_TASK, SURGE_TOOLTIP, TAG_MODES, VERSION_LABEL, VIEWS, agentCell, badgeTexts, banner, bgLine, clock, contextMenuLines, costCell, crewTitle, ctxCell, ctxState, ctxTooltip, editChunk, editedLabel, effortCell, estimatedCost, fitColumns, limitsLine, menuBar, ramCell, render, rowCells, tabBadge, taskCell, taskWidth, treeEntries, wsHeader });
+Object.assign(module.exports, { BG, COLUMNS, CTX_PAINT, EFFORT, MIN_TASK, PANE_COLUMNS, SURGE_TOOLTIP, TAG_MODES, VERSION_LABEL, VIEWS, agentCell, badgeTexts, banner, bgLine, clock, contextMenuLines, costCell, crewTitle, ctxCell, ctxState, ctxTooltip, editChunk, editedLabel, effortCell, estimatedCost, fitColumns, isLiveRow, isOrchRow, limitsLine, menuBar, paneTableLines, ramCell, render, rowCells, tabBadge, taskCell, taskWidth, treeEntries, workerCell, workerView, wsHeader });
