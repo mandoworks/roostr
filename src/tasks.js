@@ -99,8 +99,11 @@ async function approve(argv = [], deps = {}) {
     stderr.write(`roostr tasks: could not write ${file}: ${e.message}\n`);
     return 1;
   }
-  const owner = flagValue(argv, '--owner') || deps.owner;
-  if (owner) registerOrchestratorOwner(owner, deps.cwd || process.cwd(), deps);
+  const cwd = deps.cwd || process.cwd();
+  const crewPath = flagValue(argv, '--crew') || deps.crewFile || crewfile.findCrewFile(cwd);
+  const crew = crewPath ? crewfile.loadCrew(crewPath) : null;
+  const owner = flagValue(argv, '--owner') || deps.owner || (crew && crew.orchestrator) || null;
+  if (owner) registerOrchestratorOwner(owner, cwd, deps);
   if (argv.includes('--json')) stdout.write(`${JSON.stringify(raw.approval, null, 2)}\n`);
   else stdout.write(`approved ${path.basename(file)} by ${raw.approval.by} (${hash.slice(0, 12)})\n`);
   return 0;
@@ -459,7 +462,9 @@ async function dispatch(argv = [], deps = {}) {
   }
   if (forced && !gate.ok) stderr.write(`roostr tasks: warning: ${gate.reason}, dispatching anyway\n`);
 
-  const owner = flagValue(argv, '--owner') || deps.owner;
+  const crewPath = flagValue(argv, '--crew') || deps.crewFile || crewfile.findCrewFile(cwd);
+  const crew = crewPath ? crewfile.loadCrew(crewPath) : null;
+  const owner = flagValue(argv, '--owner') || deps.owner || (crew && crew.orchestrator) || null;
   if (!dryRun && owner) registerOrchestratorOwner(owner, cwd, deps);
 
   const results = [];

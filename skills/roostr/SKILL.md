@@ -19,15 +19,17 @@ Canonical runbook for the headless worker workflow. `roostr` supersedes `crew-bo
 
 ## Preconditions
 
+0. **Register as orchestrator**: Immediately run `roostr registry register --id <name> --role orchestrator --cwd "$PWD"` so the board acknowledges you.
+
 ```bash
 roostr --version
-roostr daemon status          # roostrd should be active; start with `roostr daemon ensure`
-roostr board                  # or the Web dashboard at /agents/control/
+roostr daemon status          # start with `roostr daemon ensure`
+roostr board                  # or Web dashboard at /agents/control/
 ```
 
-- Dashboard: `/agents/control/` behind passkey; Sessions for resume, Approvals for queue, Models for routing evidence.
-- T3 optional: `roostr t3 capabilities` shows status/providers. Enable a provider once in T3 Settings > Providers.
-- Public leaderboard sharing is on by default; `roostr share disable` opts out.
+- Dashboard: `/agents/control/` (passkey); Sessions, Approvals, Models.
+- T3 (optional): `roostr t3 capabilities`; enable a provider in T3 Settings > Providers.
+- Public leaderboard sharing is on by default (`roostr share disable` opts out).
 
 ## Phase 1: Grill and Empirical Summary
 

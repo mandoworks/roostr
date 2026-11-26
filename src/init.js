@@ -17,7 +17,7 @@ const CREW_FILES = ['.roostr.toml', '.crew-board.toml'];
 
 function helpText() {
   return [
-    'usage: roostr init [--dir <path>] [--json]',
+    'usage: roostr init [--dir <path>] [--orchestrator <name>] [--json]',
     '',
     'Prepare a project for roostr in one command:',
     '  1. write a starter .roostr.toml when none exists',
@@ -25,8 +25,9 @@ function helpText() {
     '  3. record the coding agent CLIs found on PATH',
     '',
     'flags:',
-    '  --dir <path>    the project directory (default: the current directory)',
-    '  --json          emit the result as JSON',
+    '  --dir <path>           the project directory (default: the current directory)',
+    '  --orchestrator <name>  default orchestrator id for .roostr.toml',
+    '  --json                 emit the result as JSON',
     '  -h, --help      show this help',
   ].join('\n');
 }
@@ -68,14 +69,18 @@ function detectCheck(dir) {
   return null;
 }
 
-function starterToml(dir, check) {
+function starterToml(dir, check, orchestrator) {
   const name = path.basename(path.resolve(dir)) || 'project';
-  const lines = [
+  const lines = [];
+  if (orchestrator && String(orchestrator).trim()) {
+    lines.push(`orchestrator = ${JSON.stringify(String(orchestrator).trim())}`, '');
+  }
+  lines.push(
     '[board]',
     `name = "${name}"`,
     'budget = 20',
     'tags = "label"',
-  ];
+  );
   if (check) {
     lines.push('', '[[check]]', 'name = "verify"', `run = "${check}"`);
   }
@@ -114,6 +119,7 @@ function runInit(argv = [], opts = {}) {
   }
   const json = argv.includes('--json');
   const dir = path.resolve(flagValue(argv, '--dir') || opts.dir || process.cwd());
+  const orchestrator = flagValue(argv, '--orchestrator') || opts.orchestrator || null;
 
   const result = {
     dir,
@@ -135,7 +141,7 @@ function runInit(argv = [], opts = {}) {
     } else {
       const check = detectCheck(dir);
       const crewPath = path.join(dir, '.roostr.toml');
-      fs.writeFileSync(crewPath, starterToml(dir, check), { mode: 0o600 });
+      fs.writeFileSync(crewPath, starterToml(dir, check, orchestrator), { mode: 0o600 });
       const hash = crewfile.hashFile(crewPath);
       trustCrew(crewPath, hash);
       result.crewFile = crewPath;
