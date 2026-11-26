@@ -348,6 +348,7 @@ test('tasks: a mac task with no host fails, it does not fall back to OVH', () =>
     const git = fakeCmd();
     const code = await tasks.dispatch(['--file', file, '--root', path.join(dir, 'wt')], {
       ...streams,
+      ledgerFile: path.join(dir, 'ledger.jsonl'),
       config: config.defaultConfig(),
       t3Remote: { settings: () => ({ sshHost: '', cwdMap: {}, connectTimeoutMs: 2000 }), probe: async () => true },
       execFile: git,
@@ -375,6 +376,7 @@ test('tasks: an offline Mac queues the task pending with a reason', () => withEn
     let spawned = 0;
     const code = await tasks.dispatch(['--file', file, '--root', path.join(dir, 'wt'), '--json'], {
       ...streams,
+      ledgerFile: path.join(dir, 'ledger.jsonl'),
       config: config.defaultConfig(),
       t3Remote: { settings: () => remoteSettings(), probe: async () => false },
       execFile: git,
@@ -406,6 +408,7 @@ test('tasks: an online Mac dispatches normally with the mac placement', () => wi
     const spawned = [];
     const code = await tasks.dispatch(['--file', file, '--root', '/tmp/local-repo/wt'], {
       ...streams,
+      ledgerFile: path.join(dir, 'ledger.jsonl'),
       config: config.defaultConfig(),
       t3Remote: { settings: () => remoteSettings(), probe: async () => true },
       execFile: git,
@@ -462,6 +465,7 @@ test('tasks: a mac dispatch maps the worktree, brief, report and skill pointers'
     const spawned = [];
     const code = await tasks.dispatch(['--file', file, '--root', '/tmp/local-repo/wt'], {
       ...streams,
+      ledgerFile: path.join(dir, 'ledger.jsonl'),
       config: config.defaultConfig(),
       skillsIndex: index,
       t3Remote: { settings: () => remoteSettings(), probe: async () => true },
@@ -502,6 +506,7 @@ test('tasks: a mac path outside cwdMap is refused before any worktree or launch'
     let spawned = 0;
     const code = await tasks.dispatch(['--file', file, '--root', '/tmp/local-repo/wt'], {
       ...streams,
+      ledgerFile: path.join(dir, 'ledger.jsonl'),
       config: config.defaultConfig(),
       t3Remote: { settings: () => remoteSettings(), probe: async () => true },
       execFile: git,
@@ -537,6 +542,7 @@ test('tasks: no local checkout path reaches the ssh launch payload', () => withE
     const code = await tasks.dispatch(['--file', file, '--root', '/tmp/local-repo/wt'], {
       stdout: { write: () => {} },
       stderr: { write: () => {} },
+      ledgerFile: path.join(dir, 'ledger.jsonl'),
       config: config.defaultConfig(),
       t3Remote: { settings: () => remoteSettings(), probe: async () => true },
       execFile: fakeCmd(),
