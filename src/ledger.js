@@ -51,7 +51,28 @@ function readEntries(file = ledgerPath()) {
 
 const readAll = readEntries;
 
+function isInsideTmp(target) {
+  if (!target) return false;
+  const resolved = path.resolve(target);
+  const rawTmp = path.resolve(os.tmpdir());
+  if (resolved === rawTmp || resolved.startsWith(rawTmp + path.sep)) return true;
+  try {
+    const realTmp = fs.realpathSync(rawTmp);
+    return resolved === realTmp || resolved.startsWith(realTmp + path.sep);
+  } catch {
+    return false;
+  }
+}
+
 function append(entry, file = ledgerPath()) {
+  const target = path.resolve(file);
+  if (process.env.NODE_TEST_CONTEXT) {
+    const home = os.homedir();
+    const realDefault = path.resolve(home, '.roostr', 'orchestration.jsonl');
+    if (!isInsideTmp(home) && target === realDefault) {
+      throw new Error(`refusing to write to real ledger during tests: ${target}`);
+    }
+  }
   const dir = path.dirname(file);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   fs.appendFileSync(file, JSON.stringify(entry) + '\n', { mode: 0o600 });
@@ -84,6 +105,7 @@ function spawn(opts = {}, file = ledgerPath()) {
   const rec = advisor.recommend(task, opts.effort || null, opts.model || null, { kind: opts.kind || null, crew: opts.crew || null });
   const runId = crypto.randomUUID();
   const entry = {
+    schema: 2,
     at: new Date().toISOString(),
     event: 'spawn',
     runId,
@@ -92,11 +114,19 @@ function spawn(opts = {}, file = ledgerPath()) {
     role: opts.role || 'worker',
     kind: rec.kind,
     task,
+    tool: opts.tool || null,
     tier: opts.tier || rec.recommendedTier,
     effort: opts.effort || rec.recommendedEffort,
     model: opts.model || rec.recommendedModel,
+    recommendedTool: rec.recommendedTool || null,
     recommendedTier: rec.recommendedTier,
     recommendedEffort: rec.recommendedEffort,
+    recommendedModel: rec.recommendedModel || null,
+    recommendedSkills: Array.isArray(opts.recommendedSkills) ? opts.recommendedSkills : null,
+    overridden: opts.overridden || null,
+    explored: Boolean(opts.explored),
+    propensity: Number.isFinite(opts.propensity) ? opts.propensity : null,
+    policyVersion: opts.policyVersion || null,
     skills: Array.isArray(opts.skills)
       ? opts.skills.filter((s) => s && s.name).slice(0, 3).map((s) => ({
         name: String(s.name),
@@ -142,6 +172,93 @@ function outcome(opts = {}, file = ledgerPath()) {
   return entry;
 }
 
+function isPollutedEntry(entry) {
+  if (!entry || typeof entry !== 'object') return false;
+  if (entry.name === 'mac-doc') return true;
+  if (Array.isArray(entry.skills)) {
+    for (const s of entry.skills) {
+      const name = typeof s === 'string' ? s : (s && typeof s.name === 'string' ? s.name : null);
+      if (name === 'aaa' || name === 'bbb') return true;
+    }
+  }
+  return false;
+}
+
+function doctor(options = {}) {
+  const file = options.file || ledgerPath();
+  const quarantine = Boolean(options.quarantine);
+  let text;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return {
+        file,
+        total: 0,
+        polluted: 0,
+        clean: 0,
+        labeled: 0,
+        quarantined: 0,
+        quarantineFile: null,
+      };
+    }
+    throw err;
+  }
+
+  let total = 0;
+  let labeled = 0;
+  const pollutedLines = [];
+  const cleanLines = [];
+
+  for (const rawLine of text.split('\n')) {
+    if (!rawLine.trim()) continue;
+    let entry;
+    try {
+      entry = JSON.parse(rawLine);
+    } catch {
+      continue;
+    }
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    total += 1;
+    if (entry.event === 'outcome' || Boolean(entry.outcome)) labeled += 1;
+    if (isPollutedEntry(entry)) pollutedLines.push(rawLine);
+    else cleanLines.push(rawLine);
+  }
+
+  let quarantineFile = null;
+  let quarantined = 0;
+  if (quarantine && pollutedLines.length > 0) {
+    const dir = path.dirname(file);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    quarantineFile = path.join(dir, 'orchestration.quarantine.jsonl');
+    fs.appendFileSync(quarantineFile, pollutedLines.join('\n') + '\n', { mode: 0o600 });
+    try {
+      fs.chmodSync(quarantineFile, 0o600);
+    } catch {
+      // Backends without POSIX modes are fine.
+    }
+    const tmpFile = path.join(dir, `${path.basename(file)}.tmp.${process.pid}.${Date.now()}`);
+    fs.writeFileSync(tmpFile, cleanLines.length ? cleanLines.join('\n') + '\n' : '', { mode: 0o600 });
+    try {
+      fs.chmodSync(tmpFile, 0o600);
+    } catch {
+      // Backends without POSIX modes are fine.
+    }
+    fs.renameSync(tmpFile, file);
+    quarantined = pollutedLines.length;
+  }
+
+  return {
+    file,
+    total,
+    polluted: pollutedLines.length,
+    clean: cleanLines.length,
+    labeled,
+    quarantined,
+    quarantineFile,
+  };
+}
+
 function flagValue(args, name) {
   const i = args.indexOf(name);
   return i >= 0 && i + 1 < args.length ? args[i + 1] : null;
@@ -162,7 +279,7 @@ function formatSpawn({ entry, recommendation }) {
 function main(args = []) {
   let argv = args.slice();
   let sub = null;
-  if (argv[0] === 'spawn' || argv[0] === 'outcome') {
+  if (argv[0] === 'spawn' || argv[0] === 'outcome' || argv[0] === 'doctor') {
     sub = argv[0];
     argv = argv.slice(1);
   } else if (argv.includes('--run') || argv.includes('--result')) {
@@ -173,6 +290,29 @@ function main(args = []) {
 
   try {
     const json = argv.includes('--json');
+    if (sub === 'doctor') {
+      const report = doctor({
+        file: flagValue(argv, '--file') || ledgerPath(),
+        quarantine: argv.includes('--quarantine'),
+      });
+      if (json) {
+        console.log(JSON.stringify(report, null, 2));
+      } else {
+        const lines = [
+          `file:        ${report.file}`,
+          `total:       ${report.total}`,
+          `clean:       ${report.clean}`,
+          `polluted:    ${report.polluted}`,
+          `labeled:     ${report.labeled}`,
+        ];
+        if (report.quarantined > 0) {
+          lines.push(`quarantined: ${report.quarantined} -> ${report.quarantineFile}`);
+        }
+        console.log(lines.join('\n'));
+      }
+      return 0;
+    }
+
     const crewPath = flagValue(argv, '--crew') || crewfile.findCrewFile(process.cwd());
     const crew = crewPath ? crewfile.loadCrew(crewPath) : null;
     if (sub === 'spawn') {
@@ -228,5 +368,6 @@ module.exports = {
   findSpawn,
   spawn,
   outcome,
+  doctor,
   main,
 };
