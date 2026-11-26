@@ -361,6 +361,15 @@ function fitColumns(rows, width, view) {
 
 
 function crewTitle(model) {
+  if (model && model.scopeLabel === 'all') {
+    const cwd = path.resolve(process.cwd());
+    const localCrews = [...new Set((model.crews || [])
+      .filter((c) => c && c.dir && (cwd === path.resolve(c.dir) || cwd.startsWith(`${path.resolve(c.dir)}${path.sep}`)))
+      .map((c) => c.name)
+      .filter(Boolean))];
+    if (localCrews.length) return localCrews.join(', ');
+    return path.basename(cwd);
+  }
   const crewNames = [...new Set((model.crews || []).map((c) => c.name).filter(Boolean))];
   if (crewNames.length) return crewNames.join(', ');
   if (model.scopeLabel && model.scopeLabel !== 'all') return model.scopeLabel;
@@ -924,12 +933,19 @@ function render(model, {
         }
         const orchName = (r && (r.owner || r.name)) || e.node.name || '';
         let orchLine = `${mark}🐓 ${bold(C.title(orchName))} 🐓${C.text(summary)}`;
+        const metrics = [];
+        if (r && r.model && r.model.v) metrics.push(_model.shortModel(r.model.v));
+        if (r && r.ram && Number.isFinite(r.ram.v)) metrics.push(_model.fmtRam(r.ram.v));
+        if (r && r.ctx && Number.isFinite(r.ctx.v)) metrics.push(`ctx ${_model.fmtCtx(r.ctx.v)}`);
+        if (r && r.tokens && Number.isFinite(r.tokens.v)) metrics.push(_model.fmtTokens(r.tokens.v));
+        if (r && r.cost && Number.isFinite(r.cost.v)) metrics.push(_model.fmtCost(r.cost.v));
+        if (metrics.length) orchLine += C.dim(` · ${metrics.join(' · ')}`);
         if (r && r.task) orchLine += C.dim(` · ${ui.truncate(ui.clean(r.task), 40)}`);
         orchLine += C.dim(isLiveRow(r, model.now) ? ' · live' : ' · idle');
         lines.push(bgLine(ui.clip(orchLine, width), bg, width));
         return;
       }
-      const below = view !== 'line' || taskWidth(r) > taskW;
+      const below = view !== 'line';
       if (!below && colX < width) {
         regions.push({ action: 'edit', paneId: r.paneId, index: i, y: lines.length, x0: colX, x1: width - 1 });
       }
@@ -1165,14 +1181,24 @@ function contextMenuLines(menu, model, width, target = null) {
   const cm = _views.contextMenuLines(menu, model, width, target);
   const row = target || (model && model.rows ? model.rows[menu && menu.index] : null);
   const canRename = Boolean(row && (row.role === 'orchestrator' || row.synthetic || row.name));
-  const label = `[n] Rename${canRename ? '' : ' · no worker'}`;
+  const isOrch = Boolean(row) && _model.isOrchestratorRow(row, new Set());
   const insertAt = Math.max(0, cm.lines.length - 1);
-  const line = canRename ? `  ${C.text(label)}` : C.dim(`  ${label}`);
-  const lines = [...cm.lines.slice(0, insertAt), line, ...cm.lines.slice(insertAt)];
-  const hits = [
-    ...(cm.hits || []),
-    { action: 'ctx:rename', index: menu && menu.index, y: insertAt, x0: 0, x1: Math.max(0, width - 1), disabled: !canRename, text: canRename ? 'Rename' : 'no worker' },
-  ];
+  const extraLines = [];
+  const extraHits = [];
+
+  const label = `[n] Rename${canRename ? '' : ' · no worker'}`;
+  extraLines.push(canRename ? `  ${C.text(label)}` : C.dim(`  ${label}`));
+  extraHits.push({ action: 'ctx:rename', index: menu && menu.index, y: insertAt, x0: 0, x1: Math.max(0, width - 1), disabled: !canRename, text: canRename ? 'Rename' : 'no worker' });
+
+  if (isOrch) {
+    const canArchive = !row.synthetic;
+    const archiveLabel = `[x] Close / Archive${canArchive ? '' : ' · synthetic group'}`;
+    extraLines.push(canArchive ? `  ${C.text(archiveLabel)}` : C.dim(`  ${archiveLabel}`));
+    extraHits.push({ action: 'ctx:archive-orchestrator', index: menu && menu.index, y: insertAt + 1, x0: 0, x1: Math.max(0, width - 1), disabled: !canArchive, text: canArchive ? 'Close / Archive' : 'synthetic group' });
+  }
+
+  const lines = [...cm.lines.slice(0, insertAt), ...extraLines, ...cm.lines.slice(insertAt)];
+  const hits = [...(cm.hits || []), ...extraHits];
   return { lines, hits };
 }
 

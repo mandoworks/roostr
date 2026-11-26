@@ -293,10 +293,9 @@ async function collect(opts, mem) {
   }
   const headlessRss = await headlessTreeRss(registryRows, now);
   // tokscale is slow, so only a live board starts it; --once would wait on it.
-  // The workspace totals also start in the background and the last cached
-  // result shows, so a frame never blocks on the first slow call.
+  // Only exact-session tokscale matches are joined onto worker rows.
   const tokscaleData = opts.live ? tokscale.today(now) : null;
-  const tokscaleWorkspaces = opts.live ? tokscale.workspaces(now) : null;
+  const tokscaleWorkspaces = null;
   const model = _model.buildModel({
     snap, agents, screens, reports, events, rss, headlessRss, tokscale: tokscaleData, tokscaleWorkspaces, crewFor, mem, now, budget: opts.budget, trust, tagScope: opts.tagScope,
     registry: registryRows, hostMem: readHostMem(), herdrOnline, sort: opts.sort, showArchived: Boolean(opts.showArchived), hidePanes: opts.panes !== 'show',

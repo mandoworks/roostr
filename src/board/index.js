@@ -554,14 +554,10 @@ function runLive(opts) {
     draw();
   };
 
-  const confirmStop = () => {
-    const plan = stopConfirm;
-    stopConfirm = null;
+  const executeStopPlan = (plan) => {
     if (!plan) return;
     const targets = [...(plan.workers || []), ...(plan.orchestrator ? [plan.orchestrator] : [])];
     const result = _views.stopGroup(targets);
-    // A live pane orchestrator ends with its pane; a headless one keeps its
-    // registry identity. The workers first, then the orchestrator.
     if (plan.orchestrator && plan.orchestrator.mode === 'pane') {
       herdr.closePane(plan.orchestrator.paneId).catch(() => {});
     }
@@ -569,11 +565,20 @@ function runLive(opts) {
     const doneWorkers = (plan.workers || []).filter((w) => w && stopped.has(w.paneId));
     try {
       _views.stoppedStates({ workers: doneWorkers, orchestrator: plan.orchestrator });
+      if (plan.orchestrator && plan.orchestrator.paneId) {
+        registry.archiveWorker(plan.orchestrator.paneId);
+      }
     } catch (e) {
       error = (e && e.message ? e.message : String(e)).split('\n')[0];
     }
     flash(result.text, 4000);
     tick();
+  };
+
+  const confirmStop = () => {
+    const plan = stopConfirm;
+    stopConfirm = null;
+    executeStopPlan(plan);
   };
 
   const runContextAction = (action) => {
@@ -595,6 +600,7 @@ function runLive(opts) {
     else if (action === 'approvals') toggleApprovals();
     else if (action === 'kill') killSelected();
     else if (action === 'stop' || action === 'stop-group') { armStop(); return; }
+    else if (action === 'archive-orchestrator') { executeStopPlan(_views.planStopGroup(selectedEntry())); return; }
     else if (action === 'detail') { detail = true; }
     else if (action === 'jump') { if (row) herdr.focusAgent(row.paneId).catch(() => {}); }
     else if (action === 'close-pane') closeSelectedPane();
@@ -1209,7 +1215,7 @@ function runLive(opts) {
     if (contextMenu) {
       if (k === '\x03') return quit();
       if (k === '\x1b' || k === 'q') { contextMenu = null; draw(); return; }
-      const map = { o: 'open-viewer', t: 'tail-log', r: 'copy-resume', y: 'copy-id', n: 'rename', a: 'approvals', k: 'kill', c: 'close-pane' };
+      const map = { o: 'open-viewer', t: 'tail-log', r: 'copy-resume', y: 'copy-id', n: 'rename', a: 'approvals', k: 'kill', c: 'close-pane', x: 'archive-orchestrator' };
       const hit = map[k];
       if (hit) { runContextAction(hit); return; }
       draw();

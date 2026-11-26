@@ -340,3 +340,27 @@ test('an orchestrator name carries the rooster, a worker does not', () => {
   assert.ok(out.some((l) => l.includes('🐓 la-jefa')));
   assert.ok(!out.some((l) => l.includes('🐓 worker-1')));
 });
+
+test('pkg-tui-real-fix: orchestrator context menu includes Close / Archive', () => {
+  ui.setColor(false);
+  const renderMod = require('../src/board/render');
+  const orch = registryRow({ id: 'orch-1', name: 'la-jefa', owner: 'la-jefa', role: 'orchestrator', mode: 'orchestrator', parentId: null });
+  const worker = registryRow({ id: 'worker-1', parentId: 'orch-1' });
+  const m = build([orch, worker]);
+
+  const cmOrch = renderMod.contextMenuLines({ index: 0 }, m, 100, m.rows.find((r) => r.paneId === 'orch-1'));
+  const orchText = cmOrch.lines.join('\n');
+  assert.match(orchText, /\[x\] Close \/ Archive/);
+  const archHit = cmOrch.hits.find((h) => h.action === 'ctx:archive-orchestrator');
+  assert.ok(archHit);
+  assert.equal(archHit.disabled, false);
+
+  const cmWorker = renderMod.contextMenuLines({ index: 1 }, m, 100, m.rows.find((r) => r.paneId === 'worker-1'));
+  assert.doesNotMatch(cmWorker.lines.join('\n'), /Close \/ Archive/);
+
+  const synth = { paneId: 'head-honcho', name: 'head-honcho', role: 'orchestrator', synthetic: true };
+  const cmSynth = renderMod.contextMenuLines({ index: 0 }, { rows: [synth] }, 100, synth);
+  const synthHit = cmSynth.hits.find((h) => h.action === 'ctx:archive-orchestrator');
+  assert.ok(synthHit);
+  assert.equal(synthHit.disabled, true);
+});

@@ -16,8 +16,6 @@ const EVERY_MS = 5 * 60 * 1000;
 const HOURLY_EVERY_MS = 30 * 60 * 1000;
 const MAX_CLIENTS = 5;
 const ARGV = ['-n', '10', 'tokscale', '--json', '--today', '--group-by', 'client,session,model', '--no-spinner'];
-// A worker with no session-level match is found by the directory it runs in, so
-// the same slow poll also groups the day by workspace.
 const WS_ARGV = ['-n', '10', 'tokscale', '--json', '--today', '--group-by', 'workspace,model', '--no-spinner'];
 const COUNTS = ['input', 'output', 'cacheRead', 'cacheWrite', 'reasoning', 'cost'];
 const RUN_OPTS = { timeout: 60 * 1000, maxBuffer: 64 * 1024 * 1024 };
@@ -111,21 +109,10 @@ function parseWorkspaces(text, now) {
   return { at: now, workspaces };
 }
 
-// The newest workspace totals for today, or null. Starts a background refresh
-// when one is due; the last result keeps showing until the next one lands, so a
-// frame never waits on the first slow call. `run` is execFile (tests swap it).
-function workspaces(now = Date.now(), run = execFile) {
-  if (!wsRunning && now - wsStarted >= EVERY_MS) {
-    wsRunning = true;
-    wsStarted = now;
-    const child = run('nice', WS_ARGV, RUN_OPTS, (err, stdout) => {
-      wsRunning = false;
-      if (!err) lastWorkspaces = parseWorkspaces(stdout, now) || lastWorkspaces;
-    });
-    if (child && child.unref) child.unref();
-  }
-  if (lastWorkspaces && !sameDay(lastWorkspaces.at, now)) return null;
-  return lastWorkspaces;
+// Workspace totals are no longer stamped onto individual worker rows; keep the
+// export for callers without spawning a workspace-wide tokscale poll.
+function workspaces() {
+  return null;
 }
 
 // One client's hourly JSON -> { 'HH': { tokens, cost } }, or null.
