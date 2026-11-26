@@ -3011,3 +3011,44 @@ test('pkg-tui-minimal: detailBox omits empty/? rows, ? sub-segments, and [f focu
   assert.match(text, /^  tool +claude$/m);
   assert.match(text, /^  state +● working .* · heartbeat /m);
 });
+
+test('pkg-orch-rename: contextMenuLines includes Rename for orchestrator rows and rename prompt renders', () => {
+  ui.setColor(false);
+  const orchRow = board.headlessRow({
+    id: 'orch-1',
+    owner: 'old-orch',
+    role: 'orchestrator',
+    kind: 'claude',
+    state: 'working',
+    mode: 'headless',
+    lastHeartbeat: NOW,
+  }, null, NOW);
+  const renderMod = require('../src/board/render');
+  const cm = renderMod.contextMenuLines({ index: 0 }, { rows: [orchRow] }, 80, orchRow);
+  const text = cm.lines.join('\n');
+  assert.match(text, /\[n\] Rename/);
+  const renameHit = cm.hits.find((h) => h.action === 'ctx:rename');
+  assert.ok(renameHit);
+  assert.equal(renameHit.disabled, false);
+
+  const syntheticRow = { paneId: 'head-honcho', name: 'head-honcho', role: 'orchestrator', synthetic: true };
+  const cmSynth = renderMod.contextMenuLines({ index: 0 }, { rows: [syntheticRow] }, 80, syntheticRow);
+  const synthHit = cmSynth.hits.find((h) => h.action === 'ctx:rename');
+  assert.ok(synthHit);
+  assert.equal(synthHit.disabled, false);
+
+  const out = board.render({
+    rows: [],
+    limits: [],
+    now: NOW,
+    sources: [],
+    crewChecks: [],
+    crews: [],
+    totals: {},
+    budget: null,
+  }, {
+    width: 100,
+    edit: { kind: 'rename', text: 'new-orch', current: 'old-orch', row: orchRow },
+  });
+  assert.match(out, /rename old-orch: new-orch/);
+});

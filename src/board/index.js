@@ -534,6 +534,10 @@ function runLive(opts) {
     else if (action === 'tail-log') toggleLogTail();
     else if (action === 'copy-resume') act('copy-command');
     else if (action === 'copy-id') act('copy-id');
+    else if (action === 'rename') {
+      const current = row.name || row.paneId || '';
+      edit = { kind: 'rename', text: current, current, row };
+    }
     else if (action === 'approvals') toggleApprovals();
     else if (action === 'kill') killSelected();
     else if (action === 'close-pane') closeSelectedPane();
@@ -1080,9 +1084,33 @@ function runLive(opts) {
 
   const saveEdit = async () => {
     const entry = selectedEntry();
-    const row = selectedRow();
+    const row = (edit && edit.row) || selectedRow();
+    const kind = edit && edit.kind;
     const text = edit.text;
     edit = null;
+    if (kind === 'rename') {
+      const newName = String(text || '').replace(/\s+/g, ' ').trim();
+      if (newName && row) {
+        if (row.synthetic || row.paneId === 'head-honcho' || (entry && entry.node && entry.node.synthetic)) {
+          try {
+            registry.registerWorker({ id: newName, owner: newName, role: 'orchestrator', mode: 'headless', state: 'working', cwd: process.cwd() });
+          } catch (e) {
+            error = e.message;
+          }
+        } else {
+          try {
+            registry.updateStatus(row.paneId, { owner: newName });
+          } catch (e) {
+            error = e.message;
+          }
+          if (row.mode === 'pane') {
+            await herdr.renamePane(row.paneId, newName).catch(() => {});
+          }
+        }
+      }
+      tick();
+      return;
+    }
     if (entry && entry.node && entry.node.synthetic) return;
     if (row) {
       if (row.mode === 'headless') {
@@ -1112,7 +1140,7 @@ function runLive(opts) {
     if (contextMenu) {
       if (k === '\x03') return quit();
       if (k === '\x1b' || k === 'q') { contextMenu = null; draw(); return; }
-      const map = { o: 'open-viewer', t: 'tail-log', r: 'copy-resume', y: 'copy-id', a: 'approvals', k: 'kill', c: 'close-pane' };
+      const map = { o: 'open-viewer', t: 'tail-log', r: 'copy-resume', y: 'copy-id', n: 'rename', a: 'approvals', k: 'kill', c: 'close-pane' };
       const hit = map[k];
       if (hit) { runContextAction(hit); return; }
       draw();

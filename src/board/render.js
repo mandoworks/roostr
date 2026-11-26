@@ -871,7 +871,7 @@ function render(model, {
 
   if (contextMenu) {
     lines.push(C.dim('─'.repeat(width)));
-    const cm = _views.contextMenuLines(contextMenu, model, width, contextMenu.row || entryRow(model, treeOpen, contextMenu.index));
+    const cm = contextMenuLines(contextMenu, model, width, contextMenu.row || entryRow(model, treeOpen, contextMenu.index));
     for (const h of cm.hits || []) regions.push({ ...h, y: lines.length + h.y });
     lines.push(...cm.lines);
   }
@@ -896,13 +896,16 @@ function render(model, {
   else if (headPicker) foot = C.dim('↑↓ pick · enter confirm · y start · esc close');
   if (edit) {
     const r = entryRow(model, treeOpen, selected);
-    const prompt = `task for ${r ? r.name : '?'}: `;
+    const current = edit.current || (r ? r.name : '?');
+    const prompt = edit.kind === 'rename'
+      ? `rename ${current}: `
+      : `task for ${r ? r.name : '?'}: `;
     const keys = '  ↵ save · esc cancel';
     const room = Math.max(4, width - prompt.length - keys.length - 1);
     const text = ui.strWidth(edit.text) > room ? `…${edit.text.slice(-(room - 1))}` : edit.text;
     foot = bold(C.gold(prompt)) + C.text(text) + C.gold('█') + C.dim(keys);
   }
-  if (contextMenu) foot = C.dim('menu: o viewer · t tail · r resume · y id · a approvals · k kill · esc close');
+  if (contextMenu) foot = C.dim('menu: o viewer · t tail · r resume · y id · n rename · a approvals · k kill · esc close');
 
   const all = _views.providers(model.limits);
   const shown = provider === 'off' ? 'off' : (all.includes(provider) ? provider : all[0]);
@@ -1071,4 +1074,19 @@ function render(model, {
 
 
 
-Object.assign(module.exports, { BG, COLUMNS, CTX_PAINT, EFFORT, MIN_TASK, SURGE_TOOLTIP, TAG_MODES, VERSION_LABEL, VIEWS, agentCell, badgeTexts, banner, bgLine, clock, costCell, crewTitle, ctxCell, ctxState, ctxTooltip, editChunk, editedLabel, effortCell, estimatedCost, fitColumns, limitsLine, menuBar, ramCell, render, rowCells, tabBadge, taskCell, taskWidth, treeEntries, wsHeader });
+function contextMenuLines(menu, model, width, target = null) {
+  const cm = _views.contextMenuLines(menu, model, width, target);
+  const row = target || (model && model.rows ? model.rows[menu && menu.index] : null);
+  const canRename = Boolean(row && (row.role === 'orchestrator' || row.synthetic || row.name));
+  const label = `[n] Rename${canRename ? '' : ' · no worker'}`;
+  const insertAt = Math.max(0, cm.lines.length - 1);
+  const line = canRename ? `  ${C.text(label)}` : C.dim(`  ${label}`);
+  const lines = [...cm.lines.slice(0, insertAt), line, ...cm.lines.slice(insertAt)];
+  const hits = [
+    ...(cm.hits || []),
+    { action: 'ctx:rename', index: menu && menu.index, y: insertAt, x0: 0, x1: Math.max(0, width - 1), disabled: !canRename, text: canRename ? 'Rename' : 'no worker' },
+  ];
+  return { lines, hits };
+}
+
+Object.assign(module.exports, { BG, COLUMNS, CTX_PAINT, EFFORT, MIN_TASK, SURGE_TOOLTIP, TAG_MODES, VERSION_LABEL, VIEWS, agentCell, badgeTexts, banner, bgLine, clock, contextMenuLines, costCell, crewTitle, ctxCell, ctxState, ctxTooltip, editChunk, editedLabel, effortCell, estimatedCost, fitColumns, limitsLine, menuBar, ramCell, render, rowCells, tabBadge, taskCell, taskWidth, treeEntries, wsHeader });

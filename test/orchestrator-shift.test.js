@@ -49,6 +49,9 @@ test('roostr init --orchestrator writes orchestrator to .roostr.toml', () => {
 
 test('tasks.approve and tasks.dispatch inherit crew.orchestrator and register it', async () => {
   const dir = makeTempDir('roostr-orch-tasks-');
+  const stateDir = makeTempDir('roostr-orch-state-');
+  const prevStateDir = process.env.ROOSTR_STATE_DIR;
+  process.env.ROOSTR_STATE_DIR = stateDir;
   const orchId = `auto-orch-${process.pid}`;
   try {
     fs.writeFileSync(path.join(dir, '.roostr.toml'), `orchestrator = "${orchId}"\n\n[board]\nname = "demo"\n`);
@@ -96,7 +99,10 @@ test('tasks.approve and tasks.dispatch inherit crew.orchestrator and register it
     if (typeof registry.removeWorker === 'function') {
       try { registry.removeWorker(orchId); } catch {}
     }
+    if (prevStateDir === undefined) delete process.env.ROOSTR_STATE_DIR;
+    else process.env.ROOSTR_STATE_DIR = prevStateDir;
     fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(stateDir, { recursive: true, force: true });
   }
 });
 
