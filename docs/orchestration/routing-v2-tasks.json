@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "plan": "Routing & data loop v2 (Wave 1: ledger hygiene + tool capabilities)",
+  "plan": "Routing & data loop v2 (Wave 1-2: foundation + evidence + auto-outcomes)",
   "tasks": [
     {
       "id": "pkg-ledger-hygiene",
@@ -38,6 +38,49 @@
         "test/runner.test.js"
       ],
       "depends_on": []
+    },
+    {
+      "id": "pkg-evidence-core",
+      "title": "Unify ledger row joining, model alias normalization, and live mtime-cached summary in src/evidence.js",
+      "kind": "feature",
+      "status": "pending",
+      "tool": "agy",
+      "model": "gemini-4-hydrogen-low",
+      "effort": "low",
+      "brief": "docs/orchestration/tasks/pkg-evidence-core.md",
+      "report": "docs/orchestration/reports/pkg-evidence-core.md",
+      "owns": [
+        "src/evidence.js",
+        "src/summary.js",
+        "src/model-stats.js",
+        "src/analytics.js",
+        "src/arena.js",
+        "src/advisor.js",
+        "test/evidence.test.js"
+      ],
+      "depends_on": [
+        "pkg-ledger-hygiene"
+      ]
+    },
+    {
+      "id": "pkg-auto-outcomes",
+      "title": "Record automatic 3-stage outcomes (exit, verify, accept/reject) joined by runId",
+      "kind": "feature",
+      "status": "pending",
+      "tool": "agy",
+      "model": "gemini-4-hydrogen-low",
+      "effort": "low",
+      "brief": "docs/orchestration/tasks/pkg-auto-outcomes.md",
+      "report": "docs/orchestration/reports/pkg-auto-outcomes.md",
+      "owns": [
+        "src/tasks.js",
+        "src/runner.js",
+        "test/tasks.test.js",
+        "test/runner.test.js"
+      ],
+      "depends_on": [
+        "pkg-ledger-hygiene"
+      ]
     }
   ]
 }
