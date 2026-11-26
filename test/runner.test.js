@@ -77,14 +77,14 @@ test('samplePidRssKb: reads VmRSS on linux, null when the pid is gone', async ()
   assert.equal(runner.parseVmRss('Name:\tnode\nState:\tS\n'), null);
 
   const live = () => 'Name:\tnode\nVmRSS:\t  4096 kB\n';
-  assert.equal(await runner.samplePidRssKb(1234, { platform: 'linux', readFileSync: live }), 4096);
+  assert.equal(await runner.samplePidRssKb(1234, { platform: 'linux', readFileSync: live, processTable: async () => new Map() }), 4096);
 
   const enoent = () => {
     const e = new Error('no such file');
     e.code = 'ENOENT';
     throw e;
   };
-  assert.equal(await runner.samplePidRssKb(1234, { platform: 'linux', readFileSync: enoent }), null);
+  assert.equal(await runner.samplePidRssKb(1234, { platform: 'linux', readFileSync: enoent, processTable: async () => new Map() }), null);
   assert.equal(await runner.samplePidRssKb(0, { readFileSync: live }), null);
   assert.equal(await runner.samplePidRssKb('not-a-pid', { readFileSync: live }), null);
 });
