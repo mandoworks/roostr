@@ -31,6 +31,7 @@ const ram = require('./ram');
 const governor = require('./governor');
 const approvals = require('./approvals');
 const runner = require('./runner');
+const wakeup = require('./wakeup');
 
 const DEFAULT_TICK_MS = Number(process.env.ROOSTR_TICK_MS) || 10000;
 const DIR_ENV_NAMES = ['ROOSTR_STATE_DIR', 'CREW_BOARD_STATE_DIR'];
@@ -168,6 +169,7 @@ function reconcileDeadWorkers({
   updateStatus,
   now = Date.now(),
   processAlive = isPidAlive,
+  dispatchWakeup = wakeup.dispatchWakeup,
 } = {}) {
   const reconciled = [];
   for (const w of workers) {
@@ -207,6 +209,12 @@ function reconcileDeadWorkers({
       }, { now });
     }
     reconciled.push(w.id);
+    try {
+      const event = next === 'done' ? 'worker.done' : 'worker.failed';
+      Promise.resolve(dispatchWakeup(event, { ...w, state: next }, { now })).catch(() => {});
+    } catch {
+      // Never fail a tick on wakeup.
+    }
   }
   return reconciled;
 }
@@ -230,6 +238,7 @@ async function sweepT3Workers({
   now = Date.now(),
   statusFn = t3.threadStatus,
   statusCache = null,
+  dispatchWakeup = wakeup.dispatchWakeup,
 } = {}) {
   const changed = [];
   for (const w of workers) {
@@ -264,6 +273,11 @@ async function sweepT3Workers({
       }).catch(() => {});
     } catch {
       // Never fail a tick on a webhook.
+    }
+    try {
+      Promise.resolve(dispatchWakeup(event, { ...w, state: next }, { now })).catch(() => {});
+    } catch {
+      // Never fail a tick on wakeup.
     }
   }
   return changed;
@@ -339,6 +353,7 @@ async function sweepT3Questions({
   now = Date.now(),
   statusFn = t3.threadStatus,
   statusCache = null,
+  dispatchWakeup = wakeup.dispatchWakeup,
 } = {}) {
   const created = [];
   const answered = [];
@@ -422,7 +437,14 @@ async function sweepT3Questions({
           hibernated: true,
           rssKb: 0,
         }, { now });
-        if (wasCreated) created.push({ id: w.id, approvalId: approval.id });
+        if (wasCreated) {
+          created.push({ id: w.id, approvalId: approval.id });
+          try {
+            Promise.resolve(dispatchWakeup('worker.blocked', { ...w, state: 'waiting-approval' }, { now })).catch(() => {});
+          } catch {
+            // Never fail a tick on wakeup.
+          }
+        }
       } else {
         // The thread unblocked. Close whatever mirror still points at it, even
         // when the row lost its own `pendingApprovalId`: the thread id in the
@@ -524,6 +546,11 @@ function archiveStaleT3({
       }).catch(() => {});
     } catch {
       // Never fail a tick on a webhook.
+    }
+    try {
+      Promise.resolve(dispatchWakeup(event, { ...w, state: next }, { now })).catch(() => {});
+    } catch {
+      // Never fail a tick on wakeup.
     }
   }
   return archived;
