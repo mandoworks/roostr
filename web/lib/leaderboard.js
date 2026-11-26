@@ -160,13 +160,16 @@ function parseFilters(searchParams) {
   const effort = cleanParam(source.get('effort'));
   const tool = cleanParam(source.get('tool'));
   const kind = cleanParam(source.get('kind'));
+  // A key handle is the public identity a contributor link carries, so the
+  // destination page can name the person that was clicked.
+  const handle = cleanParam(source.get('handle'));
   const rawMin = source.get('minRuns');
   let minRuns = DEFAULT_MIN_RUNS;
   if (rawMin !== null && rawMin !== '') {
     const n = Number(rawMin);
     if (Number.isInteger(n) && n >= 0 && n <= MAX_MIN_RUNS) minRuns = n;
   }
-  return { kind, effort, tool, minRuns };
+  return { kind, effort, tool, minRuns, handle };
 }
 
 module.exports = {

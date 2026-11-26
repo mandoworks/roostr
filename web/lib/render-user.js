@@ -65,9 +65,8 @@ function statsPanel(totals) {
       stat('First-try pass rate', formatPercent(totals.passRate)),
       stat('Rework', formatInt(totals.rework)),
       stat('Spend', formatCost(totals.spendUsd)),
-      stat('Verified share', formatPercent(totals.verifiedShare)),
       '</dl>',
-      '<p class="hint">First-try pass is a pass with no rework. Verified share is runs on a key some account claimed.</p>',
+      '<p class="hint">First-try pass is a pass with no rework.</p>',
     ].join('')
   );
 }
@@ -171,7 +170,7 @@ function runRow(row) {
     ? `<a class="task-label" href="/user/run/${encodeURIComponent(row.id)}">${escapeHtml(row.taskLabel)}</a>`
     : `<a class="task-label muted" href="/user/run/${encodeURIComponent(row.id)}">(no label)</a>`;
   const anomaly = row.anomaly
-    ? '<span class="tag anomaly" title="duration or rework outside the normal range">anomaly<span class="sr-only"> run</span></span>'
+    ? '<span class="tag anomaly" tabindex="0" title="duration or rework outside the normal range">anomaly<span class="sr-only"> run</span></span>'
     : muted('none');
   const signed = row.signed
     ? '<span class="tag signed" title="the key is claimed by an account">signed<span class="sr-only"> by a claimed key</span></span>'

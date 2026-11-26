@@ -110,6 +110,7 @@ test('parseFilters defaults and bounds minRuns', () => {
     effort: null,
     tool: null,
     minRuns: DEFAULT_MIN_RUNS,
+    handle: null,
   });
   assert.equal(parseFilters(new URLSearchParams('minRuns=0')).minRuns, 0);
   assert.equal(parseFilters(new URLSearchParams('minRuns=abc')).minRuns, DEFAULT_MIN_RUNS);
@@ -127,7 +128,9 @@ test('parseFilters accepts a kind and rejects an overlong one', () => {
     effort: 'low',
     tool: 'opencode',
     minRuns: 50,
+    handle: null,
   });
+  assert.equal(parseFilters(new URLSearchParams('handle=abcd-efgh')).handle, 'abcd-efgh');
 });
 
 test('a kind filter binds the live query and excludes every fold bucket', () => {
@@ -159,10 +162,10 @@ test('the page carries every column and the beta banner', () => {
     'Signed share',
     'Anomalies',
     'Last run',
-    'Confidence',
   ]) {
     assert.ok(html.includes(column), column);
   }
+  assert.equal(html.includes('Confidence'), false);
   assert.ok(html.includes('Beta.'));
   assert.ok(html.includes('Sign in'));
   assert.ok(html.includes('href="/style.css"'));

@@ -97,7 +97,9 @@ function githubHtml(logins) {
 function anomalyHtml(runs) {
   const n = Number(runs) || 0;
   if (n < 1) return '<span class="anomaly none">0<span class="sr-only"> anomalous runs</span></span>';
-  return `<span class="anomaly" title="duration or rework outside the normal range">${escapeHtml(
+  // The tooltip is the only explanation, so the badge takes focus and carries
+  // its meaning in text for keyboard and touch users.
+  return `<span class="anomaly" title="duration or rework outside the normal range" tabindex="0">${escapeHtml(
     formatInt(n)
   )}<span class="sr-only"> anomalous runs</span></span>`;
 }
@@ -136,7 +138,6 @@ function rowHtml(row, filters = {}) {
     `<td data-label="Cost/pass" class="num">${costCell(row)}</td>`,
     `<td data-label="Signed share" class="num">${escapeHtml(formatPercent(row.verifiedShare))}</td>`,
     `<td data-label="Last run" class="num">${escapeHtml(formatDay(row.lastAt))}</td>`,
-    `<td data-label="Confidence"><span class="confidence confidence-${escapeHtml(row.confidence)}">${escapeHtml(row.confidence)}</span></td>`,
     '</tr>',
   ].join('');
 }
@@ -148,7 +149,7 @@ function legendHtml() {
     '<strong>Cost/pass</strong> is total cost divided by costed first-try passes; the number beside it is <strong>costed runs / all runs</strong>, its coverage. ',
     '<strong>n/a</strong> means no costed run, so there is no cost to divide. ',
     'A row under the minimum run count is <strong>provisional</strong> and always follows the table. ',
-    '<strong>Signed share</strong> is the share of the row\'s runs from a key that is verified; it is per key, not per person, and a shared install counts several people on one key. ',
+    '<strong>Signed share</strong> is the share of the row\'s runs from a key that is claimed; it is per key, not per person, and a shared install counts several people on one key. ',
     'An <strong>anomaly</strong> is a run whose duration or rework is outside the normal range; it still counts in the row. ',
     'Rows are split by <strong>effort</strong>, so one model can appear more than once. ',
     'Runs can attach a <strong>skill</strong>; each <a href="/skills">skill page</a> compares those runs with the same kind without it, with compliance and an interval.',
@@ -176,7 +177,6 @@ function tableHtml(rows, caption, sort = DEFAULT_SORT, filters = {}) {
     th('Cost/pass', 'num', 'costPerPass'),
     th('Signed share', 'num', 'verifiedShare'),
     th('Last run', 'num', 'lastAt'),
-    th('Confidence', '', 'confidence'),
     '</tr></thead>',
     '<tbody>',
     rows.map((row) => rowHtml(row, filters)).join(''),
@@ -198,11 +198,17 @@ function footerHtml(generatedAt, minRuns = DEFAULT_MIN_RUNS) {
   ].join('');
 }
 
+// A public empty state is a signpost, not a mood: it names the two share
+// commands that fill the page and links the repository that documents them.
 function emptyHtml(filtered) {
-  const message = filtered
-    ? 'No run matches these filters yet. Widen the effort or tool, or lower the minimum runs.'
-    : 'No run has been shared yet. The first signed upload creates its own key.';
-  return `<p class="empty">${escapeHtml(message)}</p>`;
+  if (filtered) {
+    return '<p class="empty">No run matches these filters yet. Widen the effort or tool, or lower the minimum runs. <a href="/leaderboard">Reset the filters</a>.</p>';
+  }
+  return [
+    '<p class="empty">No run has been shared yet. On a machine that runs roostr, ',
+    '<code>roostr share status</code> prints the key id, then <code>roostr share sync</code> uploads the runs. ',
+    '<a href="https://github.com/mandoworks/roostr" rel="noopener noreferrer">Setup in the repository</a>.</p>',
+  ].join('');
 }
 
 // A quiet, navigable error page. The API keeps JSON; only a browser GET reaches
@@ -229,16 +235,40 @@ function errorPage(title, message) {
 `;
 }
 
+// A handle filter is removable and named on the page, so the destination of a
+// contributor link shows the identity that was clicked instead of a bare tool.
+function handleChip(filters) {
+  if (!filters.handle) return '';
+  const removeHref = filterHref('/leaderboard', {
+    kind: filters.kind,
+    effort: filters.effort,
+    tool: filters.tool,
+    minRuns: filters.minRuns !== DEFAULT_MIN_RUNS ? filters.minRuns : null,
+  });
+  return `<p class="filter-chip">Handle <span class="handle">${escapeHtml(
+    filters.handle
+  )}</span> <a class="chip-remove" href="${removeHref}">Remove</a></p>`;
+}
+
+function handleHeading(filters) {
+  if (!filters.handle) return '';
+  return `<h2 class="handle-heading">Runs from handle <span class="handle">${escapeHtml(
+    filters.handle
+  )}</span></h2>`;
+}
+
 function renderPage({
   rows = [],
   provisional = [],
-  filters = { kind: null, effort: null, tool: null, minRuns: DEFAULT_MIN_RUNS },
+  filters = { kind: null, effort: null, tool: null, minRuns: DEFAULT_MIN_RUNS, handle: null },
   options = { efforts: [], tools: [], kinds: [] },
   sort = DEFAULT_SORT,
   generatedAt = new Date().toISOString(),
   signedIn = false,
 } = {}) {
-  const filtered = Boolean(filters.kind || filters.effort || filters.tool || filters.minRuns !== DEFAULT_MIN_RUNS);
+  const filtered = Boolean(
+    filters.kind || filters.effort || filters.tool || filters.handle || filters.minRuns !== DEFAULT_MIN_RUNS
+  );
   const body = rows.length ? tableHtml(rows, 'Ranked runs', sort, filters) : emptyHtml(filtered);
   const provisionalBlock = provisional.length
     ? [
@@ -278,11 +308,14 @@ ${filterSelect('tool', 'Tool', options.tools || [], filters.tool)}
     filters.minRuns
   )}">
 </label>
+${filters.handle ? `<input type="hidden" name="handle" value="${escapeHtml(filters.handle)}">` : ''}
 <button type="submit">Apply</button>
 <a class="reset" href="/user/">Reset</a>
 </form>
+${handleChip(filters)}
 <main id="main" tabindex="-1">
-${rows.length ? legendHtml() : ''}
+${rows.length || provisional.length ? legendHtml() : ''}
+${handleHeading(filters)}
 ${body}
 ${provisionalBlock}
 </main>
