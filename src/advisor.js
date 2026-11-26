@@ -11,6 +11,7 @@ const path = require('path');
 const config = require('./config');
 const crewfile = require('./crewfile');
 const evidence = require('./evidence');
+const router = require('./router');
 const stateDir = require('./state-dir');
 
 const EFFORT_RANK = { low: 1, medium: 2, high: 3, xhigh: 4, max: 4 };
@@ -135,14 +136,7 @@ function loadModelMap(p = null) {
 }
 
 function detectKind(task) {
-  if (!task || typeof task !== 'string') return 'feature';
-  for (const [kind, def] of Object.entries(ARCHETYPES)) {
-    if (kind === 'feature') continue;
-    for (const pat of def.patterns) {
-      if (pat.test(task)) return kind;
-    }
-  }
-  return 'feature';
+  return router.detectKind(task);
 }
 
 function passRate(entry) {
@@ -201,9 +195,7 @@ function communityModelStat(kind, model, opts = {}) {
 
 function findKindStats(summary, kind) {
   if (!summary || !summary.by_kind) return null;
-  if (summary.by_kind[kind]) return { kind, stats: summary.by_kind[kind] };
-  const k = Object.keys(summary.by_kind).find((sk) => sk.includes(kind) || kind.includes(sk));
-  return k && summary.by_kind[k] ? { kind: k, stats: summary.by_kind[k] } : null;
+  return summary.by_kind[kind] ? { kind, stats: summary.by_kind[kind] } : null;
 }
 
 function kindSettings(cfg, kind, crew = null) {

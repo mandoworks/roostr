@@ -44,7 +44,23 @@ test('advisor: detectKind categorizes task patterns accurately', () => {
   assert.equal(advisor.detectKind('build blender animation pipeline script'), 'tooling');
   assert.equal(advisor.detectKind('audit diff and security review'), 'review');
   assert.equal(advisor.detectKind('fix concurrency race condition in engine core'), 'complex');
+  assert.equal(advisor.detectKind('fix the race condition in the CSS build'), 'complex');
   assert.equal(advisor.detectKind('implement user authentication profile modal'), 'feature');
+});
+
+test('advisor: findKindStats uses exact kind match only without substring fallback', () => {
+  const summaryFile = path.join(tmpRoot, 'summary-exact-kind.json');
+  fs.writeFileSync(summaryFile, JSON.stringify({
+    by_kind: {
+      documentation: { count: 12, first_try_pass_rate: 95, best_model: 'other-model', by_effort: {}, by_model: {} },
+    },
+  }));
+  withEnv({ CREW_BOARD_SUMMARY: summaryFile, CREW_BOARD_MODELS: defaultModels }, () => {
+    const rec = advisor.recommend('update README and fix formatting typos');
+    assert.equal(rec.kind, 'docs');
+    assert.equal(rec.empirical, null);
+    assert.equal(rec.samples, 0);
+  });
 });
 
 test('advisor: every archetype returns its neutral tier and effort', () => {
