@@ -15,6 +15,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const ledger = require('./ledger');
+const evidence = require('./evidence');
 const state = require('./state');
 const stateDir = require('./state-dir');
 
@@ -37,7 +38,7 @@ function newStats() {
 }
 
 function firstTry(run) {
-  return run.outcome === 'pass' && (Number.isFinite(run.rework) ? run.rework : 0) === 0;
+  return evidence.isFirstTryPass(run);
 }
 
 function add(stats, run) {
@@ -219,12 +220,7 @@ function summarize(options = {}) {
   const entries = Array.isArray(options.entries) ? options.entries : ledger.readEntries();
   const cutoff = now - days * 24 * 60 * 60 * 1000;
 
-  const plugin = entries.filter((e) => e && isPluginEntry(e));
-  const global = entries.filter((e) => e && !isPluginEntry(e));
-  const rows = [
-    ...pluginRows(plugin, cutoff, onWarn),
-    ...globalRows(global, cutoff),
-  ];
+  const rows = evidence.rowsFromEntries(entries, { cutoff, onWarn });
 
   const kinds = new Map();
   const allEffort = new Map(EFFORTS.map((e) => [e, newStats()]));

@@ -16,6 +16,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const ledger = require('./ledger');
+const evidence = require('./evidence');
 const state = require('./state');
 
 const SCHEMA = 1;
@@ -80,43 +81,7 @@ function normalizeRow(entry) {
 // Plugin entries carry spawn and outcome rows joined by run id. Global lines
 // carry the whole finished run on one line. Both normalize into one row.
 function rowsFromEntries(entries, cutoff) {
-  const spawns = new Map();
-  const outcomes = new Map();
-  const globals = [];
-  for (const e of entries) {
-    if (!e || typeof e !== 'object' || Array.isArray(e)) continue;
-    if (e.event === 'spawn' && e.runId) {
-      spawns.set(e.runId, e);
-    } else if (e.event === 'outcome' && e.runId) {
-      if (!outcomes.has(e.runId)) outcomes.set(e.runId, e);
-    } else if (typeof e.outcome === 'string' && e.outcome) {
-      globals.push(e);
-    }
-  }
-
-  const rows = [];
-  for (const [runId, spawn] of spawns) {
-    const outcome = outcomes.get(runId);
-    if (!outcome) continue;
-    const at = Date.parse(spawn.at || '');
-    if (Number.isFinite(at) && at < cutoff) continue;
-    rows.push(normalizeRow({
-      kind: spawn.kind,
-      tool: spawn.tool || spawn.recommendedTool,
-      model: spawn.model,
-      effort: spawn.effort,
-      outcome: outcome.outcome,
-      rework: outcome.rework,
-      cost: outcome.cost,
-      durationMs: outcome.durationMs,
-    }));
-  }
-  for (const e of globals) {
-    const at = Date.parse(e.date || e.at || e.ts || '');
-    if (Number.isFinite(at) && at < cutoff) continue;
-    rows.push(normalizeRow(e));
-  }
-  return rows;
+  return evidence.rowsFromEntries(entries, { cutoff });
 }
 
 function buildArenaPayload(entries, opts = {}) {
@@ -146,7 +111,7 @@ function buildArenaPayload(entries, opts = {}) {
     }
     const b = buckets.get(key);
     b.runs++;
-    if (r.outcome === 'pass' && r.rework === 0) b.firstTryPasses++;
+    if (evidence.isFirstTryPass(r)) b.firstTryPasses++;
     b.reworkSum += Number.isFinite(r.rework) ? r.rework : 0;
     if (Number.isFinite(r.cost)) b.costUsdSum += r.cost;
     if (Number.isFinite(r.durationMs)) b.durationSecSum += r.durationMs / 1000;
