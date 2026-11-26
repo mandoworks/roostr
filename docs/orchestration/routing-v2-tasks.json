@@ -25,7 +25,7 @@
       "id": "pkg-tool-capabilities",
       "title": "Add per-CLI capability matrix and codex exec headless runner",
       "kind": "feature",
-      "status": "pending",
+      "status": "done",
       "tool": "agy",
       "model": "gemini-4-hydrogen-medium",
       "effort": "medium",
