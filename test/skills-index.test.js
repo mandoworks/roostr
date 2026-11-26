@@ -155,6 +155,18 @@ test('a skill over 8 KB is penalised against a smaller equal match', () => {
   assert.deepEqual(picks.map((p) => p.name), ['small', 'huge']);
 });
 
+test('a skill inside its imported maxBytes budget is not penalised', () => {
+  const index = {
+    skills: [
+      { name: 'big-budget', description: 'docs', tags: ['docs'], bytes: 12 * 1024, maxBytes: 16 * 1024, dir: '' },
+      { name: 'small', description: 'docs', tags: ['docs'], bytes: 500, dir: '' },
+    ],
+  };
+  const picks = skillsRecommend.recommend('docs', 'docs', { index, maxPerTask: 3 });
+  assert.deepEqual(picks.map((p) => p.name), ['small', 'big-budget']);
+  assert.equal(picks[0].score, picks[1].score);
+});
+
 test('recommend returns at most maxPerTask', () => {
   const index = { skills: [] };
   for (const name of ['a-one', 'b-two', 'c-three', 'd-four']) {

@@ -130,12 +130,59 @@ test('a SKILL.md over 8 KB is rejected', async () => {
   assert.equal(lib.queue().length, 0);
 });
 
+test('maxBytes raises the gate for one import and is recorded', async () => {
+  const { lib } = makeLibrary('size-raised');
+  const source = writeSkill(path.join(root, 'src-size-raised'), 'big-skill-raised', { body: 'x'.repeat(9000) });
+  const out = await lib.importSkill(source, { maxBytes: 32768 });
+  assert.equal(out.revision.maxBytes, 32768);
+  assert.ok(out.revision.bytes > 8192);
+  const size = out.revision.checks.find((c) => c.id === 'size');
+  assert.equal(size.ok, true);
+  assert.match(size.detail, /\/32768 bytes$/);
+});
+
+test('maxBytes above the hard cap is rejected', async () => {
+  const { lib } = makeLibrary('size-hard');
+  const source = writeSkill(path.join(root, 'src-size-hard'), 'huge-skill', { body: 'x'.repeat(9000) });
+  await assert.rejects(() => lib.importSkill(source, { maxBytes: 1000000 }), /hard limit/);
+});
+
 test('the same name from another source is a duplicate', async () => {
   const { lib } = makeLibrary('dup');
   const a = writeSkill(path.join(root, 'src-dup-a'), 'dup-skill');
   const b = writeSkill(path.join(root, 'src-dup-b'), 'dup-skill', { body: 'Other.\n' });
   await lib.importSkill(a);
   await assert.rejects(() => lib.importSkill(b), /already exists/);
+});
+
+test('a verified library revision wins over a live root of the same name', async () => {
+  const lib = makeHomeLibrary();
+  const src = writeSkill(path.join(root, 'src-lib-win'), 'lib-win', { body: 'library body\n' });
+  const out = await lib.importSkill(src, { actor: 'pio' });
+  lib.verify('lib-win', out.revision.hash, { actor: 'pio' });
+  const liveRoot = path.join(root, 'live-root-lib-win');
+  writeSkill(liveRoot, 'lib-win', { body: 'live body\n'.repeat(50) });
+  const built = skillsIndex.buildIndex({ config: { skills: { roots: [liveRoot] } }, warn: () => {} });
+  const row = built.skills.find((s) => s.name === 'lib-win');
+  assert.equal(row.bytes, fs.statSync(path.join(out.revision.path, 'SKILL.md')).size);
+  assert.equal(row.hash, out.revision.hash);
+});
+
+test('replace adds another source revision but keeps the old one active', async () => {
+  const { lib } = makeLibrary('replace');
+  const a = writeSkill(path.join(root, 'src-replace-a'), 'replace-skill');
+  const b = writeSkill(path.join(root, 'src-replace-b'), 'replace-skill', { body: 'Other.\n' });
+  const first = await lib.importSkill(a, { actor: 'pio' });
+  lib.verify('replace-skill', first.revision.hash, { actor: 'pio' });
+
+  const second = await lib.importSkill(b, { actor: 'pio', replace: true });
+  assert.notEqual(second.revision.hash, first.revision.hash);
+  assert.equal(second.skill.source, b);
+  assert.equal(second.revision.state, 'unverified');
+  assert.equal(lib.list().find((s) => s.name === 'replace-skill').active.hash, first.revision.hash);
+
+  lib.verify('replace-skill', second.revision.hash, { actor: 'pio' });
+  assert.equal(lib.list().find((s) => s.name === 'replace-skill').active.hash, second.revision.hash);
 });
 
 test('a symlink escaping the skill directory is rejected', async () => {
