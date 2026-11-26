@@ -52,7 +52,7 @@ Rejected: a stolen session alone should not bless a swapped file. CLI-only remov
 
 ### L7. Mechanical gate only
 
-Decision: front matter, unique name, 8 KB budget, hash recorded; the reviewer reads the diff. No pretending to judge content.
+Decision: front matter, unique name, an 8 KB default budget, hash recorded; the reviewer reads the diff. No pretending to judge content. A known large skill can raise its own budget with `roostr skills import ... --max-bytes <n>` (64 KB hard cap). The budget is recorded on the revision, and the recommender uses it instead of the 8 KB default. `--replace` lets an explicit import add a revision from a new source; the old verified revision stays active until the new one is verified.
 
 Rejected: link and snippet scanning blocks legitimate references. No gate lets a malformed file through.
 
@@ -83,7 +83,7 @@ Library list with review state, revision diff, checks, source, size, hash and us
 
 - A verified skill can still be subtly wrong; review is judgment, not proof.
 - Trusted sources reduce friction and raise the chance of a bad import starting verified.
-- A large skill costs context on every attached run; the 8 KB gate is a crude proxy.
+- A large skill costs context on every attached run; the 8 KB default is a crude proxy, so raise it per skill only on review.
 - The leaderboard is observational; a skill may correlate with easier tasks.
 
 ## Deferred
