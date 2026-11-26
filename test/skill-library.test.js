@@ -337,4 +337,25 @@ test('skills index and recommend subcommands forward full argv', () => {
   const recJson = JSON.parse(out);
   assert.equal(recJson.kind, 'tooling');
   assert.ok(Array.isArray(recJson.skills));
+
+  out = '';
+  err = '';
+  const lintCode = skillLibrary.main(['lint', '--json'], io);
+  assert.ok(lintCode === 0 || lintCode === 1);
+  const lintJson = JSON.parse(out);
+  assert.equal(typeof lintJson.skills, 'number');
+  assert.ok(Array.isArray(lintJson.warnings));
+  assert.ok(Array.isArray(lintJson.errors));
+});
+
+test('skillLiftStats aggregates runId compliance entries', () => {
+  const lib = skillLibrary.defaultLibrary;
+  const stats = lib.skillLiftStats([
+    { runId: 'run-1', name: 'alpha', read: true },
+    { runId: 'run-2', name: 'alpha', read: false },
+    { runId: 'run-2', name: 'alpha', read: true },
+  ]);
+  assert.equal(stats.alpha.runs, 2);
+  assert.equal(stats.alpha.reads, 2);
+  assert.deepEqual(stats.alpha.runIds, ['run-1', 'run-2']);
 });

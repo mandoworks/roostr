@@ -586,6 +586,24 @@ function createLibrary(options = {}) {
     return row;
   }
 
+  function skillLiftStats(entries = readCompliance()) {
+    const latest = new Map();
+    for (const entry of entries || []) {
+      if (!entry || !entry.name) continue;
+      latest.set(`${entry.runId || ''}\u0000${entry.name}`, entry);
+    }
+    const stats = {};
+    for (const entry of latest.values()) {
+      const row = stats[entry.name] || { runs: 0, reads: 0, readRate: 0, runIds: [] };
+      row.runs += 1;
+      if (entry.read) row.reads += 1;
+      if (entry.runId && !row.runIds.includes(entry.runId)) row.runIds.push(entry.runId);
+      row.readRate = row.runs ? Math.round((row.reads / row.runs) * 1000) / 1000 : 0;
+      stats[entry.name] = row;
+    }
+    return stats;
+  }
+
   function complianceSummary() {
     const latest = new Map();
     for (const entry of readCompliance()) {
@@ -881,6 +899,7 @@ function createLibrary(options = {}) {
     parseImportSpec,
     list: listSkills,
     recordCompliance,
+    skillLiftStats,
     complianceSummary,
     queue,
     verify,
@@ -1036,6 +1055,7 @@ function main(argv = [], deps = {}) {
   const { flags, positional } = pair(argv.slice(1));
   if (sub === 'index') return require('./skills-index').main(argv, deps);
   if (sub === 'recommend') return require('./skills-index').main(argv, deps);
+  if (sub === 'lint') return require('./skills-index').main(argv, deps);
   try {
     if (sub === 'import') {
       const value = lib.importSkill(positional[0], {

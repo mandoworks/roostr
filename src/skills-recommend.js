@@ -7,6 +7,13 @@
 
 const skillsIndex = require('./skills-index');
 const config = require('./config');
+const evidence = require('./evidence');
+const skillLibrary = require('./skill-library');
+
+const SKILLS_MAX = 5;
+const DEFAULT_BYTE_BUDGET = 16384;
+const LIFT_MIN_RUNS = 5;
+const LIFT_WEIGHT = 10;
 
 const STOPWORDS = new Set([
   'the', 'and', 'for', 'with', 'you', 'your', 'that', 'this', 'from', 'into', 'are', 'was', 'were',
@@ -31,9 +38,31 @@ function tagTerms(skill) {
   return new Set((skill.tags || []).flatMap((t) => [...tokens(t)]));
 }
 
-function scoreSkill(skill, taskTokens, kindToken) {
+function normalizePath(p) {
+  return String(p || '').replace(/\\/g, '/').replace(/^\.\//, '').trim();
+}
+
+function matchesPath(filePath, pattern) {
+  const f = normalizePath(filePath);
+  const p = normalizePath(pattern);
+  if (!f || !p) return false;
+  if (p.includes('*') || p.includes('?')) {
+    const escaped = p
+      .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+      .replace(/\*\*/g, '\u0000')
+      .replace(/\*/g, '[^/]*')
+      .replace(/\?/g, '[^/]')
+      .replace(/\u0000/g, '.*');
+    return new RegExp(`^${escaped}$`).test(f);
+  }
+  if (p.endsWith('/')) return f.startsWith(p);
+  return f === p || f.startsWith(`${p}/`);
+}
+
+function scoreSkill(skill, taskTokens, kindToken, owns = []) {
   const tags = tagTerms(skill);
   const desc = tokens(skill.description);
+  const skillPaths = Array.isArray(skill.paths) ? skill.paths : [];
   const reasons = [];
   let score = 0;
   for (const term of taskTokens) {
@@ -54,9 +83,57 @@ function scoreSkill(skill, taskTokens, kindToken) {
       reasons.push(`kind:${kindToken}`);
     }
   }
+  for (const own of owns) {
+    const matched = skillPaths.find((pat) => matchesPath(own, pat));
+    if (matched) {
+      score += 3;
+      reasons.push(`path:${matched}`);
+    }
+  }
   const budget = Number.isInteger(skill.maxBytes) && skill.maxBytes > 0 ? skill.maxBytes : BYTE_LIMIT;
   if (skill.bytes > budget) score -= Math.ceil((skill.bytes - budget) / 2048);
   return { score, reasons };
+}
+
+function buildRunSkillMap(complianceEntries) {
+  const map = new Map();
+  for (const entry of complianceEntries || []) {
+    if (!entry || !entry.runId || !entry.name) continue;
+    let set = map.get(entry.runId);
+    if (!set) {
+      set = new Set();
+      map.set(entry.runId, set);
+    }
+    set.add(entry.name);
+  }
+  return map;
+}
+
+function computeSkillLift(skillName, kind, evidenceRows, runSkillMap) {
+  if (!Array.isArray(evidenceRows) || !evidenceRows.length) return null;
+  let loadedTotal = 0;
+  let loadedPass = 0;
+  let notLoadedTotal = 0;
+  let notLoadedPass = 0;
+  for (const row of evidenceRows) {
+    if (!row || typeof row !== 'object') continue;
+    if (kind && row.kind && row.kind !== kind) continue;
+    const rowSkills = Array.isArray(row.skills)
+      ? row.skills
+      : (row.runId && runSkillMap.has(row.runId) ? [...runSkillMap.get(row.runId)] : []);
+    const hasSkill = rowSkills.includes(skillName);
+    const passed = evidence.isFirstTryPass(row);
+    if (hasSkill) {
+      loadedTotal += 1;
+      if (passed) loadedPass += 1;
+    } else {
+      notLoadedTotal += 1;
+      if (passed) notLoadedPass += 1;
+    }
+  }
+  if (loadedTotal < LIFT_MIN_RUNS || notLoadedTotal === 0) return null;
+  const lift = (loadedPass / loadedTotal) - (notLoadedPass / notLoadedTotal);
+  return { lift, n: loadedTotal };
 }
 
 function recommend(task, kind, options = {}) {
@@ -66,12 +143,44 @@ function recommend(task, kind, options = {}) {
   const limit = Number.isInteger(options.maxPerTask)
     ? options.maxPerTask
     : (cfg && cfg.skills && Number.isInteger(cfg.skills.maxPerTask) ? cfg.skills.maxPerTask : 3);
+  const cap = Math.max(0, Math.min(SKILLS_MAX, limit));
+  if (cap === 0) return [];
+  const byteBudget = Number.isInteger(options.maxBytes) && options.maxBytes > 0
+    ? options.maxBytes
+    : (cfg && cfg.skills && Number.isInteger(cfg.skills.maxBytes) && cfg.skills.maxBytes > 0
+      ? cfg.skills.maxBytes
+      : DEFAULT_BYTE_BUDGET);
+  const owns = Array.isArray(options.owns) ? options.owns : (options.owns ? [options.owns] : []);
   const kindToken = tokens(kind).values().next().value || '';
   const taskTokens = tokens(task);
+  let evidenceRows = options.evidenceRows;
+  if (evidenceRows === undefined) {
+    try {
+      evidenceRows = evidence.loadRows();
+    } catch {
+      evidenceRows = [];
+    }
+  }
+  let complianceEntries = options.complianceEntries;
+  if (complianceEntries === undefined) {
+    try {
+      complianceEntries = skillLibrary.defaultLibrary.readCompliance();
+    } catch {
+      complianceEntries = [];
+    }
+  }
+  const runSkillMap = buildRunSkillMap(complianceEntries);
   const scored = [];
   for (const skill of index.skills) {
-    const { score, reasons } = scoreSkill(skill, taskTokens, kindToken);
-    if (score <= 0) continue;
+    const { score: baseScore, reasons } = scoreSkill(skill, taskTokens, kindToken, owns);
+    if (baseScore <= 0) continue;
+    let score = baseScore;
+    const liftInfo = computeSkillLift(skill.name, kind, evidenceRows, runSkillMap);
+    if (liftInfo) {
+      score += LIFT_WEIGHT * liftInfo.lift;
+      const pct = Math.round(liftInfo.lift * 100);
+      reasons.push(`lift:${pct >= 0 ? '+' : ''}${pct}%(n=${liftInfo.n})`);
+    }
     scored.push({
       name: skill.name,
       hash: skill.hash || null,
@@ -82,7 +191,15 @@ function recommend(task, kind, options = {}) {
     });
   }
   scored.sort((a, b) => b.score - a.score || a.bytes - b.bytes || a.name.localeCompare(b.name));
-  return scored.slice(0, Math.max(1, Math.min(3, limit)));
+  const picked = [];
+  let totalBytes = 0;
+  for (const item of scored) {
+    if (picked.length >= cap) break;
+    if (totalBytes + item.bytes > byteBudget) continue;
+    picked.push(item);
+    totalBytes += item.bytes;
+  }
+  return picked;
 }
 
 function flagValue(args, name) {
@@ -118,4 +235,4 @@ function main(argv = [], deps = {}) {
   return 0;
 }
 
-module.exports = { STOPWORDS, BYTE_LIMIT, USAGE, tokens, recommend, main };
+module.exports = { STOPWORDS, BYTE_LIMIT, SKILLS_MAX, DEFAULT_BYTE_BUDGET, USAGE, tokens, recommend, main };

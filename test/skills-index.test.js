@@ -295,3 +295,84 @@ test('skills index and list commands print counts and rows', () => {
   assert.equal(skillsIndex.main(['recommend', '--task', 'write docs', '--kind', 'docs', '--json'], { stdout: recommended.stdout, stderr: recommended.stderr }), 0);
   assert.equal(JSON.parse(recommended.text).skills[0].name, 'docs-writer');
 });
+
+test('parseFrontMatter supports inline, bracketed, and multiline YAML lists for tags and paths', () => {
+  const inline = skillsIndex.parseFrontMatter('---\nname: a\ndescription: desc\ntags: foo, bar\npaths: src/, test/\n---\n');
+  assert.deepEqual(inline.tags, ['foo', 'bar']);
+  assert.deepEqual(inline.paths, ['src/', 'test/']);
+
+  const bracketed = skillsIndex.parseFrontMatter('---\nname: b\ndescription: desc\ntags: [Alpha, Beta]\npaths: [src/*.js]\n---\n');
+  assert.deepEqual(bracketed.tags, ['alpha', 'beta']);
+  assert.deepEqual(bracketed.paths, ['src/*.js']);
+
+  const multiline = skillsIndex.parseFrontMatter('---\nname: c\ndescription: desc\ntags:\n  - One\n  - Two\npaths:\n  - docs/\n  - src/skills-*\n---\n');
+  assert.deepEqual(multiline.tags, ['one', 'two']);
+  assert.deepEqual(multiline.paths, ['docs/', 'src/skills-*']);
+});
+
+test('lintSkills reports missing tags, oversized skills, and invalid front matter', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'roostr-lint-'));
+  fs.mkdirSync(path.join(root, 'no-tags'));
+  fs.writeFileSync(path.join(root, 'no-tags', 'SKILL.md'), '---\nname: no-tags\ndescription: ok\n---\n');
+  fs.mkdirSync(path.join(root, 'big'));
+  fs.writeFileSync(path.join(root, 'big', 'SKILL.md'), `---\nname: big\ndescription: ok\ntags: [a]\n---\n${'x'.repeat(9000)}`);
+  fs.mkdirSync(path.join(root, 'broken'));
+  fs.writeFileSync(path.join(root, 'broken', 'SKILL.md'), 'not front matter');
+
+  const res = skillsIndex.lintSkills({ roots: [root] });
+  assert.equal(res.ok, false);
+  assert.equal(res.errors.length, 1);
+  assert.equal(res.errors[0].code, 'invalid_front_matter');
+  assert.ok(res.warnings.some((w) => w.skill === 'no-tags' && w.code === 'missing_tags'));
+  assert.ok(res.warnings.some((w) => w.skill === 'big' && w.code === 'oversized'));
+});
+
+test('recommend respects maxPerTask 0, owns path matching, byte budget, and learned lift', () => {
+  assert.equal(skillsRecommend.SKILLS_MAX, 5);
+  assert.equal(skillsRecommend.DEFAULT_BYTE_BUDGET, 16384);
+
+  const index = {
+    generatedAt: new Date().toISOString(),
+    skills: [
+      { name: 'router-skill', description: 'general helper', tags: ['routing'], paths: ['src/skills-*'], bytes: 4000, root: '/tmp' },
+      { name: 'heavy-skill', description: 'routing helper', tags: ['routing'], paths: [], bytes: 14000, root: '/tmp' },
+      { name: 'light-skill', description: 'routing helper', tags: ['routing'], paths: [], bytes: 2000, root: '/tmp' },
+    ],
+  };
+
+  assert.deepEqual(skillsRecommend.recommend('routing', 'code', { index, maxPerTask: 0 }), []);
+
+  const byOwns = skillsRecommend.recommend('general task', 'code', {
+    index,
+    owns: ['src/skills-index.js'],
+    evidenceRows: [],
+  });
+  assert.equal(byOwns[0].name, 'router-skill');
+  assert.match(byOwns[0].reason, /path:src\/skills-\*/);
+
+  const budgeted = skillsRecommend.recommend('routing', 'code', {
+    index,
+    maxPerTask: 3,
+    maxBytes: 7000,
+    evidenceRows: [],
+  });
+  assert.ok(budgeted.every((s) => s.name !== 'heavy-skill'));
+  assert.ok(budgeted.reduce((sum, s) => sum + s.bytes, 0) <= 7000);
+
+  const evidenceRows = [
+    { runId: 'r1', kind: 'code', outcome: 'pass', rework: 0, skills: ['light-skill'] },
+    { runId: 'r2', kind: 'code', outcome: 'pass', rework: 0, skills: ['light-skill'] },
+    { runId: 'r3', kind: 'code', outcome: 'pass', rework: 0, skills: ['light-skill'] },
+    { runId: 'r4', kind: 'code', outcome: 'pass', rework: 0, skills: ['light-skill'] },
+    { runId: 'r5', kind: 'code', outcome: 'pass', rework: 0, skills: ['light-skill'] },
+    { runId: 'r6', kind: 'code', outcome: 'fail', rework: 1, skills: [] },
+  ];
+  const lifted = skillsRecommend.recommend('routing', 'code', {
+    index,
+    maxPerTask: 3,
+    evidenceRows,
+  });
+  const light = lifted.find((s) => s.name === 'light-skill');
+  assert.ok(light);
+  assert.match(light.reason, /lift:\+100%\(n=5\)/);
+});
