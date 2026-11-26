@@ -363,9 +363,10 @@ function buildTree(rows, { headName = null, headNames = [] } = {}) {
   return top;
 }
 
-// A single-orchestrator install starts open; two or more start folded.
+// Workers are the point of the board, so orchestrators start open. Folding is
+// an explicit choice; starting folded hid every task, model and context row.
 function treeOpenDefault(orchestrators) {
-  return (orchestrators || []).length <= 1;
+  return true;
 }
 
 function treeIsOpen(model, id, treeOpen) {
@@ -639,7 +640,15 @@ function buildModel({
     // contain a slash (a prompt with a file reference) stays a one-line label.
     r.taskPath = isPathLike(r.task) && !/\s/.test(r.task.trim()) ? r.task : null;
   }
-  const orchestrators = buildTree(visibleRows, { headName, headNames });
+  // Test-registration leftovers and finished leads with no workers are noise,
+  // not live sections. Keep real leads even when they have no workers yet.
+  const isDeadLead = (node) => {
+    if (!node || (node.children || []).length > 0) return false;
+    if (/^auto-orch-/.test(String(node.id || ''))) return true;
+    const status = node.row && node.row.status;
+    return Boolean(node.row && (status === 'done' || status === 'failed') && node.row.archived !== true && !showArchived);
+  };
+  const orchestrators = buildTree(visibleRows, { headName, headNames }).filter((node) => !isDeadLead(node));
 
   const crewChecks = [];
   for (const crew of crews.values()) {

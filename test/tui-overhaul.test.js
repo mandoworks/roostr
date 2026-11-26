@@ -59,17 +59,16 @@ test('tree: only orchestrators are top level and children count blocked/failed',
   assert.equal(board.orchestratorSummary(m.orchestrators[1]), '1 worker');
 });
 
-test('tree: two orchestrators start folded and expand on request', () => {
+test('tree: orchestrators start open and a click folds one', () => {
   const m = treeModel();
   ui.setColor(false);
-  const folded = board.render(m, { width: 200 }).split('\n');
-  assert.ok(!folded.some((l) => l.includes('worker-1')));
-  assert.ok(folded.some((l) => /^▸ .*lead-a/.test(l)));
-  const open = new Map([['orch-1', true], ['orch-2', true]]);
+  const openDefault = board.render(m, { width: 200 }).split('\n');
+  assert.ok(openDefault.some((l) => l.includes('worker-1')));
+  assert.ok(openDefault.some((l) => /^▾ .*lead-a/.test(l)));
   const hits = [];
-  const out = board.render(m, { width: 200, treeOpen: open, hits }).split('\n');
-  assert.ok(out.some((l) => l.includes('worker-1')));
-  assert.ok(out.some((l) => l.includes('worker-4')));
+  const closed = board.render(m, { width: 200, treeOpen: new Map([['orch-1', false]]), hits }).split('\n');
+  assert.ok(!closed.some((l) => l.includes('worker-1')));
+  assert.ok(closed.some((l) => /^▸ .*lead-a/.test(l)));
   assert.ok(hits.some((h) => h.action === 'fold-tree' && h.treeId === 'orch-1'));
 });
 

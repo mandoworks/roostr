@@ -840,13 +840,8 @@ function render(model, {
           if (!cell || cell.text === '?' || cell.text === '-') return '';
           return ui.cell(cell.text, col.w, cell.paint, col.right);
         };
-        const st = seg('state');
-        const orchName = (r && r.owner) || e.node.name;
-        let orchLine = `${mark}${st ? `${st} ` : ''}🐓 ${bold(C.title(orchName))} 🐓  ${summaryCell}`;
-        for (const key of ['agent', 'effort', 'ram', 'cost']) {
-          const next = seg(key);
-          if (next && ui.strWidth(orchLine) + ui.strWidth(next) + 1 <= width) orchLine += ` ${next}`;
-        }
+        const orchName = (r && r.owner) || e.node.name || '';
+        const orchLine = `${mark}🐓 ${bold(C.title(orchName))} 🐓  ${summaryCell}`;
         lines.push(bgLine(ui.clip(orchLine, width), bg, width));
         return;
       }
