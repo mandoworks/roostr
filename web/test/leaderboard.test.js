@@ -46,6 +46,16 @@ test('a zero-pass row has no cost per pass', () => {
   assert.equal(row.confidence, 'high');
 });
 
+test('k-anonymity withholds buckets with fewer than 5 installs when install_count is provided', () => {
+  const { rows, provisional } = rank([
+    raw({ model: 'small-installs', install_count: 4, runs: 50 }),
+    raw({ model: 'exact-threshold', install_count: 5, runs: 40 }),
+    raw({ model: 'omitted-count', runs: 30 }),
+  ]);
+  assert.deepEqual(rows.map((r) => r.model).sort(), ['exact-threshold', 'omitted-count']);
+  assert.deepEqual(provisional, []);
+});
+
 test('confidence thresholds match the local stats', () => {
   assert.equal(confidenceFor(0), 'low');
   assert.equal(confidenceFor(2), 'low');

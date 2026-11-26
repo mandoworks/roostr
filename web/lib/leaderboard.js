@@ -7,6 +7,7 @@
 const { wilsonInterval } = require('./patterns');
 
 const DEFAULT_MIN_RUNS = 20;
+const DEFAULT_MIN_INSTALLS = 5;
 const MAX_MIN_RUNS = 1000000;
 
 // Same thresholds as the local model stats, so a confidence label means the
@@ -138,8 +139,11 @@ function compareRows(a, b) {
 
 // Provisional rows carry too few runs; they always render after the ranked
 // table, never inside it, whatever their pass rate says.
-function rank(rawRows, { minRuns = DEFAULT_MIN_RUNS, folds = [] } = {}) {
-  const combined = combineWithFolds(rawRows, folds);
+function rank(rawRows, { minRuns = DEFAULT_MIN_RUNS, minInstalls = DEFAULT_MIN_INSTALLS, folds = [] } = {}) {
+  const eligible = (rawRows || []).filter((raw) => (
+    raw.install_count === undefined || raw.install_count === null || int(raw.install_count) >= minInstalls
+  ));
+  const combined = combineWithFolds(eligible, folds);
   const rows = combined.map((raw) => buildRow(raw, minRuns));
   const ranked = rows.filter((row) => !row.provisional).sort(compareRows);
   const provisional = rows.filter((row) => row.provisional).sort(compareRows);
@@ -174,6 +178,7 @@ function parseFilters(searchParams) {
 
 module.exports = {
   DEFAULT_MIN_RUNS,
+  DEFAULT_MIN_INSTALLS,
   MAX_MIN_RUNS,
   confidenceFor,
   buildRow,

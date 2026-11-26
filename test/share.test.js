@@ -119,14 +119,14 @@ after(() => {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 });
 
-test('share: envelope joins spawn and outcome, hashes the task and carries only the title prefix', () => {
+test('share: envelope joins spawn and outcome, hashes the task and omits taskLabel by default', () => {
   const spawn = run('fix the login timeout in secret-repo');
   const outcome = end(spawn, { rework: 2 });
   const envl = share.envelopeFor(spawn, outcome, { host: 'test-host' });
 
   assert.deepEqual(Object.keys(envl), [
     'schema', 'id', 'at', 'host', 'tool', 'model', 'effort', 'kind',
-    'outcome', 'rework', 'durationMs', 'costUsd', 'costSource', 'taskHash', 'taskLabel', 'skills', 'source',
+    'outcome', 'rework', 'durationMs', 'costUsd', 'costSource', 'taskHash', 'skills', 'source',
   ]);
   assert.equal(envl.schema, 1);
   assert.equal(envl.id, spawn.runId);
@@ -142,11 +142,15 @@ test('share: envelope joins spawn and outcome, hashes the task and carries only 
   assert.equal(envl.taskHash, crypto.createHash('sha256').update('fix the login timeout in secret-repo').digest('hex'));
   assert.equal('tokens' in envl, false);
   assert.match(envl.source, /^roostr\//);
-  assert.equal(envl.taskLabel, 'fix the login timeout in secret-repo');
+  assert.equal('taskLabel' in envl, false);
   assert.equal(Object.prototype.hasOwnProperty.call(envl, 'task'), false);
   const raw = JSON.stringify(envl);
   assert.equal(raw.includes('w1:p1'), false);
   assert.equal(raw.includes('"task"'), false);
+
+  const optedIn = share.envelopeFor(spawn, outcome, { host: 'test-host', labels: true, secret: 'k-secret' });
+  assert.equal(optedIn.taskLabel, 'fix the login timeout in secret-repo');
+  assert.equal(optedIn.taskHash, crypto.createHmac('sha256', 'k-secret').update('fix the login timeout in secret-repo').digest('hex'));
 });
 
 test('share: envelope carries only skill name, hash and read, and drops malformed entries', () => {
@@ -166,10 +170,10 @@ test('share: envelope carries only skill name, hash and read, and drops malforme
   assert.equal(raw.includes('bytes'), false);
 });
 
-test('share: config defaults on and ROOSTR_SHARE=off wins over the stored mode', () => {
-  assert.deepEqual(config.defaultConfig().share, { mode: 'on', url: 'https://roostr.mando.works', taskLabels: true });
+test('share: config defaults off and ROOSTR_SHARE=off wins over the stored mode', () => {
+  assert.deepEqual(config.defaultConfig().share, { mode: 'off', url: 'https://roostr.mando.works', taskLabels: false });
   const parsed = config.normalize({ share: { mode: 'off', url: 'https://example.test/' } });
-  assert.deepEqual(parsed.config.share, { mode: 'off', url: 'https://example.test', taskLabels: true });
+  assert.deepEqual(parsed.config.share, { mode: 'off', url: 'https://example.test', taskLabels: false });
 
   config.saveConfig({ ...config.defaultConfig(), share: { mode: 'on', url: 'https://roostr.mando.works' } });
   assert.equal(config.loadConfig().config.share.mode, 'on');
@@ -419,4 +423,30 @@ test('share: status without a key does not mint one', () => {
   assert.equal(payload.private, 0);
   assert.equal(payload.pending, 1);
   assert.equal(payload.lastError, null);
+});
+
+test('share: enable rotates legacy key (secret === id) and prints sample anonymized envelope', async () => {
+  const keyFile = share.keyPath();
+  const legacyId = '11111111-1111-4111-8111-111111111111';
+  fs.mkdirSync(path.dirname(keyFile), { recursive: true });
+  fs.writeFileSync(keyFile, JSON.stringify({ id: legacyId, secret: legacyId, createdAt: '2026-01-01T00:00:00.000Z' }));
+
+  const out = [];
+  const err = [];
+  const code = await share.main(['enable'], {
+    stdout: { write: (s) => out.push(s) },
+    stderr: { write: (s) => err.push(s) },
+  });
+  assert.equal(code, 0);
+  assert.deepEqual(err, []);
+  const text = out.join('');
+  assert.match(text, /share: on/);
+  assert.match(text, /rotated legacy key secret/);
+  assert.match(text, /sample envelope:/);
+  assert.equal(text.includes('"taskLabel"'), false);
+
+  const updated = share.loadKey({ create: false }).key;
+  assert.equal(updated.id, legacyId);
+  assert.notEqual(updated.secret, legacyId);
+  assert.match(updated.secret, /^[0-9a-f]{64}$/);
 });
