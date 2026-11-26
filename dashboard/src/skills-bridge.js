@@ -6,7 +6,11 @@
 // The library logic lives in src/skill-library.js so the CLI and TUI share one
 // source of truth. This file only maps request and response shapes.
 
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const skillLibrary = require('../../src/skill-library');
+const skillsIndex = require('../../src/skills-index');
 
 const BASE = '/agents/api/skills';
 
@@ -79,6 +83,91 @@ function createSkillsBridge(deps = {}) {
           state: out.skill.state,
           existing: Boolean(out.existing),
         });
+      }
+
+      if (urlPath === '/scan') {
+        const rawDir = String((body && body.dir) || '').trim();
+        if (!rawDir) return { status: 400, body: { error: 'directory path is required' } };
+        const expanded = rawDir === '~'
+          ? os.homedir()
+          : rawDir.startsWith('~/')
+            ? path.join(os.homedir(), rawDir.slice(2))
+            : rawDir;
+        const resolvedDir = path.resolve(expanded);
+        let stat;
+        try {
+          stat = fs.statSync(resolvedDir);
+        } catch {
+          return { status: 400, body: { error: 'directory not found' } };
+        }
+        if (!stat.isDirectory()) return { status: 400, body: { error: 'directory not found' } };
+
+        const existingMap = new Map(lib.list().map((s) => [s.name, s]));
+        const candidates = [];
+        if (fs.existsSync(path.join(resolvedDir, 'SKILL.md'))) {
+          candidates.push(resolvedDir);
+        }
+        for (const entry of fs.readdirSync(resolvedDir, { withFileTypes: true })) {
+          if (entry.name.startsWith('.')) continue;
+          const sub = path.join(resolvedDir, entry.name);
+          if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+          try {
+            if (!fs.statSync(sub).isDirectory()) continue;
+          } catch {
+            continue;
+          }
+          if (fs.existsSync(path.join(sub, 'SKILL.md'))) candidates.push(sub);
+        }
+
+        const byName = new Map();
+        for (const candidateDir of candidates) {
+          const skillMd = path.join(candidateDir, 'SKILL.md');
+          let source;
+          let bytes = 0;
+          try {
+            bytes = fs.statSync(skillMd).size;
+            source = fs.readFileSync(skillMd, 'utf8');
+          } catch {
+            continue;
+          }
+          const front = skillsIndex.parseFrontMatter(source);
+          if (!front || byName.has(front.name)) continue;
+          const existing = existingMap.get(front.name);
+          byName.set(front.name, {
+            name: front.name,
+            description: front.description,
+            tags: front.tags,
+            bytes,
+            path: candidateDir,
+            imported: Boolean(existing),
+            state: existing ? existing.state : null,
+          });
+        }
+        const items = [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
+        return ok({ dir: resolvedDir, items });
+      }
+
+      if (urlPath === '/import-batch') {
+        const paths = Array.isArray(body && body.paths) ? body.paths : [];
+        if (!paths.length) return { status: 400, body: { error: 'no skills selected' } };
+        if (paths.length > 100) return { status: 400, body: { error: 'at most 100 skills per batch' } };
+        const actor = actorOf(session);
+        const imported = [];
+        const errors = [];
+        for (const p of paths) {
+          try {
+            const out = await lib.importSkill(p, { actor });
+            imported.push({
+              name: out.skill.name,
+              hash: out.revision.hash,
+              state: out.skill.state,
+              existing: Boolean(out.existing),
+            });
+          } catch (err) {
+            errors.push({ path: String(p || ''), error: (err && err.message) || 'import failed' });
+          }
+        }
+        return ok({ imported, errors });
       }
 
       if (urlPath === '/verify') {

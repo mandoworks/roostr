@@ -350,6 +350,11 @@
       <button id="skills-bulk-btn" type="button" class="small">Verify ticked</button>
       <span id="skills-status" class="muted" role="status" aria-live="polite"></span>
     </form>
+    <form id="skills-scan-form" class="orch-toolbar skills-toolbar">
+      <input id="skills-scan-dir" type="text" maxlength="2000" placeholder="Directory of skills to scan (e.g. ~/skills)" aria-label="Skills directory to scan">
+      <button id="skills-scan-btn" type="submit" class="small">Scan folder</button>
+    </form>
+    <div id="skills-scan-results" class="orchestration-content" hidden></div>
     <div id="skills-content" class="orchestration-content">
       <span class="muted">Expand to load the skill library.</span>
     </div>

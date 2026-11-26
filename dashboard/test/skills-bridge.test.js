@@ -149,4 +149,66 @@ describe('skills bridge', () => {
     assert.equal(enabled.body.state, 'verified');
     fs.rmSync(base, { recursive: true, force: true });
   });
+
+  it('scans a directory and batch imports selected skills', async () => {
+    const base = tmp();
+    const stateDir = path.join(base, 'state');
+    const scanRoot = path.join(base, 'scan-root');
+    const skillA = writeSkill(scanRoot, 'alpha-skill');
+    const skillB = writeSkill(scanRoot, 'beta-skill');
+    fs.mkdirSync(path.join(scanRoot, 'not-a-skill'), { recursive: true });
+    fs.mkdirSync(path.join(scanRoot, '.hidden-skill'), { recursive: true });
+    fs.writeFileSync(path.join(scanRoot, '.hidden-skill', 'SKILL.md'), '---\nname: hidden\ndescription: Hidden.\n---\n');
+
+    const bridge = createSkillsBridge({ roostrStateDir: stateDir });
+    const session = { label: 'pio' };
+
+    const missing = await bridge.handle({
+      method: 'POST',
+      pathname: '/agents/api/skills/scan',
+      body: { dir: path.join(base, 'missing-dir') },
+      session,
+    });
+    assert.equal(missing.status, 400);
+
+    const scanned = await bridge.handle({
+      method: 'POST',
+      pathname: '/agents/api/skills/scan',
+      body: { dir: scanRoot },
+      session,
+    });
+    assert.equal(scanned.status, 200);
+    assert.equal(scanned.body.items.length, 2);
+    assert.deepEqual(scanned.body.items.map((i) => i.name), ['alpha-skill', 'beta-skill']);
+    assert.equal(scanned.body.items[0].imported, false);
+
+    const emptyBatch = await bridge.handle({
+      method: 'POST',
+      pathname: '/agents/api/skills/import-batch',
+      body: { paths: [] },
+      session,
+    });
+    assert.equal(emptyBatch.status, 400);
+
+    const batch = await bridge.handle({
+      method: 'POST',
+      pathname: '/agents/api/skills/import-batch',
+      body: { paths: [skillA, skillB, path.join(base, 'nonexistent')] },
+      session,
+    });
+    assert.equal(batch.status, 200);
+    assert.equal(batch.body.imported.length, 2);
+    assert.equal(batch.body.errors.length, 1);
+
+    const rescan = await bridge.handle({
+      method: 'POST',
+      pathname: '/agents/api/skills/scan',
+      body: { dir: scanRoot },
+      session,
+    });
+    assert.equal(rescan.status, 200);
+    assert.equal(rescan.body.items[0].imported, true);
+    assert.equal(rescan.body.items[1].imported, true);
+    fs.rmSync(base, { recursive: true, force: true });
+  });
 });

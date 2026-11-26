@@ -270,3 +270,24 @@ test('a changed supporting file is a new unverified revision', async () => {
   assert.equal(second.revision.state, 'unverified');
   assert.match(second.revision.treeHash, /^[0-9a-f]{64}$/);
 });
+
+test('skills index and recommend subcommands forward full argv', () => {
+  let out = '';
+  let err = '';
+  const io = {
+    stdout: { write: (s) => { out += s; } },
+    stderr: { write: (s) => { err += s; } },
+  };
+  const idxCode = skillLibrary.main(['index', '--json'], io);
+  assert.equal(idxCode, 0, err);
+  const idxJson = JSON.parse(out);
+  assert.equal(typeof idxJson.skills, 'number');
+
+  out = '';
+  err = '';
+  const recCode = skillLibrary.main(['recommend', '--task', 'orchestrate workers', '--kind', 'tooling', '--json'], io);
+  assert.equal(recCode, 0, err);
+  const recJson = JSON.parse(out);
+  assert.equal(recJson.kind, 'tooling');
+  assert.ok(Array.isArray(recJson.skills));
+});

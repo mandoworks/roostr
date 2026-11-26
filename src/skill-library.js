@@ -1015,8 +1015,8 @@ function main(argv = [], deps = {}) {
     return 0;
   }
   const { flags, positional } = pair(argv.slice(1));
-  if (sub === 'index') return require('./skills-index').main(argv.slice(1), deps);
-  if (sub === 'recommend') return require('./skills-index').main(argv.slice(1), deps);
+  if (sub === 'index') return require('./skills-index').main(argv, deps);
+  if (sub === 'recommend') return require('./skills-index').main(argv, deps);
   try {
     if (sub === 'import') {
       const value = lib.importSkill(positional[0], {

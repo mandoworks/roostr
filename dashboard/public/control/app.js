@@ -65,6 +65,8 @@
     modelsError: null,
     skillsData: null,
     skillsMarked: new Set(),
+    skillsScanData: null,
+    skillsScanMarked: new Set(),
     modelsRowErrors: {},
     modelsMinRuns: 0,
     modelsSort: { key: 'runs', dir: 'desc' },
@@ -3264,6 +3266,102 @@
     renderSkills();
   }
 
+  function renderSkillsScan() {
+    const container = document.getElementById('skills-scan-results');
+    if (!container) return;
+    const scan = state.skillsScanData;
+    if (!scan || !Array.isArray(scan.items)) {
+      container.hidden = true;
+      container.textContent = '';
+      return;
+    }
+    container.hidden = false;
+    container.textContent = '';
+    if (!scan.items.length) {
+      const empty = document.createElement('span');
+      empty.className = 'muted';
+      empty.textContent = `No SKILL.md directories found in ${scan.dir}.`;
+      container.appendChild(empty);
+      return;
+    }
+
+    const toolbar = document.createElement('div');
+    toolbar.className = 'orch-toolbar skills-toolbar';
+    const summary = document.createElement('span');
+    summary.className = 'muted';
+    summary.textContent = `Found ${scan.items.length} skill(s) in ${scan.dir}`;
+    toolbar.appendChild(summary);
+    toolbar.appendChild(skillButton('Select all new', '', () => {
+      state.skillsScanMarked.clear();
+      for (const item of scan.items) {
+        if (!item.imported) state.skillsScanMarked.add(item.path);
+      }
+      renderSkillsScan();
+    }));
+    toolbar.appendChild(skillButton('Clear', '', () => {
+      state.skillsScanMarked.clear();
+      renderSkillsScan();
+    }));
+    toolbar.appendChild(skillButton('Import selected', 'primary', async () => {
+      const paths = [...state.skillsScanMarked];
+      if (!paths.length) {
+        showError('tick at least one skill to import', 'warn');
+        return;
+      }
+      skillsStatus(`importing ${paths.length} skill(s)...`);
+      try {
+        const out = await apiFetch('/agents/api/skills/import-batch', {
+          method: 'POST',
+          body: JSON.stringify({ paths }),
+        });
+        const importedCount = Array.isArray(out.imported) ? out.imported.length : 0;
+        const errCount = Array.isArray(out.errors) ? out.errors.length : 0;
+        state.skillsScanMarked.clear();
+        state.skillsScanData = null;
+        renderSkillsScan();
+        skillsStatus(errCount ? `imported ${importedCount}, ${errCount} failed` : `imported ${importedCount} skill(s)`);
+        await refreshSkills();
+      } catch (err) {
+        skillsStatus(err.message || 'batch import failed');
+      }
+    }));
+    container.appendChild(toolbar);
+
+    for (const item of scan.items) {
+      const row = document.createElement('div');
+      row.className = 'skill-card';
+      const head = document.createElement('div');
+      head.className = 'skill-head';
+      const tick = document.createElement('input');
+      tick.type = 'checkbox';
+      tick.setAttribute('aria-label', `Select ${item.name} for import`);
+      tick.checked = state.skillsScanMarked.has(item.path);
+      tick.addEventListener('change', () => {
+        if (tick.checked) state.skillsScanMarked.add(item.path);
+        else state.skillsScanMarked.delete(item.path);
+      });
+      head.appendChild(tick);
+      const name = document.createElement('strong');
+      name.textContent = item.name;
+      head.appendChild(name);
+      if (item.imported) {
+        head.appendChild(badge(`imported (${item.state || 'known'})`, item.state === 'verified' ? 'provider-ok' : 'provider-warn'));
+      }
+      const size = document.createElement('span');
+      size.className = 'muted skill-hash';
+      size.textContent = `${item.bytes} bytes`;
+      head.appendChild(size);
+      row.appendChild(head);
+      if (item.description) {
+        const desc = document.createElement('div');
+        desc.className = 'muted skill-meta';
+        desc.textContent = item.description.slice(0, 180);
+        row.appendChild(desc);
+      }
+      container.appendChild(row);
+    }
+  }
+
   async function refreshApprovals() {
     const data = await optionalGet('/agents/api/approvals?status=all');
     state.approvalsData = data || null;
@@ -3988,6 +4086,35 @@
           await refreshSkills();
         } catch {
           // The banner is handled by apiFetch.
+        } finally {
+          if (btn) btn.disabled = false;
+        }
+      });
+    }
+    const skillsScanForm = document.getElementById('skills-scan-form');
+    if (skillsScanForm) {
+      skillsScanForm.addEventListener('submit', async (evt) => {
+        evt.preventDefault();
+        const dirEl = document.getElementById('skills-scan-dir');
+        const btn = document.getElementById('skills-scan-btn');
+        const dir = dirEl ? dirEl.value.trim() : '';
+        if (!dir) return;
+        if (btn) btn.disabled = true;
+        skillsStatus('scanning...');
+        try {
+          const out = await apiFetch('/agents/api/skills/scan', {
+            method: 'POST',
+            body: JSON.stringify({ dir }),
+          });
+          state.skillsScanData = out;
+          state.skillsScanMarked.clear();
+          for (const item of (out && Array.isArray(out.items) ? out.items : [])) {
+            if (!item.imported) state.skillsScanMarked.add(item.path);
+          }
+          renderSkillsScan();
+          skillsStatus(`found ${out.items ? out.items.length : 0} skill(s)`);
+        } catch (err) {
+          skillsStatus(err.message || 'scan failed');
         } finally {
           if (btn) btn.disabled = false;
         }
