@@ -869,6 +869,7 @@ function render(model, {
     C.cyan(`✓ ${count('done')} done`),
     spend,
     model.hiddenPanes ? C.dim(`${model.hiddenPanes} panes hidden · p show`) : '',
+    model.retiredCount ? C.dim(`${model.retiredCount} retired (h)`) : '',
     C.dim('? unknown  ≥ since board saw it  tinted = read from screen'),
   ].filter(Boolean).join('  ');
   if (ui.strWidth(foot) > width) {
@@ -880,6 +881,7 @@ function render(model, {
       C.cyan(`✓ ${count('done')}`),
       spend,
       model.hiddenPanes ? C.dim(`${model.hiddenPanes} panes · p`) : '',
+      model.retiredCount ? C.dim(`${model.retiredCount} retired (h)`) : '',
       C.dim('? unknown  ≥ lower bound'),
     ].filter(Boolean).join('  ');
   }

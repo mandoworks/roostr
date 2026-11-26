@@ -137,3 +137,29 @@ test('no pane-era flow language remains in the rendered board', () => {
   assert.doesNotMatch(out, /panes share the space/);
   assert.doesNotMatch(out, /double click jump/);
 });
+
+test('terminal headless workers are hidden by default and revealed with showArchived', () => {
+  const registry = [
+    worker({ id: 'live-1', owner: 'ana', state: 'working', mode: 'headless' }),
+    worker({ id: 'done-1', owner: 'beto', state: 'done', mode: 'headless' }),
+    worker({ id: 'fail-1', owner: 'caro', state: 'failed', mode: 'headless' }),
+  ];
+
+  const hiddenModel = modelWith(registry);
+  assert.deepEqual(hiddenModel.rows.map((r) => r.paneId), ['live-1']);
+  assert.equal(hiddenModel.retiredCount, 2);
+  ui.setColor(false);
+  const hiddenOut = board.render(hiddenModel, { width: 160 });
+  assert.match(hiddenOut, /2 retired \(h\)/);
+
+  const shownModel = board.buildModel({
+    snap: { workspaces: [{ workspace_id: 'w1', label: 'app' }], panes: [], agents: [] },
+    agents: [],
+    mem: { tags: {}, status: {} },
+    registry,
+    now: NOW,
+    showArchived: true,
+  });
+  assert.deepEqual(shownModel.rows.map((r) => r.paneId), ['live-1', 'done-1', 'fail-1']);
+  assert.equal(shownModel.retiredCount, 0);
+});
