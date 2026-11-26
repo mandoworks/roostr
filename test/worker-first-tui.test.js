@@ -59,7 +59,8 @@ test('header and footer count workers, and the id column is worker while the nam
   const out = board.render(m, { width: 120, view: 'line' }).split('\n');
   assert.match(out[0], /1 working/);
   assert.match(out.find((l) => l.includes('owner')), /owner +worker +model/);
-  assert.match(out[out.length - 1], /1 workers/);
+  assert.match(out[0], /1 worker/);
+  assert.match(out[out.length - 1], /↑↓ select · ↵ logs · D detail · S spawn · \? keys · q quit/);
   assert.ok(!out.join('\n').includes('no agent panes'));
 });
 
@@ -81,7 +82,7 @@ test('detail box shows the worker fields in worker language', () => {
   const top = out.findIndex((l) => l.startsWith('── '));
   assert.ok(top > 0, 'detail box is open');
   const box = out.slice(top);
-  assert.match(box[0], /\[y copy id\] \[c copy cmd\] \[f focus\] \[esc close\]$/);
+  assert.match(box[0], /\[y copy id\] \[c copy cmd\] \[esc close\]$/);
   for (const label of ['owner', 'task', 'tool', 'state', 'ram', 'log tail', 'resume', 't3 thread']) {
     assert.ok(box.some((l) => l.startsWith(`  ${label.padEnd(10)}`)), `${label} field`);
   }

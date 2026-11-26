@@ -22,6 +22,7 @@ const activeSessions = require('../active-sessions');
 const ui = require('../ui');
 const names = require('../names');
 const recover = require('../recover');
+const registry = require('../registry');
 const stateDirResolver = require('../state-dir');
 
 const _render = require('./render');
@@ -941,7 +942,10 @@ function runLive(opts) {
       }
       remember('view', opts.view);
       tick();
-    } else if (action === 'edit' && row) edit = { text: row.task || '' };
+    } else if (action === 'edit' && row) {
+      const entry = selectedEntry();
+      if (!(entry && entry.node && entry.node.synthetic)) edit = { text: row.task || '' };
+    }
     else if (action === 'help') help = !help;
     else if (action === 'today') {
       today = !today;
@@ -1072,10 +1076,22 @@ function runLive(opts) {
   };
 
   const saveEdit = async () => {
+    const entry = selectedEntry();
     const row = selectedRow();
     const text = edit.text;
     edit = null;
-    if (row) await herdr.renamePane(row.paneId, _render.editedLabel(row, text)).catch((e) => { error = e.message; });
+    if (entry && entry.node && entry.node.synthetic) return;
+    if (row) {
+      if (row.mode === 'headless') {
+        try {
+          registry.updateStatus(row.paneId, { task: String(text).replace(/\s+/g, ' ').trim() });
+        } catch (e) {
+          error = e.message;
+        }
+      } else {
+        await herdr.renamePane(row.paneId, _render.editedLabel(row, text)).catch((e) => { error = e.message; });
+      }
+    }
     tick();
   };
 
