@@ -10,6 +10,7 @@ const os = require('os');
 const path = require('path');
 const config = require('./config');
 const crewfile = require('./crewfile');
+const evidence = require('./evidence');
 const stateDir = require('./state-dir');
 
 const EFFORT_RANK = { low: 1, medium: 2, high: 3, xhigh: 4, max: 4 };
@@ -73,6 +74,9 @@ function modelMapPath() {
 
 function loadSummary() {
   const p = summaryPath();
+  if (!process.env.ROOSTR_SUMMARY && !process.env.CREW_BOARD_SUMMARY) {
+    return evidence.loadCachedSummary({ summaryPath: p });
+  }
   try {
     const stat = fs.statSync(p);
     const mtime = stat.mtimeMs;

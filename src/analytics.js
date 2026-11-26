@@ -11,6 +11,7 @@
 const fs = require('fs');
 const path = require('path');
 const ledger = require('./ledger');
+const evidence = require('./evidence');
 const report = require('./report');
 const statusEvent = require('../scripts/status-event');
 const pricing = require('./pricing');
@@ -87,7 +88,7 @@ function analyzeByModel(samples, ledgerEntries) {
   const models = new Map();
 
   for (const s of samples) {
-    const name = s.model || 'unknown';
+    const name = evidence.normalizeModel(s.model || 'unknown');
     if (!models.has(name)) {
       models.set(name, {
         model: name,
@@ -117,13 +118,13 @@ function analyzeByModel(samples, ledgerEntries) {
   // Correlate with ledger attempts for outcomes.
   const ledgerByModel = new Map();
   for (const e of ledgerEntries) {
-    const mName = e.model || 'unknown';
+    const mName = evidence.normalizeModel(e.model || 'unknown');
     if (!ledgerByModel.has(mName)) {
       ledgerByModel.set(mName, { count: 0, pass: 0, reworkSum: 0 });
     }
     const st = ledgerByModel.get(mName);
     st.count++;
-    if (e.outcome === 'pass') st.pass++;
+    if (evidence.isFirstTryPass(e)) st.pass++;
     st.reworkSum += Number.isFinite(e.rework) ? e.rework : 0;
   }
 

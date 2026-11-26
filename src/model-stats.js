@@ -19,6 +19,7 @@
 
 const fs = require('fs');
 const configModule = require('./config');
+const evidence = require('./evidence');
 const ledgerModule = require('./ledger');
 const stateDir = require('./state-dir');
 const summaryModule = require('./summary');
@@ -98,7 +99,7 @@ function emptyBucket(tool, model, effort) {
 
 function addRow(bucket, row) {
   bucket.runs++;
-  if (row.outcome === 'pass' && row.rework === 0) bucket.firstTryPass++;
+  if (evidence.isFirstTryPass(row)) bucket.firstTryPass++;
   bucket.reworkSum += row.rework;
   if (Number.isFinite(row.cost)) {
     bucket.costSum += row.cost;
@@ -115,48 +116,7 @@ function addRow(bucket, row) {
 // single-line rows that already carry an outcome. A spawn with no outcome is
 // still running and does not count.
 function rowsFromEntries(entries) {
-  const spawns = new Map();
-  const outcomes = new Map();
-  const globals = [];
-  for (const entry of entries) {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
-    if (entry.event === 'spawn' && entry.runId) {
-      spawns.set(entry.runId, entry);
-    } else if (entry.event === 'outcome' && entry.runId) {
-      if (!outcomes.has(entry.runId)) outcomes.set(entry.runId, entry);
-    } else if (!entry.event && typeof entry.outcome === 'string' && entry.outcome) {
-      globals.push(entry);
-    }
-  }
-
-  const rows = [];
-  for (const [runId, spawn] of spawns) {
-    const outcome = outcomes.get(runId);
-    if (!outcome) continue;
-    rows.push({
-      at: outcome.at || spawn.at || null,
-      tool: text(spawn.tool || spawn.recommendedTool, 40) || 'unknown',
-      model: text(spawn.model) || 'unknown',
-      effort: text(spawn.effort, 12) || 'unknown',
-      outcome: outcomeOf(outcome.outcome),
-      rework: reworkOf(outcome.rework),
-      cost: finiteNumber(outcome.cost),
-      durationMs: finiteNumber(outcome.durationMs),
-    });
-  }
-  for (const entry of globals) {
-    rows.push({
-      at: entry.date || entry.at || entry.ts || null,
-      tool: text(entry.tool, 40) || 'unknown',
-      model: text(entry.model) || 'unknown',
-      effort: text(entry.effort, 12) || 'unknown',
-      outcome: outcomeOf(entry.outcome),
-      rework: reworkOf(entry.rework),
-      cost: finiteNumber(entry.cost_usd !== undefined ? entry.cost_usd : entry.cost),
-      durationMs: finiteNumber(entry.durationMs),
-    });
-  }
-  return rows;
+  return evidence.rowsFromEntries(entries);
 }
 
 // summary.json has no tool column, so a summary-only report groups by model and
