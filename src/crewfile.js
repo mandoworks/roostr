@@ -250,6 +250,7 @@ function toCrew(data, file) {
     file,
     dir,
     name: str(data.name) ? cleanText(data.name) : null,
+    orchestrator: str(data.orchestrator) ? cleanText(data.orchestrator) : null,
     tags: ['tokens', 'label', 'metadata', 'off'].includes(board.tags) ? board.tags : null,
     budget: money(board.budget),
     dailyBudget: money(board.daily_budget),
