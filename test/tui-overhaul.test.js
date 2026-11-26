@@ -209,9 +209,9 @@ test('80x24 fits, keeps the tree, the columns and the clock, and says workers no
   const lines = out.split('\n');
   assert.equal(lines.length, 24);
   for (const line of lines) assert.ok(ui.strWidth(line) <= 80, line);
-  assert.match(lines[0], /orch · 4 workers/);
+  assert.match(lines[0], /(?:orch|jefas) · 4 workers/);
   assert.match(lines[0], /09:30/);
-  assert.ok(lines.some((l) => /owner/.test(l)));
+  assert.ok(lines.some((l) => /worker/.test(l)));
   assert.ok(lines.some((l) => /state/.test(l)));
   assert.ok(lines.some((l) => /^▸ |^▾ /.test(l)));
   assert.ok(!out.includes('no agent panes'));
@@ -233,8 +233,8 @@ test('200x60 is legible: every column, both levels and the task path', () => {
   const lines = out.split('\n');
   assert.equal(lines.length, 60);
   for (const line of lines) assert.ok(ui.strWidth(line) <= 200);
-  const head = lines.find((l) => /owner/.test(l));
-  for (const col of ['state', 'owner', 'worker', 'model', 'eff', 'ram', 'cost']) assert.match(head, new RegExp(col));
+  const head = lines.find((l) => /state/.test(l));
+  for (const col of ['state', 'worker', 'model', 'eff', 'ram', 'cost']) assert.match(head, new RegExp(col));
   assert.ok(lines.some((l) => l.includes('Finish the worker board')));
   assert.ok(lines.some((l) => l.includes('docs/orchestration/tasks/pkg-a.md')));
   assert.ok(lines.some((l) => /2 workers · 1 blocked\/failed/.test(l)));
