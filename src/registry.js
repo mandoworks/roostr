@@ -17,7 +17,9 @@ const stateDir = require('./state-dir');
 const state = require('./state');
 
 const VALID_STATES = ['working', 'waiting-approval', 'idle', 'done', 'failed'];
-const VALID_MODES = ['headless', 'pane'];
+// Orchestrators are a permanent identity, so they get their own mode instead of
+// borrowing `headless` and leaking into the ephemeral worker table.
+const VALID_MODES = ['headless', 'pane', 'orchestrator'];
 // Who a record is in the crew, and which orchestrator owns it. `head-honcho`
 // stays valid for records written before the orchestrator/worker split.
 const VALID_ROLES = ['orchestrator', 'worker', 'head-honcho'];
@@ -31,12 +33,12 @@ const PATCH_FIELDS = [
   'lastHeartbeat', 'updatedAt', 'archived', 'archivedAt',
   'hibernated', 'pendingApprovalId', 'threadLink', 'reapedAt', 'exitCode',
   'resumeError', 'resumeWarning', 'resumedAt', 'note',
-  'role', 'parentId',
+  'role', 'parentId', 'name',
 ];
 
 // Every field of a worker record, in schema order.
 const RECORD_FIELDS = [
-  'id', 'owner', 'orchestrator', 'role', 'parentId', 'host', 'task', 'session', 'kind', 'pid',
+  'id', 'name', 'owner', 'orchestrator', 'role', 'parentId', 'host', 'task', 'session', 'kind', 'pid',
   'command', 'cwd', 'rssKb', 'state', 'mode', 'logFile', 'placement',
   'placementReason', 'model', 'effort', 'lastHeartbeat', 'startedAt',
   'updatedAt', 'archived', 'archivedAt', 'source',
@@ -50,8 +52,8 @@ const UNSAFE_TO_ARCHIVE = ['working', 'waiting-approval'];
 
 const USAGE = [
   'usage: roostr registry [--json]',
-  '       roostr registry register --id <id> [--owner <name>] [--task <text>] [--host <host>] [--state <state>] [--mode <headless|pane>] [--role <orchestrator|worker>] [--parent <id>] [--archived]',
-  '       roostr registry status --id <id> --state <state> [--task <text>] [--session <id>] [--rss-kb <n>] [--pid <n>] [--command <cmd>] [--role <role>] [--parent <id>]',
+  '       roostr registry register --id <id> [--name <display>] [--owner <name>] [--task <text>] [--host <host>] [--state <state>] [--mode <headless|pane|orchestrator>] [--role <orchestrator|worker>] [--parent <id>] [--archived]',
+  '       roostr registry status --id <id> --state <state> [--name <display>] [--task <text>] [--session <id>] [--rss-kb <n>] [--pid <n>] [--command <cmd>] [--role <role>] [--parent <id>]',
   '       roostr registry archive <id>',
   '       roostr registry archive-terminal',
   '       roostr registry unarchive <id>',
@@ -206,15 +208,22 @@ function generateId(payload = {}, now = Date.now()) {
 function normalizeRecord(payload, existing, now) {
   const src = { ...(existing || {}), ...payload };
   const state = src.state === undefined || src.state === null ? 'working' : src.state;
-  const mode = src.mode === undefined || src.mode === null ? 'headless' : src.mode;
+  const role = textOrNull(src.role);
+  const isOrchestratorRole = role === 'orchestrator' || role === 'head-honcho';
+  // Orchestrators are permanent, so a stored `headless` (the old shape that
+  // made them appear in the worker table) is coerced to the orchestrator mode.
+  // A live Herdr pane orchestrator keeps `pane`.
+  let mode = src.mode === undefined || src.mode === null ? 'headless' : src.mode;
+  if (isOrchestratorRole && mode === 'headless') mode = 'orchestrator';
   assertState(state);
   assertMode(mode);
-  assertRole(src.role);
+  assertRole(role);
   assertArchived(src.archived);
   const archived = src.archived === true;
 
   const record = {
     id: String(src.id),
+    name: textOrNull(src.name),
     t3Provider: textOrNull(src.t3Provider),
     t3Options: Array.isArray(src.t3Options) ? src.t3Options.map(String) : null,
     threadLink: textOrNull(src.threadLink),
@@ -226,7 +235,7 @@ function normalizeRecord(payload, existing, now) {
     exitCode: finiteInt(src.exitCode),
     owner: textOrNull(src.owner),
     orchestrator: textOrNull(src.orchestrator),
-    role: textOrNull(src.role),
+    role,
     parentId: textOrNull(src.parentId),
     host: textOrNull(src.host),
     task: textOrNull(src.task),
@@ -581,6 +590,7 @@ function main(argv = [], deps = {}) {
     if (sub === 'register') {
       const payload = compact({
         id: flags.id,
+        name: flags.name,
         owner: flags.owner,
         orchestrator: flags.orchestrator,
         role: flags.role,
@@ -620,6 +630,7 @@ function main(argv = [], deps = {}) {
       }
       const patch = compact({
         state: flags.state,
+        name: flags.name,
         task: flags.task,
         session: flags.session,
         pid: flags.pid,

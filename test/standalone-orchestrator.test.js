@@ -25,7 +25,7 @@ function makeIo() {
   };
 }
 
-test('registry register --role orchestrator upserts headless orchestrator with resolved cwd', () => {
+test('registry register --role orchestrator upserts orchestrator mode with resolved cwd', () => {
   const prevHerdr = process.env.HERDR_ENV;
   delete process.env.HERDR_ENV;
   const dir = makeTempDir('roostr-orch-reg-');
@@ -47,7 +47,7 @@ test('registry register --role orchestrator upserts headless orchestrator with r
     const rec = JSON.parse(io.out());
     assert.equal(rec.id, 'chief-orch');
     assert.equal(rec.role, 'orchestrator');
-    assert.equal(rec.mode, 'headless');
+    assert.equal(rec.mode, 'orchestrator');
     assert.equal(rec.state, 'working');
     assert.equal(rec.cwd, path.resolve(dir, 'repo'));
     assert.equal(rec.task, 'coordinate release');
@@ -62,7 +62,7 @@ test('registry register --role orchestrator upserts headless orchestrator with r
   }
 });
 
-test('tasks approve and dispatch with --owner auto-register headless orchestrator', async () => {
+test('tasks approve and dispatch with --owner auto-register an orchestrator', async () => {
   const prevHerdr = process.env.HERDR_ENV;
   delete process.env.HERDR_ENV;
   const dir = makeTempDir('roostr-orch-tasks-');
@@ -96,7 +96,7 @@ test('tasks approve and dispatch with --owner auto-register headless orchestrato
     const orchA = registry.getWorker('lead-a', { dir });
     assert.ok(orchA);
     assert.equal(orchA.role, 'orchestrator');
-    assert.equal(orchA.mode, 'headless');
+    assert.equal(orchA.mode, 'orchestrator');
     assert.equal(orchA.state, 'working');
     assert.equal(orchA.cwd, path.resolve(repoDir));
 
@@ -111,7 +111,7 @@ test('tasks approve and dispatch with --owner auto-register headless orchestrato
     const orchB = registry.getWorker('lead-b', { dir });
     assert.ok(orchB);
     assert.equal(orchB.role, 'orchestrator');
-    assert.equal(orchB.mode, 'headless');
+    assert.equal(orchB.mode, 'orchestrator');
     assert.equal(orchB.state, 'working');
     assert.equal(orchB.cwd, path.resolve(repoDir));
   } finally {
