@@ -840,7 +840,9 @@ function render(model, {
           if (!cell || cell.text === '?' || cell.text === '-') return '';
           return ui.cell(cell.text, col.w, cell.paint, col.right);
         };
-        let orchLine = `${mark}${seg('state')} ${seg('name')}  ${summaryCell}`;
+        const st = seg('state');
+        const orchName = (r && r.owner) || e.node.name;
+        let orchLine = `${mark}${st ? `${st} ` : ''}🐓 ${bold(C.title(orchName))} 🐓  ${summaryCell}`;
         for (const key of ['agent', 'effort', 'ram', 'cost']) {
           const next = seg(key);
           if (next && ui.strWidth(orchLine) + ui.strWidth(next) + 1 <= width) orchLine += ` ${next}`;

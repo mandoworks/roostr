@@ -215,15 +215,18 @@ function parseArgs(argv) {
 }
 
 
+function hereOpts(opts) {
+  return opts && opts.scope === 'here' ? { ...opts, hereCwd: path.resolve(process.cwd()) } : opts;
+}
+
 async function runOnce(opts) {
   const mem = _state.loadMemory();
-  const hereOpts = () => (opts.scope === 'here' ? { ...opts, hereCwd: path.resolve(process.cwd()) } : opts);
-  let model = await _collect.collect(hereOpts(), mem);
+  let model = await _collect.collect(hereOpts(opts), mem);
   await checks.refresh(model.checkList, Date.now(), checks.MIN_INTERVAL_MS, {
     maxConcurrent: model.checkConcurrency,
     timeoutMs: model.checkTimeoutMs,
   });
-  model = await _collect.collect(hereOpts(), mem);
+  model = await _collect.collect(hereOpts(opts), mem);
   if (opts.jsonRows) {
     process.stdout.write(JSON.stringify(_model.toJsonRows(model), null, 2) + '\n');
   } else if (opts.json) {
@@ -391,7 +394,7 @@ function runLive(opts) {
     busy = true;
     try {
       ensurePaneName();
-      model = await _collect.collect(hereOpts(), mem);
+      model = await _collect.collect(hereOpts(opts), mem);
       error = null;
       checks.refresh(model.checkList, Date.now(), checks.MIN_INTERVAL_MS, {
         maxConcurrent: model.checkConcurrency,
