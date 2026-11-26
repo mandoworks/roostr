@@ -384,6 +384,7 @@ function visibleTree(model, treeOpen = null) {
 function buildModel({
   snap, agents, screens = {}, reports = {}, events = {}, rss = {}, crewFor = () => null, mem, now, budget = null, trust = {}, tagScope = null,
   registry = [], hostMem = null, herdrOnline = true, sort = null, showArchived = false, headName = null, headNames = [], taskTitles = {}, hidePanes = false,
+  hereCwd = null,
 }) {
   const paneById = new Map(snap.panes.map((p) => [p.pane_id, p]));
   const tabById = new Map((snap.tabs || []).map((t) => [t.tab_id, t]));
@@ -591,8 +592,31 @@ function buildModel({
   // ran, so turning them on does not reshuffle the visible rows.
   const paneRows = rows.filter((r) => r.mode === 'pane').length;
   // Roostr is worker first; a legacy Herdr pane is opt-in noise unless shown.
-  const visibleRows = (showArchived ? rows : rows.filter((r) => r.archived !== true))
+  let visibleRows = (showArchived ? rows : rows.filter((r) => r.archived !== true))
     .filter((r) => !hidePanes || r.mode !== 'pane');
+  if (hereCwd) {
+    const root = path.resolve(String(hereCwd));
+    const rootPrefix = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
+    const matchesHere = (cwd) => {
+      if (!cwd) return false;
+      const resolved = path.resolve(String(cwd));
+      return resolved === root || resolved.startsWith(rootPrefix);
+    };
+    const headSet = headNameSet({ headName, headNames });
+    const matchingOwners = new Set();
+    for (const r of visibleRows) {
+      if (r.mode === 'headless' && !isOrchestratorRow(r, headSet) && matchesHere(r.cwd)) {
+        for (const k of [r.owner, r.orchestrator, r.parentId]) if (k) matchingOwners.add(k);
+      }
+    }
+    visibleRows = visibleRows.filter((r) => {
+      if (r.mode !== 'headless') return true;
+      if (isOrchestratorRow(r, headSet)) {
+        return matchesHere(r.cwd) || matchingOwners.has(r.id) || matchingOwners.has(r.name) || matchingOwners.has(r.paneId);
+      }
+      return matchesHere(r.cwd);
+    });
+  }
 
   for (const r of visibleRows) {
     r.taskLabel = taskLabelFor(r.task, taskTitles);

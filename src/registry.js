@@ -570,7 +570,7 @@ function main(argv = [], deps = {}) {
         kind: flags.kind,
         pid: flags.pid,
         command: flags.command,
-        cwd: flags.cwd,
+        cwd: flags.cwd ? path.resolve(String(flags.cwd)) : undefined,
         rssKb: flags['rss-kb'],
         state: flags.state,
         mode: flags.mode,

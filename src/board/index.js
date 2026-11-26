@@ -216,12 +216,13 @@ function parseArgs(argv) {
 
 async function runOnce(opts) {
   const mem = _state.loadMemory();
-  let model = await _collect.collect(opts, mem);
+  const hereOpts = () => (opts.scope === 'here' ? { ...opts, hereCwd: path.resolve(process.cwd()) } : opts);
+  let model = await _collect.collect(hereOpts(), mem);
   await checks.refresh(model.checkList, Date.now(), checks.MIN_INTERVAL_MS, {
     maxConcurrent: model.checkConcurrency,
     timeoutMs: model.checkTimeoutMs,
   });
-  model = await _collect.collect(opts, mem);
+  model = await _collect.collect(hereOpts(), mem);
   if (opts.jsonRows) {
     process.stdout.write(JSON.stringify(_model.toJsonRows(model), null, 2) + '\n');
   } else if (opts.json) {
@@ -389,7 +390,7 @@ function runLive(opts) {
     busy = true;
     try {
       ensurePaneName();
-      model = await _collect.collect(opts, mem);
+      model = await _collect.collect(hereOpts(), mem);
       error = null;
       checks.refresh(model.checkList, Date.now(), checks.MIN_INTERVAL_MS, {
         maxConcurrent: model.checkConcurrency,

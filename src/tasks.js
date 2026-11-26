@@ -16,6 +16,7 @@ const config = require('./config');
 const crewfile = require('./crewfile');
 const state = require('./state');
 const runner = require('./runner');
+const registry = require('./registry');
 const t3remote = require('./t3remote');
 const ledger = require('./ledger');
 const webhooks = require('./webhooks');
@@ -66,6 +67,18 @@ function approvalStatus(raw) {
   return { ok: true, approval };
 }
 
+function registerOrchestratorOwner(owner, cwd, deps = {}) {
+  const name = text(owner, 80);
+  if (!name) return null;
+  return registry.registerWorker({
+    id: name,
+    role: 'orchestrator',
+    mode: 'headless',
+    state: 'working',
+    cwd: path.resolve(cwd || process.cwd()),
+  }, deps.registryOptions || {});
+}
+
 async function approve(argv = [], deps = {}) {
   const stdout = deps.stdout || process.stdout;
   const stderr = deps.stderr || process.stderr;
@@ -86,6 +99,8 @@ async function approve(argv = [], deps = {}) {
     stderr.write(`roostr tasks: could not write ${file}: ${e.message}\n`);
     return 1;
   }
+  const owner = flagValue(argv, '--owner') || deps.owner;
+  if (owner) registerOrchestratorOwner(owner, deps.cwd || process.cwd(), deps);
   if (argv.includes('--json')) stdout.write(`${JSON.stringify(raw.approval, null, 2)}\n`);
   else stdout.write(`approved ${path.basename(file)} by ${raw.approval.by} (${hash.slice(0, 12)})\n`);
   return 0;
@@ -443,6 +458,9 @@ async function dispatch(argv = [], deps = {}) {
     return 3;
   }
   if (forced && !gate.ok) stderr.write(`roostr tasks: warning: ${gate.reason}, dispatching anyway\n`);
+
+  const owner = flagValue(argv, '--owner') || deps.owner;
+  if (!dryRun && owner) registerOrchestratorOwner(owner, cwd, deps);
 
   const results = [];
   let failedWave = false;
