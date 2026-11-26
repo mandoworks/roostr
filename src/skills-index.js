@@ -21,6 +21,7 @@ const ROOTS_ENV = 'ROOSTR_SKILLS_ROOTS';
 const USAGE = [
   'usage: roostr skills index [--json]',
   '       roostr skills list [--json]',
+  '       roostr skills lint [--json]',
   '       roostr skills recommend --task "<text>" --kind <kind> [--json]',
   '       roostr skills import|queue|verify|disable|enable|diff|trust|untrust|dry-run ...',
 ].join('\n');
@@ -58,6 +59,35 @@ function unquote(v) {
   return s;
 }
 
+function parseYamlList(block, key, { lowercase = false, max = 12 } = {}) {
+  const lines = String(block || '').split(/\r?\n/);
+  const re = new RegExp(`^${key}:\\s*(.*)$`);
+  const items = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const m = re.exec(lines[i]);
+    if (!m) continue;
+    const rest = m[1].trim();
+    if (rest) {
+      const inner = rest.startsWith('[') && rest.endsWith(']') ? rest.slice(1, -1) : rest;
+      for (const part of inner.split(',')) {
+        const val = unquote(part);
+        if (val) items.push(lowercase ? val.toLowerCase() : val);
+      }
+    } else {
+      for (let j = i + 1; j < lines.length; j += 1) {
+        const line = lines[j];
+        if (!line.trim() || line.trim().startsWith('#')) continue;
+        const itemMatch = /^\s*-\s+(.+)$/.exec(line);
+        if (!itemMatch) break;
+        const val = unquote(itemMatch[1]);
+        if (val) items.push(lowercase ? val.toLowerCase() : val);
+      }
+    }
+    break;
+  }
+  return items.slice(0, max);
+}
+
 // Front matter only counts when the file opens with a `---` fence and closes it.
 // Returns null for a file without one, which the index then ignores.
 function parseFrontMatter(source) {
@@ -66,14 +96,12 @@ function parseFrontMatter(source) {
   const block = match[1];
   const name = /^name:\s*(.+)$/m.exec(block);
   const description = /^description:\s*(.+)$/m.exec(block);
-  const tags = /^tags:\s*(.+)$/m.exec(block);
   const cleanName = unquote(name ? name[1] : '');
   const cleanDescription = unquote(description ? description[1] : '');
   if (!cleanName || !cleanDescription) return null;
-  const tagList = tags
-    ? unquote(tags[1]).split(',').map((t) => unquote(t).toLowerCase()).filter(Boolean).slice(0, 12)
-    : [];
-  return { name: cleanName, description: cleanDescription, tags: tagList };
+  const tagList = parseYamlList(block, 'tags', { lowercase: true, max: 12 });
+  const pathList = parseYamlList(block, 'paths', { lowercase: false, max: 24 });
+  return { name: cleanName, description: cleanDescription, tags: tagList, paths: pathList };
 }
 
 function isDirectory(p) {
@@ -124,6 +152,7 @@ function addFromLibrary(byName, warn) {
       name: front.name,
       description: front.description,
       tags: front.tags,
+      paths: front.paths || [],
       bytes,
       maxBytes: Number.isInteger(rev.maxBytes) && rev.maxBytes > 0 ? rev.maxBytes : skillLibrary.MAX_BYTES,
       root: path.dirname(rev.path),
@@ -183,6 +212,7 @@ function buildIndex(options = {}) {
         name: front.name,
         description: front.description,
         tags: front.tags,
+        paths: front.paths || [],
         bytes,
         root,
         dir,
@@ -200,6 +230,7 @@ function writeIndex(index, file = indexPath()) {
       name: s.name,
       description: s.description,
       tags: s.tags,
+      paths: Array.isArray(s.paths) ? s.paths : [],
       bytes: s.bytes,
       maxBytes: s.maxBytes,
       root: s.root,
@@ -228,6 +259,7 @@ function loadIndex(file = indexPath()) {
       name,
       description: text(s.description, 2000),
       tags: Array.isArray(s.tags) ? s.tags.map((t) => text(t, 80).toLowerCase()).filter(Boolean) : [],
+      paths: Array.isArray(s.paths) ? s.paths.map((p) => text(p, 200)).filter(Boolean) : [],
       bytes: Number.isFinite(Number(s.bytes)) ? Number(s.bytes) : 0,
       maxBytes: Number.isInteger(Number(s.maxBytes)) && Number(s.maxBytes) > 0
         ? Number(s.maxBytes)
@@ -244,6 +276,68 @@ function skillFile(skill) {
   if (skill && skill.dir) return path.join(skill.dir, 'SKILL.md');
   if (skill && skill.root) return path.join(skill.root, skill.name, 'SKILL.md');
   return '';
+}
+
+function lintSkills(options = {}) {
+  const warnings = [];
+  const errors = [];
+  const index = options.index || buildIndex(options);
+  const rootList = options.roots || (options.index ? [] : roots(options.config));
+
+  for (const s of index.skills) {
+    if (!Array.isArray(s.tags) || s.tags.length === 0) {
+      warnings.push({ level: 'warning', skill: s.name, code: 'missing_tags', message: 'missing tags' });
+    }
+    const limit = Number.isInteger(s.maxBytes) && s.maxBytes > 0 ? s.maxBytes : skillLibrary.MAX_BYTES;
+    if (s.bytes > limit) {
+      warnings.push({
+        level: 'warning',
+        skill: s.name,
+        code: 'oversized',
+        bytes: s.bytes,
+        limit,
+        message: `oversized (${s.bytes} > ${limit} bytes)`,
+      });
+    }
+  }
+
+  for (const root of rootList) {
+    let entries;
+    try {
+      entries = fs.readdirSync(root, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const dir = path.join(root, entry.name);
+      if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+      if (!isDirectory(dir)) continue;
+      const file = path.join(dir, 'SKILL.md');
+      let source;
+      try {
+        source = fs.readFileSync(file, 'utf8');
+      } catch {
+        continue;
+      }
+      if (!parseFrontMatter(source)) {
+        errors.push({
+          level: 'error',
+          skill: entry.name,
+          path: file,
+          code: 'invalid_front_matter',
+          message: 'invalid or missing front matter',
+        });
+      }
+    }
+  }
+
+  return {
+    ok: errors.length === 0,
+    skills: index.skills.length,
+    warnings,
+    errors,
+    issues: [...errors, ...warnings],
+  };
 }
 
 function formatList(index) {
@@ -283,6 +377,19 @@ function main(argv = [], deps = {}) {
     }
     return 0;
   }
+  if (sub === 'lint') {
+    const result = lintSkills();
+    if (json) {
+      stdout.write(JSON.stringify(result, null, 2) + '\n');
+    } else if (!result.issues.length) {
+      stdout.write(`lint ok: ${result.skills} skill(s)\n`);
+    } else {
+      for (const issue of result.issues) {
+        stdout.write(`${issue.level}: ${issue.skill}: ${issue.message}\n`);
+      }
+    }
+    return result.errors.length ? 1 : 0;
+  }
   if (sub === 'list') {
     const index = loadIndex();
     if (!index) {
@@ -308,6 +415,7 @@ module.exports = {
   writeIndex,
   loadIndex,
   skillFile,
+  lintSkills,
   formatList,
   main,
 };
