@@ -54,6 +54,14 @@ test('buildRunnerCommand: every kind, with and without resume flags', () => {
     { bin: 'agy', args: ['--print', 't', '--mode', 'auto', '--dangerously-skip-permissions', '--conversation', 'c', '--model', 'm', '--effort', 'low'] },
   );
   assert.deepEqual(
+    runner.buildRunnerCommand('codex', { task: 't' }),
+    { bin: 'codex', args: ['exec', 't', '--json'] },
+  );
+  assert.deepEqual(
+    runner.buildRunnerCommand('codex', { task: 't', session: 's', model: 'm', effort: 'xhigh' }),
+    { bin: 'codex', args: ['exec', 'resume', 's', 't', '--json', '--model', 'm', '-c', 'model_reasoning_effort=xhigh'] },
+  );
+  assert.deepEqual(
     runner.buildRunnerCommand('custom', { bin: 'node', args: ['-e', 'x'], task: 'ignored' }),
     { bin: 'node', args: ['-e', 'x'] },
   );
@@ -144,6 +152,7 @@ test('spawnHeadless: detached run captures its log and registers in registry.jso
     assert.equal(entry.state, 'working');
     assert.equal(entry.pid, pid);
     assert.equal(entry.kind, 'custom');
+    assert.equal(entry.effortSupported, false);
     assert.equal(entry.owner, 'enrique');
     assert.equal(entry.task, 'smoke run');
     assert.equal(entry.placement, 'ovh');
