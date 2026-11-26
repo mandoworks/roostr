@@ -344,8 +344,11 @@ function buildTree(rows, { headName = null, headNames = [] } = {}) {
   for (const row of list) {
     if (isOrchestratorRow(row, heads)) continue;
     let parent = row.parentId ? nodes.get(row.parentId) : null;
-    if (!parent && row.orchestrator) {
-      parent = top.find((n) => n.name === row.orchestrator) || nodes.get(row.orchestrator) || null;
+    const ownerKey = String(row.orchestrator || row.owner || '').trim().toLowerCase();
+    if (!parent && ownerKey) {
+      parent = top.find((n) => String(n.id || '').toLowerCase() === ownerKey
+        || String(n.name || '').toLowerCase() === ownerKey
+        || (n.row && String(n.row.owner || '').toLowerCase() === ownerKey)) || null;
     }
     if (!parent) parent = headNode();
     parent.children.push(row);
