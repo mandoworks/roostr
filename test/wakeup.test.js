@@ -161,3 +161,25 @@ test('dispatchWakeup: degrades silently when Herdr throws or is offline', async 
   assert.equal(res.nudged, false);
   assert.equal(fs.existsSync(path.join(dir, 'orchestrator.jsonl')), true);
 });
+
+test('dispatchWakeup: honours ROOSTR_STATE_DIR so tests never write to ~/.roostr', async () => {
+  wakeup.resetDedupe();
+  const dir = makeTempDir();
+  const previous = process.env.ROOSTR_STATE_DIR;
+  process.env.ROOSTR_STATE_DIR = dir;
+  try {
+    assert.equal(wakeup.wakeupsDir(), path.join(dir, 'wakeups'));
+    const res = await wakeup.dispatchWakeup('worker.done', {
+      id: 'w-606',
+      owner: 'dada',
+      state: 'done',
+    }, {
+      herdr: { isAvailable: async () => false },
+    });
+    assert.equal(res.dropped, true);
+    assert.equal(fs.existsSync(path.join(dir, 'wakeups', 'dada.jsonl')), true);
+  } finally {
+    if (previous === undefined) delete process.env.ROOSTR_STATE_DIR;
+    else process.env.ROOSTR_STATE_DIR = previous;
+  }
+});

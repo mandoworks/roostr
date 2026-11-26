@@ -23,8 +23,14 @@ function defaultStateForEvent(event) {
   return 'unknown';
 }
 
+function wakeupsDir() {
+  return stateDir.resolvePath('wakeups', [], {
+    dirEnvNames: ['ROOSTR_STATE_DIR', 'CREW_BOARD_STATE_DIR'],
+  });
+}
+
 function appendWakeupDrop(record, options = {}) {
-  const dir = options.wakeupsDir || stateDir.resolvePath('wakeups');
+  const dir = options.wakeupsDir || wakeupsDir();
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const file = path.join(dir, `${sanitizeOwner(record.owner)}.jsonl`);
   const line = `${JSON.stringify(record)}\n`;
@@ -125,4 +131,5 @@ module.exports = {
   resetDedupe,
   sanitizeOwner,
   findMatchingAgent,
+  wakeupsDir,
 };
