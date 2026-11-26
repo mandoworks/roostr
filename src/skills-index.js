@@ -125,6 +125,7 @@ function addFromLibrary(byName, warn) {
       description: front.description,
       tags: front.tags,
       bytes,
+      maxBytes: Number.isInteger(rev.maxBytes) && rev.maxBytes > 0 ? rev.maxBytes : skillLibrary.MAX_BYTES,
       root: path.dirname(rev.path),
       dir: rev.path,
       hash: rev.hash,
@@ -141,8 +142,15 @@ function buildIndex(options = {}) {
   const liveOnly = Boolean(options.roots || text(process.env[ROOTS_ENV], 4000));
   const list = options.roots || roots(options.config);
   const byName = new Map();
+  const libraryNames = new Set();
   let scannedRoots = 0;
-  if (!liveOnly) scannedRoots += addFromLibrary(byName, warn);
+  if (!liveOnly) {
+    scannedRoots += addFromLibrary(byName, warn);
+    // The library is the reviewed copy. A live root with the same name is a
+    // seed or a dev checkout, not an override: letting it win would silently
+    // undo a verified revision.
+    for (const name of byName.keys()) libraryNames.add(name);
+  }
   const skip = liveOnly ? null : libraryDir();
   for (const root of list) {
     if (skip && path.resolve(root) === path.resolve(skip)) continue;
@@ -170,6 +178,7 @@ function buildIndex(options = {}) {
       }
       const front = parseFrontMatter(source);
       if (!front) continue;
+      if (libraryNames.has(front.name)) continue;
       put(byName, {
         name: front.name,
         description: front.description,
@@ -192,6 +201,7 @@ function writeIndex(index, file = indexPath()) {
       description: s.description,
       tags: s.tags,
       bytes: s.bytes,
+      maxBytes: s.maxBytes,
       root: s.root,
       dir: s.dir,
       hash: s.hash || null,
@@ -219,6 +229,9 @@ function loadIndex(file = indexPath()) {
       description: text(s.description, 2000),
       tags: Array.isArray(s.tags) ? s.tags.map((t) => text(t, 80).toLowerCase()).filter(Boolean) : [],
       bytes: Number.isFinite(Number(s.bytes)) ? Number(s.bytes) : 0,
+      maxBytes: Number.isInteger(Number(s.maxBytes)) && Number(s.maxBytes) > 0
+        ? Number(s.maxBytes)
+        : skillLibrary.MAX_BYTES,
       root: text(s.root, 400),
       dir: text(s.dir, 400),
       hash: /^[0-9a-f]{64}$/.test(String(s.hash || '')) ? String(s.hash) : null,

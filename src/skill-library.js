@@ -22,6 +22,7 @@ const log = require('./log');
 const REPO_ROOT = path.join(__dirname, '..');
 const REPO_SKILLS = path.join(REPO_ROOT, 'skills');
 const MAX_BYTES = 8192;
+const HARD_MAX_BYTES = 65536;
 const NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const HASH_RE = /^[0-9a-f]{64}$/;
 const LIBRARY_FILE = 'skills-library.json';
@@ -32,7 +33,7 @@ const TASK_FILE = path.join('docs', 'orchestration', 'tasks.json');
 const GIT_TIMEOUT_MS = 60000;
 
 const USAGE = [
-  'usage: roostr skills import <path|https-url> [subdir] [--actor <name>] [--json]',
+  'usage: roostr skills import <path|https-url> [subdir] [--actor <name>] [--max-bytes <n>] [--replace] [--json]',
   '       roostr skills queue [--json]',
   '       roostr skills verify <name> <hash> [--note <text>] [--actor <name>] [--json]',
   '       roostr skills verify --all <name...> [--note <text>] [--actor <name>] [--json]',
@@ -55,6 +56,17 @@ function fail(message, statusCode = 400) {
   const err = new Error(message);
   err.statusCode = statusCode;
   return err;
+}
+
+// The default gate keeps a skill cheap to attach. An explicit --max-bytes
+// raises it for a known large skill (design, review runbooks) without
+// loosening every import. The hard cap stops a runaway file.
+function resolveMaxBytes(value) {
+  if (value === undefined || value === null || value === '') return MAX_BYTES;
+  const n = Number(value);
+  if (!Number.isInteger(n) || n <= 0) throw fail(`invalid max bytes: ${value}`);
+  if (n > HARD_MAX_BYTES) throw fail(`max bytes ${n} exceeds the hard limit ${HARD_MAX_BYTES}`);
+  return n;
 }
 
 function isInside(root, target) {
@@ -89,6 +101,9 @@ function normalizeDoc(raw) {
         hash,
         path: text(r.path, 2000),
         bytes: Number.isFinite(Number(r.bytes)) ? Number(r.bytes) : 0,
+        maxBytes: Number.isInteger(Number(r.maxBytes)) && Number(r.maxBytes) > 0
+          ? Math.min(Number(r.maxBytes), HARD_MAX_BYTES)
+          : MAX_BYTES,
         createdAt: text(r.createdAt, 40),
         checks: Array.isArray(r.checks)
           ? r.checks.map((c) => ({ id: text(c && c.id, 40), ok: Boolean(c && c.ok), detail: text(c && c.detail, 400) }))
@@ -201,7 +216,7 @@ function createLibrary(options = {}) {
         if (!front || seen.has(front.name)) continue;
         seen.add(front.name);
         try {
-          const imported = stageImport(dir, doc, { seed: true, source: dir });
+          const imported = stageImport(dir, doc, { seed: true, source: dir, maxBytes: HARD_MAX_BYTES });
           if (imported) applyImport(doc, imported);
         } catch (e) {
           log.warn(`skills seed skipped ${dir}: ${e.message}`);
@@ -246,11 +261,11 @@ function createLibrary(options = {}) {
     return path.join(rev.path, 'SKILL.md');
   }
 
-  function refreshChecks(name, bytes, front, source) {
+  function refreshChecks(name, bytes, front, source, maxBytes = MAX_BYTES) {
     return [
       { id: 'front-matter', ok: Boolean(front && front.name && front.description), detail: front ? 'name and description parsed' : 'missing or incomplete front matter' },
       { id: 'name', ok: Boolean(name && NAME_RE.test(name)), detail: name || 'name missing' },
-      { id: 'size', ok: bytes <= MAX_BYTES, detail: `${bytes}/${MAX_BYTES} bytes` },
+      { id: 'size', ok: bytes <= maxBytes, detail: `${bytes}/${maxBytes} bytes` },
       { id: 'source', ok: Boolean(source), detail: source },
     ];
   }
@@ -399,19 +414,20 @@ function createLibrary(options = {}) {
     if (!NAME_RE.test(name)) throw fail(`invalid skill name: ${name || '(missing)'}`);
     const dir = revisionDir(name, '');
     if (!isInside(resolvedSkillsRoot(), dir)) throw fail('skill name escapes the library');
-    if (bytes.length > MAX_BYTES) throw fail(`SKILL.md is ${bytes.length} bytes, over the ${MAX_BYTES} byte limit`);
+    const maxBytes = resolveMaxBytes(meta.maxBytes);
+    if (bytes.length > maxBytes) throw fail(`SKILL.md is ${bytes.length} bytes, over the ${maxBytes} byte limit`);
     const treeHash = treeDigest(tree);
     const hash = hashBytes(Buffer.concat([bytes, Buffer.from(`\n${treeHash}`, 'utf8')]));
     const existing = findSkill(doc, name);
     const sameSource = existing && existing.source === meta.source;
-    if (existing && !sameSource && !meta.seed) throw fail(`skill already exists from another source: ${name}`, 409);
+    if (existing && !sameSource && !meta.seed && !meta.replace) throw fail(`skill already exists from another source: ${name}`, 409);
     if (existing && sameSource && existing.revisions.some((r) => r.hash === hash)) {
       return { existing: true, name, hash, revision: existing.revisions.find((r) => r.hash === hash) };
     }
-    const checks = refreshChecks(name, bytes.length, front, meta.source);
+    const checks = refreshChecks(name, bytes.length, front, meta.source, maxBytes);
     const failed = checks.filter((c) => !c.ok);
     if (failed.length) throw fail(`mechanical checks failed: ${failed.map((c) => c.id).join(', ')}`);
-    return { existing: false, name, hash, treeHash, bytes, front, checks, tree, source: meta.source, seed: Boolean(meta.seed) };
+    return { existing: false, name, hash, treeHash, bytes, front, checks, tree, source: meta.source, seed: Boolean(meta.seed), maxBytes };
   }
 
   function applyImport(doc, staged) {
@@ -435,6 +451,7 @@ function createLibrary(options = {}) {
       treeHash: staged.treeHash || null,
       path: normalizedDest,
       bytes: staged.bytes.length,
+      maxBytes: staged.maxBytes || MAX_BYTES,
       createdAt,
       checks: staged.checks,
       state: trusted ? 'verified' : 'unverified',
@@ -494,7 +511,7 @@ function createLibrary(options = {}) {
     const actor = text(opts.actor, 120) || 'cli';
     try {
       const value = mutate((doc) => {
-        const staged = stageImport(root, doc, { source });
+        const staged = stageImport(root, doc, { source, maxBytes: opts.maxBytes, replace: Boolean(opts.replace) });
         if (staged.existing) return { doc, value: { skill: findSkill(doc, staged.name), revision: staged.revision, existing: true } };
         const revision = applyImport(doc, staged);
         const skill = findSkill(doc, staged.name);
@@ -884,7 +901,7 @@ function createLibrary(options = {}) {
 }
 
 // ------------------------------------------------------------------ unified diff
-// A small LCS diff; skills fit well inside the 8 KB gate so the quadratic
+// A small LCS diff; skills usually fit inside the byte gate so the quadratic
 // table is tiny. Output follows the `diff -u` shape so a reviewer sees hunks.
 function unifiedDiff(before, after, oldLabel, newLabel, context = 3) {
   const a = String(before).split('\n');
@@ -972,11 +989,13 @@ function pair(args) {
   const positional = [];
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
-    if (arg === '--note' || arg === '--actor' || arg === '--subdir') {
+    if (arg === '--note' || arg === '--actor' || arg === '--subdir' || arg === '--max-bytes') {
       flags[arg.slice(2)] = args[i + 1] === undefined ? '' : args[i + 1];
       i += 1;
     } else if (arg === '--json') {
       flags.json = true;
+    } else if (arg === '--replace') {
+      flags.replace = true;
     } else if (!arg.startsWith('-')) {
       positional.push(arg);
     }
@@ -1022,6 +1041,8 @@ function main(argv = [], deps = {}) {
       const value = lib.importSkill(positional[0], {
         subdir: positional[1] || flags.subdir,
         actor: flags.actor || 'cli',
+        maxBytes: flags['max-bytes'],
+        replace: Boolean(flags.replace),
       });
       if (value && typeof value.then === 'function') {
         return value.then((out) => {
@@ -1096,6 +1117,7 @@ function main(argv = [], deps = {}) {
 module.exports = {
   USAGE,
   MAX_BYTES,
+  HARD_MAX_BYTES,
   REPO_SKILLS,
   createLibrary,
   unifiedDiff,

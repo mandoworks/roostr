@@ -1,8 +1,9 @@
 'use strict';
 // Deterministic skill recommendation. Tag hits outrank description hits, a
-// matching task kind counts like a tag, and a skill over 8 KB is penalised by
-// 1 point per extra 2 KB. No model call, so the same input always ranks the
-// same way.
+// matching task kind counts like a tag, and a skill over its allowed byte
+// budget is penalised by 1 point per extra 2 KB. The budget defaults to 8 KB
+// and can be raised at import time with --max-bytes. No model call, so the
+// same input always ranks the same way.
 
 const skillsIndex = require('./skills-index');
 const config = require('./config');
@@ -53,7 +54,8 @@ function scoreSkill(skill, taskTokens, kindToken) {
       reasons.push(`kind:${kindToken}`);
     }
   }
-  if (skill.bytes > BYTE_LIMIT) score -= Math.ceil((skill.bytes - BYTE_LIMIT) / 2048);
+  const budget = Number.isInteger(skill.maxBytes) && skill.maxBytes > 0 ? skill.maxBytes : BYTE_LIMIT;
+  if (skill.bytes > budget) score -= Math.ceil((skill.bytes - budget) / 2048);
   return { score, reasons };
 }
 

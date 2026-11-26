@@ -4,6 +4,7 @@
   const STATE_POLL_MS = 5000;
   const PANE_POLL_MS = 1500;
   const COLLAPSED_STORAGE_KEY = 'roostr_collapsed_ws';
+  const PAGE_VIEWS = ['monitor', 'approvals', 'sessions', 'models', 'skills'];
 
   function loadCollapsedState() {
     try {
@@ -49,6 +50,7 @@
     sessionsData: null,
     museData: null,
     registryData: null,
+    registryLoaded: false,
     approvalsData: null,
     approvalsSuggestions: [],
     sortByRam: false,
@@ -385,47 +387,51 @@
     return { allPanes, agentByPane };
   }
 
-  function renderPaneList(snap) {
-    const container = document.getElementById('pane-list');
-    if (!container) return;
-    container.textContent = '';
+  function buildOrchHeader(node, visibleChildren) {
+    const key = `orch:${node.id}`;
+    const isCollapsed = Boolean(state.collapsed[key]);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'collapse-toggle orch-toggle';
+    btn.setAttribute('aria-expanded', isCollapsed ? 'false' : 'true');
 
-    if (state.viewMode === 'muse') {
-      container.hidden = true;
-      return;
+    const left = document.createElement('span');
+    left.className = 'collapse-toggle-left';
+    const chev = document.createElement('span');
+    chev.className = 'collapse-chevron';
+    chev.setAttribute('aria-hidden', 'true');
+    chev.textContent = isCollapsed ? '\u25B8' : '\u25BE';
+    const lbl = document.createElement('span');
+    lbl.className = 'collapse-label orch-label';
+    lbl.textContent = `\uD83D\uDC13 ${node.name} \uD83D\uDC13`;
+    left.appendChild(chev);
+    left.appendChild(lbl);
+    btn.appendChild(left);
+
+    let total = 0;
+    let blocked = 0;
+    for (const c of visibleChildren) {
+      total += 1;
+      if (c.status === 'blocked' || c.status === 'failed') blocked += 1;
     }
-    container.hidden = false;
+    const counts = document.createElement('span');
+    counts.className = 'collapse-counts';
+    counts.appendChild(badge(`${total} ${total === 1 ? 'worker' : 'workers'}`, 'orch-count'));
+    if (blocked > 0) counts.appendChild(badge(`${blocked} blocked/failed`, 'status-blocked'));
+    btn.appendChild(counts);
 
-    if (!snap) {
-      const loading = document.createElement('p');
-      loading.className = 'muted';
-      loading.textContent = 'Loading panes...';
-      container.appendChild(loading);
-      return;
-    }
+    btn.addEventListener('click', () => {
+      if (state.collapsed[key]) delete state.collapsed[key];
+      else state.collapsed[key] = true;
+      saveCollapsedState(state.collapsed);
+      renderSidebar();
+    });
+    return btn;
+  }
 
-    const workspaces = Array.isArray(snap.workspaces) ? snap.workspaces.slice() : [];
-    const tabs = Array.isArray(snap.tabs) ? snap.tabs.slice() : [];
-    const { allPanes, agentByPane } = getAllPanesFromSnapshot(snap);
-
-    const filteredPanes = allPanes.filter((p) => p && p.pane_id && matchesPaneFilter(p, agentByPane.get(p.pane_id)));
-
-    if (filteredPanes.length === 0) {
-      const empty = document.createElement('p');
-      empty.className = 'muted';
-      empty.textContent = allPanes.length === 0 ? 'No panes reported by Herdr.' : 'No panes match current filter.';
-      container.appendChild(empty);
-      return;
-    }
-
-    workspaces.sort((a, b) => (a.number || 0) - (b.number || 0));
-    tabs.sort((a, b) => (a.number || 0) - (b.number || 0));
-
-    const wsMap = new Map(workspaces.map((w) => [w.workspace_id, w]));
-    const tabMap = new Map(tabs.map((t) => [t.tab_id, t]));
-
+  function renderWorkspaceGroups(container, panes, agentByPane, workspaces, tabs) {
     const grouped = new Map();
-    for (const p of filteredPanes) {
+    for (const p of panes) {
       const wsId = p.workspace_id || 'unknown';
       const tabId = p.tab_id || 'unknown';
       if (!grouped.has(wsId)) grouped.set(wsId, new Map());
@@ -434,6 +440,8 @@
       tabGroups.get(tabId).push(p);
     }
 
+    const wsMap = new Map(workspaces.map((w) => [w.workspace_id, w]));
+    const tabMap = new Map(tabs.map((t) => [t.tab_id, t]));
     const orderedWsIds = [
       ...workspaces.map((w) => w.workspace_id).filter((id) => grouped.has(id)),
       ...[...grouped.keys()].filter((id) => !wsMap.has(id)),
@@ -512,6 +520,89 @@
       wsBox.appendChild(wsChildren);
       container.appendChild(wsBox);
     }
+  }
+
+  function renderPaneList(snap) {
+    const container = document.getElementById('pane-list');
+    if (!container) return;
+    container.textContent = '';
+
+    if (state.viewMode === 'muse') {
+      container.hidden = true;
+      return;
+    }
+    container.hidden = false;
+
+    if (!snap) {
+      const loading = document.createElement('p');
+      loading.className = 'muted';
+      loading.textContent = 'Loading panes...';
+      container.appendChild(loading);
+      return;
+    }
+
+    const workspaces = Array.isArray(snap.workspaces) ? snap.workspaces.slice() : [];
+    const tabs = Array.isArray(snap.tabs) ? snap.tabs.slice() : [];
+    const { allPanes, agentByPane } = getAllPanesFromSnapshot(snap);
+
+    const filteredPanes = allPanes.filter((p) => p && p.pane_id && matchesPaneFilter(p, agentByPane.get(p.pane_id)));
+
+    if (filteredPanes.length === 0) {
+      const empty = document.createElement('p');
+      empty.className = 'muted';
+      empty.textContent = allPanes.length === 0 ? 'No panes reported by Herdr.' : 'No panes match current filter.';
+      container.appendChild(empty);
+      return;
+    }
+
+    workspaces.sort((a, b) => (a.number || 0) - (b.number || 0));
+    tabs.sort((a, b) => (a.number || 0) - (b.number || 0));
+
+    const workers = state.registryData && Array.isArray(state.registryData.workers) ? state.registryData.workers : null;
+    const treeApi = typeof window !== 'undefined' ? window.RoostrTree : null;
+    const tree = workers && treeApi && typeof treeApi.buildOrchTree === 'function'
+      ? treeApi.buildOrchTree(snap, workers)
+      : null;
+
+    // Every pane the tree owns stays out of the workspace groups below, whether
+    // it is shown or hidden by the current filter, so nothing is listed twice.
+    const classifiedIds = new Set();
+    if (tree) {
+      for (const node of tree.orchestrators) {
+        classifiedIds.add(node.paneId);
+        for (const c of node.children) classifiedIds.add(c.paneId);
+      }
+    }
+
+    let hasTree = false;
+    if (tree && tree.orchestrators.length > 0) {
+      const treeWrap = document.createElement('div');
+      treeWrap.className = 'orch-tree';
+      for (const node of tree.orchestrators) {
+        const visibleChildren = node.children.filter((c) => matchesPaneFilter(c.pane, agentByPane.get(c.paneId)));
+        const selfMatches = matchesPaneFilter(node.pane, agentByPane.get(node.paneId));
+        if (!selfMatches && visibleChildren.length === 0) continue;
+        treeWrap.appendChild(buildOrchHeader(node, visibleChildren));
+        if (!state.collapsed[`orch:${node.id}`]) {
+          const kids = document.createElement('div');
+          kids.className = 'orch-children';
+          for (const c of visibleChildren) kids.appendChild(buildPaneButton(c.pane, agentByPane.get(c.paneId)));
+          treeWrap.appendChild(kids);
+        }
+        hasTree = true;
+      }
+      if (hasTree) container.appendChild(treeWrap);
+    }
+
+    if (state.registryLoaded && workers === null) {
+      const note = document.createElement('p');
+      note.className = 'muted orch-note';
+      note.textContent = 'Registry offline: showing workspace groups instead of the orchestrator tree.';
+      container.appendChild(note);
+    }
+
+    const restPanes = filteredPanes.filter((p) => !classifiedIds.has(p.pane_id));
+    if (restPanes.length > 0) renderWorkspaceGroups(container, restPanes, agentByPane, workspaces, tabs);
   }
 
   function getNormalizedMuseAgents() {
@@ -1656,7 +1747,9 @@
   async function refreshRegistry() {
     const data = await optionalGet('/agents/api/registry');
     state.registryData = data || null;
+    state.registryLoaded = true;
     renderRegistry();
+    renderSidebar();
   }
 
   // ---- + Spawn Headless Worker drawer -----------------------------------
@@ -2378,15 +2471,42 @@
     return { rows, total: payload.rows.length, sort };
   }
 
-  function setPageView(view) {
-    state.pageView = ['monitor', 'approvals', 'sessions', 'models', 'skills'].includes(view) ? view : 'monitor';
+  function pageFromHash() {
+    const raw = String(window.location.hash || '').replace(/^#/, '').trim().toLowerCase();
+    return PAGE_VIEWS.includes(raw) ? raw : 'monitor';
+  }
+
+  function setPageView(view, opts) {
+    const fromHash = Boolean(opts && opts.fromHash);
+    const initial = Boolean(opts && opts.initial);
+    state.pageView = PAGE_VIEWS.includes(view) ? view : 'monitor';
     document.body.classList.remove('page-monitor', 'page-approvals', 'page-sessions', 'page-models', 'page-skills');
     document.body.classList.add(`page-${state.pageView}`);
+    let activeBtn = null;
     document.querySelectorAll('#page-tabs [data-page]').forEach((btn) => {
       const active = btn.getAttribute('data-page') === state.pageView;
       btn.classList.toggle('active', active);
       btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      if (active) activeBtn = btn;
     });
+    if (activeBtn && typeof activeBtn.scrollIntoView === 'function') {
+      activeBtn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+
+    // Keep the active page in the URL so reload, a direct link and Back all
+    // land on the same view. `initial` replaces instead of pushing, so a plain
+    // load does not add a history entry.
+    if (!fromHash) {
+      const target = `#${state.pageView}`;
+      if (window.location.hash !== target) {
+        if (initial && window.history && typeof window.history.replaceState === 'function') {
+          window.history.replaceState(null, '', target);
+        } else {
+          window.location.hash = target;
+        }
+      }
+    }
+
     if (state.pageView === 'models') {
       const card = document.getElementById('models-details');
       if (card) card.open = true;
@@ -3791,6 +3911,12 @@
       next[`ws:${wsId}`] = true;
       next[`tab:${wsId}:${tabId}`] = true;
     }
+    const workers = state.registryData && Array.isArray(state.registryData.workers) ? state.registryData.workers : null;
+    const treeApi = typeof window !== 'undefined' ? window.RoostrTree : null;
+    if (workers && treeApi && typeof treeApi.buildOrchTree === 'function') {
+      const tree = treeApi.buildOrchTree(state.snapshot || {}, workers);
+      for (const node of tree.orchestrators) next[`orch:${node.id}`] = true;
+    }
     state.collapsed = next;
     saveCollapsedState(state.collapsed);
     renderSidebar();
@@ -4164,6 +4290,8 @@
       btn.addEventListener('click', () => setPageView(btn.getAttribute('data-page')));
     });
 
+    window.addEventListener('hashchange', () => setPageView(pageFromHash(), { fromHash: true }));
+
     const modelsMinRuns = document.getElementById('models-min-runs');
     if (modelsMinRuns) {
       modelsMinRuns.addEventListener('change', () => {
@@ -4184,7 +4312,7 @@
       });
     }
 
-    setPageView('monitor');
+    setPageView(pageFromHash(), { initial: true });
     refreshModels();
 
     loadUser();

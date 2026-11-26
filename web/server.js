@@ -181,11 +181,11 @@ const FOLD_AGGREGATE_SQL = `
 function aggregateQuery(filters, { folds = false } = {}) {
   const where = [];
   const params = [];
-  // Folds carry no kind, so a kind filter leaves nothing for them to add back.
-  // Excluding every fold bucket keeps the split exact instead of mixing an
-  // unfiltered fold with the filtered live rows.
+  // Folds carry no kind and no per-key handle, so a filter on either leaves
+  // nothing for them to add back. Excluding every fold bucket keeps the split
+  // exact instead of mixing an unfiltered fold with the filtered live rows.
   if (folds) {
-    if (filters.kind) return { text: `${FOLD_AGGREGATE_SQL} where false`, params };
+    if (filters.kind || filters.handle) return { text: `${FOLD_AGGREGATE_SQL} where false`, params };
     if (filters.effort) {
       params.push(filters.effort);
       where.push(`effort = $${params.length}`);
@@ -209,9 +209,17 @@ function aggregateQuery(filters, { folds = false } = {}) {
     params.push(filters.tool);
     where.push(`tool = $${params.length}`);
   }
+  // A handle filter needs the key row, which the live aggregate does not carry.
+  // The join is only added when it is used, so the unfiltered query is unchanged.
+  let join = '';
+  if (filters.handle) {
+    params.push(filters.handle);
+    where.push(`k.handle = $${params.length}`);
+    join = 'join keys k on k.id = pc.key_id ';
+  }
   const clause = where.length ? `where ${where.join(' and ')}` : '';
   return {
-    text: `${AGGREGATE_SQL} ${clause} group by pc.tool, pc.model, pc.effort, g.logins`,
+    text: `${AGGREGATE_SQL} ${join}${clause} group by pc.tool, pc.model, pc.effort, g.logins`,
     params,
   };
 }
@@ -1036,16 +1044,29 @@ function runHtml(row, index) {
   ].join('');
 }
 
+// A fresh claim lands on settings with `?welcome=1`. The panel is rendered on
+// the server, so the page stays script free, and it names the two commands that
+// fill the board rather than a generic greeting.
+function welcomePanel() {
+  return panel(
+    'Welcome',
+    [
+      '<p>Your account is ready. On the machine that shares, <code>roostr share status</code> prints its key id, then <code>roostr share sync</code> uploads the runs.</p>',
+      '<p>Claim that key below, then <a href="/user/">open your run list</a> to see the runs it sent.</p>',
+    ].join('')
+  );
+}
+
 function dashboardMain(userRow, rows) {
   const name = userRow.display_name || '';
   const list = rows.length
     ? `<ul class="list">${rows.map(runHtml).join('')}</ul>`
-    : '<p class="empty">Nothing yet. Claim a key and its runs appear here, newest first.</p>';
+    : '<p class="empty">Nothing yet. Claim a share key below and its runs appear here, newest first.</p>';
   return [
     panel(
       'Display name',
       [
-        '<p>Optional, up to 40 characters. Public only when you set one; otherwise the handle is shown.</p>',
+        `<p>Optional, up to ${escapeHtml(user.DISPLAY_NAME_MAX)} characters. Shown on your own pages and in the passkey prompt. The public leaderboard shows the key handle, not this name.</p>`,
         '<form data-form="name">',
         '<div class="form-row">',
         `<label class="field" for="display-name">Display name<input id="display-name" name="displayName" type="text" maxlength="${
@@ -1060,7 +1081,7 @@ function dashboardMain(userRow, rows) {
     panel(
       'GitHub',
       [
-        '<p>Optional. A link back from the leaderboard rows that come from a verified key. Basic shape only; nothing is fetched from GitHub.</p>',
+        '<p>Optional. A link back from the leaderboard rows that come from a claimed key. Basic shape only; nothing is fetched from GitHub.</p>',
         userRow.github_login
           ? `<p class="linked">Linked <a href="https://github.com/${escapeHtml(userRow.github_login)}" rel="noopener noreferrer nofollow">@${escapeHtml(userRow.github_login)}</a></p>`
           : '<p class="linked">Not linked.</p>',
@@ -1514,13 +1535,14 @@ function createServer({
         const signedIn = await auth.sessionUser(req, store, secret, now());
         if (signedIn) {
           const rows = await store.listContributions(signedIn.id);
+          const welcome = url.searchParams.get('welcome') === '1';
           return sendHtml(
             res,
             200,
             settingsShell({
               state: 'signed-in',
               handle: signedIn.handle,
-              main: dashboardMain(signedIn, rows),
+              main: (welcome ? welcomePanel() : '') + dashboardMain(signedIn, rows),
               signedOut: false,
             })
           );

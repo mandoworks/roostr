@@ -262,7 +262,10 @@ test('signed in totals equal the fixture, never another account rows', async () 
     assert.ok(html.includes('<dt>First-try pass rate</dt><dd>50.0%</dd>'));
     assert.ok(html.includes('<dt>Rework</dt><dd>3</dd>'));
     assert.ok(html.includes('<dt>Spend</dt><dd>$0.2500</dd>'));
-    assert.ok(html.includes('<dt>Verified share</dt><dd>100.0%</dd>'));
+    // The board only counts claimed keys, so a signed share would always read
+    // 100 percent; the stat is dropped rather than shown as noise.
+    assert.equal(html.includes('Verified share'), false);
+    assert.equal(html.includes('100.0%'), false);
     assert.ok(html.includes('key-aaaa'));
     assert.equal(html.includes('foreign-model'), false);
     assert.equal(html.includes('$9.0000'), false);

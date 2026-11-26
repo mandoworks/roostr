@@ -45,7 +45,7 @@ function rankCell(row) {
 function anomalyCell(runs) {
   const n = Number(runs) || 0;
   if (n < 1) return '<span class="anomaly none">0<span class="sr-only"> anomalies</span></span>';
-  return `<span class="anomaly" title="duration or rework outside the normal range">${escapeHtml(
+  return `<span class="anomaly" title="duration or rework outside the normal range" tabindex="0">${escapeHtml(
     formatInt(n)
   )}<span class="sr-only"> anomalies</span></span>`;
 }
@@ -134,10 +134,10 @@ function recentTable(rows, tool) {
         ? `<span class="task-label">${escapeHtml(row.taskLabel)}</span>`
         : '<span class="muted">(no label)</span>';
       const handle = row.handle
-        ? `<a class="handle" href="${leaderboardHref(tool)}">${escapeHtml(row.handle)}</a>`
+        ? `<a class="handle" href="${leaderboardHref(tool, { handle: row.handle })}">${escapeHtml(row.handle)}</a>`
         : '<span class="muted">n/a</span>';
       const anomaly = row.anomaly
-        ? '<span class="tag anomaly" title="duration or rework outside the normal range">anomaly<span class="sr-only"> run</span></span>'
+        ? '<span class="tag anomaly" tabindex="0" title="duration or rework outside the normal range">anomaly<span class="sr-only"> run</span></span>'
         : '<span class="tag none">none</span>';
       const signed = row.signed
         ? '<span class="tag signed" title="the key is claimed by an account">signed<span class="sr-only"> by a claimed key</span></span>'
@@ -223,7 +223,7 @@ function contributorsPanel(contributors, tool) {
   const items = contributors.top
     .map(
       (row) =>
-        `<li><a class="handle" href="${leaderboardHref(tool)}">${escapeHtml(row.handle)}</a> <span class="num">${escapeHtml(
+        `<li><a class="handle" href="${leaderboardHref(tool, { handle: row.handle })}">${escapeHtml(row.handle)}</a> <span class="num">${escapeHtml(
           formatInt(row.runs)
         )} runs</span></li>`
     )
@@ -248,7 +248,7 @@ function legendHtml() {
     '<p class="legend">',
     '<strong>First-try pass</strong> counts a run as passed only when it passed with no rework. ',
     'A row under the minimum run count is <strong>provisional</strong> and always follows the table. ',
-    '<strong>Signed share</strong> is the share of the row\'s runs from a key that is verified; it is per key, not per person, and a shared install counts several people on one key. ',
+    '<strong>Signed share</strong> is the share of the row\'s runs from a key that is claimed; it is per key, not per person, and a shared install counts several people on one key. ',
     'An <strong>anomaly</strong> is a run whose duration or rework is outside the normal range; it still counts in the row. ',
     'Rows are split by <strong>effort</strong>, so one model can appear more than once.',
     ' A run can attach a <strong>skill</strong>; each <a href="/skills">skill page</a> has the compliance and same-kind delta.',
@@ -306,7 +306,7 @@ function headerHtml(data) {
     `<div class="fact"><dt>Runs</dt><dd>${escapeHtml(formatInt(totals.runs))}</dd></div>`,
     `<div class="fact"><dt>First-try rate</dt><dd>${escapeHtml(percent(totals.passRate))}</dd></div>`,
     `<div class="fact"><dt>95% interval</dt><dd>${escapeHtml(interval(totals))}</dd></div>`,
-    `<div class="fact"><dt>Verified share</dt><dd>${escapeHtml(percent(totals.verifiedShare))}</dd></div>`,
+    `<div class="fact"><dt>Signed share</dt><dd>${escapeHtml(percent(totals.verifiedShare))}</dd></div>`,
     `<div class="fact"><dt>Anomalies</dt><dd>${escapeHtml(formatInt(totals.anomalyRuns))}</dd></div>`,
     `<div class="fact"><dt>Last seen</dt><dd>${escapeHtml(formatDay(totals.lastSeen))}</dd></div>`,
     '</dl>',
@@ -351,7 +351,7 @@ ${legendHtml()}
 <section class="panel" aria-labelledby="effort-heading">
 <h2 id="effort-heading">Effort</h2>
 <p class="note">Every effort on its own. Sufficient rows are ranked first. ${effortNote}</p>
-${splitTable(data.efforts, effortRow, data.tool, 'Runs by effort', 'No effort row yet.')}
+${splitTable(data.efforts, effortRow, data.tool, 'Runs by effort', 'No effort row yet.', { group: 'Effort' })}
 </section>
 <section class="panel" aria-labelledby="kind-heading">
 <h2 id="kind-heading">Kind</h2>
