@@ -431,10 +431,11 @@ function helpLines(menu, sources, width = 100) {
   const groups = {
     move: ['MOVE', [
       ['↑↓ jk', 'select a worker'],
-      ['click', 'select a row · double click focuses · id copies'],
-      ['right click', 'menu: viewer, log, resume, id, approvals, kill'],
-      ['f', 'focus: Herdr viewer (optional)'],
-      ['y', 'copy worker id'],
+      ['click', 'select a row · double click opens detail · the worker cell copies the id'],
+      ['right click', 'menu: viewer, log, resume, id, focus, stop, close'],
+      ['f', 'focus: the selected pane (pane mode)'],
+      ['y', 'copy the worker or pane id'],
+      ['Del', 'stop: the selected worker, or an orchestrator group'],
       ['e', 'edit the task line'],
       ['click', 'a workspace header folds it'],
     ]],
@@ -443,7 +444,8 @@ function helpLines(menu, sources, width = 100) {
       ['$', 'tokens or cost (in today)'],
       ['v / w', `layout: ${_render.VIEWS.join(' ▸ ')} (${menu.view}) · w cards`],
       ['s', `scope: here ▸ all (${menu.scope})`],
-      ['p / P', usage],
+      ['p / [', usage],
+      ['P', 'pane mode: the live Herdr pane table'],
     ]],
     more: ['MORE', [
       ['S', 'spawn: pick tool, model, effort, host and launch headless'],
@@ -538,10 +540,56 @@ function logTail(file, lines = 3) {
 }
 
 
+// The detail box for an orchestrator: a permanent identity, not a measurement.
+// Only non-empty fields show, and there is no resume, RAM, usage or focus. Its
+// actions are rename, spawn, fold and the stop-group confirmation.
+function orchestratorDetailBox(r, width, now, opts = {}) {
+  const hits = [];
+  const node = opts.node || null;
+  const name = r.name || r.displayName || r.paneId;
+  const title = ` 🐓 ${name} 🐓 `;
+  const buttons = [
+    ['rename', '[n rename]'],
+    ['spawn', '[S spawn]'],
+    ['fold', '[space fold]'],
+    ['stop-group', '[Del stop group]'],
+    ['close', '[esc close]'],
+  ];
+  const btnW = buttons.reduce((n, [, t]) => n + ui.strWidth(t) + 1, 0);
+  const rule = Math.max(2, width - 4 - ui.strWidth(title) - btnW);
+  let head = C.dim('──') + bold(C.title(ui.clean(title))) + C.dim('─'.repeat(rule));
+  let x = 2 + ui.strWidth(title) + rule;
+  for (const [action, t] of buttons) {
+    head += ' ' + C.cyan(t);
+    if (x + ui.strWidth(t) < width) hits.push({ action, paneId: r.paneId, y: 0, x0: x + 1, x1: x + ui.strWidth(t) });
+    x += ui.strWidth(t) + 1;
+  }
+  const room = Math.max(10, width - 12);
+  const rows = [];
+  const push = (key, value) => rows.push({ key, lines: [`  ${C.dim(ui.padEnd(key, 10))}${value}`] });
+  if (r.cwd) push('cwd', C.text(ui.truncate(ui.clean(String(r.cwd).replace(os.homedir(), '~')), room)));
+  const total = node && Array.isArray(node.children) ? node.children.length : 0;
+  push('workers', C.text(`${total} worker${total === 1 ? '' : 's'}`));
+  const bad = node ? _model.blockedChildren(node).length : 0;
+  if (bad) push('blocked', C.red(`${bad} blocked/failed`));
+  if (r.task) push('task', C.text(ui.truncate(ui.clean(r.task), room)));
+  if (r.about) push('about', C.text(ui.truncate(ui.clean(r.about), room)));
+  if (r.model && r.model.v) push('model', C.dim('model ') + C.text(ui.clean(_model.shortModel(r.model.v))));
+  if (r.effort) push('effort', C.text(ui.clean(r.effort)));
+  if (r.session) push('session', C.text(ui.clean(r.session)));
+  push('state', C.text(_render.isLiveRow(r, now) ? 'live' : 'idle'));
+  const lines = [head];
+  for (const row of rows) lines.push(...row.lines);
+  return { lines: lines.map((l) => ui.clip(l, width)), hits, dropOrder: [] };
+}
+
+
 // The detail box for row `r`: who the worker is, what it is after, what it
 // does next, and its numbers. Returns its lines and the click regions of its
 // buttons (y counted from the box's first line).
 function detailBox(r, width, ts = null, notice = null, now = Date.now(), opts = {}) {
+  const isOrch = opts.isOrchestrator === true || _model.isOrchestratorRow(r, new Set());
+  if (isOrch) return orchestratorDetailBox(r, width, now, opts);
   const hits = [];
   const herdrOnline = opts.herdrOnline !== false;
   const title = ` ${r.name} `;
@@ -559,6 +607,7 @@ function detailBox(r, width, ts = null, notice = null, now = Date.now(), opts = 
     ['copy-id', copyBtn],
     ...(resume ? [['copy-command', '[c copy cmd]']] : []),
     ...(canFocus ? [['jump', '[f focus]']] : []),
+    ['stop', '[Del stop]'],
     ['close', '[esc close]'],
   ];
   const btnW = buttons.reduce((n, [, t]) => n + ui.strWidth(t) + 1, 0);
@@ -927,8 +976,8 @@ function optionsLines(model, menu, width = 100, metric = 'tokens') {
   lines.push(field('layout (v)', C.text(`${viewMode}  ${C.dim('(cycle: auto ▸ line ▸ wrap ▸ cards)')}`)));
   lines.push(field('scope (s)', C.text(`${scopeMode}  ${C.dim('(cycle: here ▸ all)')}`)));
   lines.push(field('metric ($)', C.text(`${metric}  ${C.dim('(cycle: tokens ▸ cost)')}`)));
-  const paneMode = menu ? menu.panes : 'hide';
-  lines.push(field('herdr panes (p)', C.text(`${paneMode}  ${C.dim('(cycle: hide ▸ show legacy pane rows)')}`)));
+  const paneView = menu && menu.paneMode ? 'panes' : 'workers';
+  lines.push(field('pane mode (P)', C.text(`${paneView}  ${C.dim('(P flips worker tree ▸ flat pane table)')}`)));
   const budgetStr = model.dailyBudget ? _model.fmtCost(model.dailyBudget) : 'none';
   const spendStr = ts ? _model.fmtCost(ts.total) : (model.rows.some((r) => r.cost.v !== null) ? _model.fmtCost(model.rows.reduce((acc, r) => acc + (r.cost.v || 0), 0)) : 'none');
   lines.push(field('daily budget', C.text(`${budgetStr}  ${C.dim(`(spent: ${spendStr})`)}`)));
@@ -2485,7 +2534,11 @@ const CONTEXT_ITEMS = [
   { key: 't', action: 'tail-log', label: 'Tail log' },
   { key: 'r', action: 'copy-resume', label: 'Copy resume', needsSession: true },
   { key: 'y', action: 'copy-id', label: 'Copy id' },
+  { key: 'f', action: 'jump', label: 'Focus', needsPane: true },
+  { key: 'D', action: 'detail', label: 'Detail' },
   { key: 'a', action: 'approvals', label: 'Approvals' },
+  { key: 'Del', action: 'stop-group', label: 'Stop group', orchestratorOnly: true },
+  { key: 'Del', action: 'stop', label: 'Stop', workerOnly: true },
   { key: 'k', action: 'kill', label: 'Kill' },
   { key: 'c', action: 'close-pane', label: 'Close pane', needsPane: true },
 ];
@@ -2526,6 +2579,68 @@ function verifyProcess(row, deps = {}) {
   return { ok: true };
 }
 
+// The plan a Delete press arms. An orchestrator stops as a group: its workers
+// first, then the identity itself. A worker stops alone. The message is what the
+// footer shows until a second key decides.
+function planStopGroup(entry) {
+  if (!entry || !entry.row) return null;
+  const row = entry.row;
+  const isOrch = entry.depth === 0 || _model.isOrchestratorRow(row, new Set());
+  if (isOrch) {
+    const workers = (entry.node && Array.isArray(entry.node.children)) ? entry.node.children.slice() : [];
+    const name = row.name || (entry.node && entry.node.name) || row.paneId;
+    return {
+      kind: 'orchestrator',
+      orchestrator: row,
+      workers,
+      message: `stop jefa 🐓 ${name} 🐓 and ${workers.length} worker${workers.length === 1 ? '' : 's'}? y confirm · n cancel`,
+    };
+  }
+  return {
+    kind: 'worker',
+    orchestrator: null,
+    workers: [row],
+    message: `stop ${row.name || row.paneId}? y confirm · n cancel`,
+  };
+}
+
+// The write half of a group stop. Every target with a pid is verified, and only
+// a verified pid gets a SIGTERM. A row without a pid is counted, never guessed.
+function stopGroup(targets, deps = {}) {
+  const verify = deps.verifyProcess || verifyProcess;
+  const kill = deps.kill || ((pid) => process.kill(pid, 'SIGTERM'));
+  let stopped = 0;
+  let refused = 0;
+  let noPid = 0;
+  const killed = [];
+  for (const row of targets || []) {
+    if (!row) continue;
+    if (!Number.isFinite(row.pid)) { noPid++; continue; }
+    const verdict = verify(row);
+    if (!verdict.ok) { refused++; continue; }
+    try {
+      kill(row.pid);
+      stopped++;
+      killed.push(row);
+    } catch {
+      refused++;
+    }
+  }
+  return { stopped, refused, noPid, killed, text: `stopped ${stopped} · refused ${refused} · no pid ${noPid}` };
+}
+
+// After a stop the ephemeral workers are done and the orchestrator stays a
+// permanent identity: idle, never archived.
+function stoppedStates(plan, deps = {}) {
+  const update = deps.update || ((id, patch) => require('../registry').updateStatus(id, patch));
+  for (const w of plan.workers || []) {
+    if (w && w.paneId) update(w.paneId, { state: 'done' });
+  }
+  if (plan.orchestrator && plan.orchestrator.paneId && plan.orchestrator.mode !== 'pane') {
+    update(plan.orchestrator.paneId, { state: 'idle' });
+  }
+}
+
 // The menu itself, drawn inside the frame so it never floats over the cursor.
 function contextMenuLines(menu, model, width, target = null) {
   // The caller passes the tree entry's row: a menu index is tree order, which
@@ -2536,7 +2651,10 @@ function contextMenuLines(menu, model, width, target = null) {
   const head = row ? `${ui.clean(row.name)} ${C.dim(`· ${row.paneId}`)}` : C.dim('no worker');
   lines.push(`${bold(C.cyan('menu'))}  ${head}`);
   const killState = canKill(row);
+  const isOrch = Boolean(row) && _model.isOrchestratorRow(row, new Set());
   for (const item of CONTEXT_ITEMS) {
+    if (item.orchestratorOnly && !isOrch) continue;
+    if (item.workerOnly && isOrch) continue;
     let disabled = null;
     if (item.action === 'kill' && !killState.ok) disabled = killState.reason;
     else if (item.needsSession && !(row && row.session)) disabled = 'no session to resume';
@@ -3347,4 +3465,4 @@ function skillKey(st, key, deps = {}) {
 }
 
 
-Object.assign(module.exports, { AGENT_COLOUR, CONTEXT_ITEMS, EIGHTHS, EFFORT_BY_TIER, GRILL_MODES, KIND_EFFORTS, LOG_KINDS, MODEL_COLUMNS, MODEL_GAP, MODEL_LIMIT, MODEL_NAME_MAX, MODEL_ROUTE_MIN_RUNS, MODEL_ROUTE_SORTS, ORCHESTRATE_TABS, ORCH_WINDOWS, ROLE_EFFORTS, SETUP_ROWS, SPAWN_DIRECT_TOOLS, SPAWN_EFFORTS, SPAWN_FIELDS, SPAWN_HOSTS, SPAWN_T3_FIELDS, SPAWN_TOOLS, TASK_KIND_ROWS, agentPaint, apportion, approvalAction, approvalLines, approvalState, approvalSuggestionAction, approvalsFile, backupAgo, backupLines, canKill, cloneConfig, collectModels, configRouteRows, contextMenuLines, cycleValue, daemonLines, detailBox, disabledCandidates, discoverPlanDirs, findTokscale, fmtReset, headLines, helpLines, hourChart, isKnownTaskKind, loadApprovals, loadPendingSpawnTasks, loadPlanTasks, logAgo, logViewLines, modelCells, modelLayout, modelPaint, modelRouteCost, modelRouteKey, modelRouteLastUsed, modelRouteLines, modelRoutePins, modelRouteRationale, modelRouteRows, modelRouteState, modelRouteTargets, modelRouteVisible, modelShareLines, modelStatLine, modelTableLines, optionsLines, orchestrateKey, orchestrateLines, orchestrateState, paceCell, paceLine, providerOf, providers, rebuildSummaryInPlace, refreshBackups, refreshSkillState, refreshT3Capabilities, resetT3AvailabilityCache, resetT3CapabilitiesCache, resolveRepoRoot, routeNormalize, saveTaskOverride, setupApplyEdit, setupCycle, setupEnter, setupKey, setupLines, setupReady, setupSpace, setupState, shortDir, skillKey, skillLines, skillState, skillTargets, sourcesOf, spawnBadge, spawnCycleField, spawnCycleValue, spawnFieldLabel, spawnFields, spawnKey, spawnLaunch, spawnLines, spawnModelChoices, spawnModelsByTool, spawnState, spawnTaskFile, spawnValues, summaryModelStats, summaryRouteRows, t3EffortOptions, t3IsAvailable, t3LaunchPreflight, t3ProviderChoices, taskKindOf, todayLines, tokensOf, verifyProcess, workspaceRows });
+Object.assign(module.exports, { AGENT_COLOUR, CONTEXT_ITEMS, EIGHTHS, EFFORT_BY_TIER, GRILL_MODES, KIND_EFFORTS, LOG_KINDS, MODEL_COLUMNS, MODEL_GAP, MODEL_LIMIT, MODEL_NAME_MAX, MODEL_ROUTE_MIN_RUNS, MODEL_ROUTE_SORTS, ORCHESTRATE_TABS, ORCH_WINDOWS, ROLE_EFFORTS, SETUP_ROWS, SPAWN_DIRECT_TOOLS, SPAWN_EFFORTS, SPAWN_FIELDS, SPAWN_HOSTS, SPAWN_T3_FIELDS, SPAWN_TOOLS, TASK_KIND_ROWS, agentPaint, apportion, approvalAction, approvalLines, approvalState, approvalSuggestionAction, approvalsFile, backupAgo, backupLines, canKill, cloneConfig, collectModels, configRouteRows, contextMenuLines, cycleValue, daemonLines, detailBox, disabledCandidates, discoverPlanDirs, findTokscale, fmtReset, headLines, helpLines, hourChart, isKnownTaskKind, loadApprovals, loadPendingSpawnTasks, loadPlanTasks, logAgo, logViewLines, modelCells, modelLayout, modelPaint, modelRouteCost, modelRouteKey, modelRouteLastUsed, modelRouteLines, modelRoutePins, modelRouteRationale, modelRouteRows, modelRouteState, modelRouteTargets, modelRouteVisible, modelShareLines, modelStatLine, modelTableLines, optionsLines, orchestrateKey, orchestrateLines, orchestrateState, paceCell, paceLine, providerOf, providers, rebuildSummaryInPlace, refreshBackups, refreshSkillState, refreshT3Capabilities, resetT3AvailabilityCache, resetT3CapabilitiesCache, resolveRepoRoot, routeNormalize, saveTaskOverride, setupApplyEdit, setupCycle, setupEnter, setupKey, setupLines, setupReady, setupSpace, setupState, shortDir, skillKey, skillLines, skillState, skillTargets, sourcesOf, spawnBadge, spawnCycleField, spawnCycleValue, spawnFieldLabel, spawnFields, spawnKey, spawnLaunch, spawnLines, spawnModelChoices, spawnModelsByTool, spawnState, spawnTaskFile, spawnValues, summaryModelStats, summaryRouteRows, t3EffortOptions, t3IsAvailable, t3LaunchPreflight, t3ProviderChoices, taskKindOf, todayLines, tokensOf, verifyProcess, workspaceRows, orchestratorDetailBox, planStopGroup, stopGroup, stoppedStates });

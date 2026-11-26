@@ -253,11 +253,13 @@ test('render: snapshot of a full board', async () => {
   ui.setColor(false);
   const out = board.render(m, { width: 118, load: [1.5, 1.25, 1] });
   const lines = out.split('\n');
-  assert.match(lines[0], /^1 orchestrator · 5 workers   example crew   ● 2 working · ○ 1 idle · ◼ 1 blocked · ✓ 1 done/);
+  assert.match(lines[0], /^1 jefa · 5 workers   example crew   ● 2 working · ○ 1 idle · ◼ 1 blocked · ✓ 1 done/);
   assert.equal(lines[1], '● Always  ○ Never');
   assert.equal(lines[2], '◼ 1 BLOCKED: copy 30s');
-  const headLine = lines.find((l) => /^ {5}state +owner +worker +model +eff +ram +cost +ctx +tokens/.test(l));
+  const headLine = lines.find((l) => /^ {5}state +worker +model +eff/.test(l));
   assert.ok(headLine, 'header aligns with 5-space child gutter and omits task line in auto view');
+  assert.match(headLine, /ram +cost +ctx +tokens/);
+  assert.doesNotMatch(headLine, /owner/);
   assert.doesNotMatch(headLine, /task line/);
   assert.ok(lines.includes('▾ 🐓 head-honcho  5 workers · 1 blocked/failed'), 'synthetic orchestrator renders cleanly');
   assert.equal(lines[lines.length - 1], '↑↓ select · ↵ logs · D detail · S spawn · ? keys · q quit');
@@ -277,17 +279,19 @@ test('render: narrow panes clip every line, colour on or off', () => {
 test('render: line view drops low priority columns first, task line stays', () => {
   const m = board.buildModel(sample());
   ui.setColor(false);
-  const head = (w) => board.render(m, { width: w, load: [1, 1, 1], view: 'line' }).split('\n').find((l) => /^ *state +owner /.test(l));
-  assert.match(head(118), /^ *state +owner +worker +model +eff +ram +cost +ctx +tokens +task line/);
-  // Narrower: the state word goes first, every column stays.
-  assert.match(head(86), /^ *state +owner /);
+  const head = (w) => board.render(m, { width: w, load: [1, 1, 1], view: 'line' }).split('\n').find((l) => /^ *state +worker /.test(l));
+  assert.match(head(118), /^ *state +worker +model +eff +ram +cost +ctx +tokens/);
+  assert.doesNotMatch(head(118), /owner/);
+  // The state word never drops: only the glyph and age remain when narrow.
+  assert.match(head(86), /^ *state +worker /);
   assert.ok(board.render(m, { width: 86, view: 'line' }).includes('○ 4m'));
-  // Optional numbers give way before state and owner.
-  assert.match(head(76), /state +owner/);
-  assert.doesNotMatch(head(60), /ctx/);
-  assert.match(head(60), /state +owner/);
-  assert.doesNotMatch(head(48), /owner +worker/);
-  assert.match(head(44), /^ *state +owner/);
+  // Optional numbers give way, in order: tag, tokens, ctx, skills, cost, eff, ram.
+  assert.doesNotMatch(head(118), /tag/);
+  assert.match(head(118), /tokens/);
+  assert.doesNotMatch(head(70), /tokens/);
+  assert.doesNotMatch(head(60), /tokens/);
+  assert.match(head(60), /^ *state +worker +model/);
+  assert.match(head(44), /^ *state +worker/);
   for (const w of [44, 48, 55, 60, 70, 80]) {
     assert.ok(board.render(m, { width: w, view: 'line' }).includes('write the A'), `task line at width ${w}`);
   }
@@ -309,9 +313,9 @@ test('render: wrap view puts every task line under its row', () => {
   ui.setColor(false);
   const lines = board.render(m, { width: 80, view: 'wrap' }).split('\n');
   const i = lines.findIndex((l) => l.includes('docs '));
-  assert.match(lines[i], /○ 4m +docs +w1:p1 +opus +med/);
+  assert.match(lines[i], /○ idle 4m +docs \(w1:p1\) +opus +med/);
   assert.equal(lines[i + 1], '   write the API guide  REPORT READY   GREEN ');
-  assert.doesNotMatch(lines.find((l) => /^ *state +owner /.test(l)), /task line/);
+  assert.doesNotMatch(lines.find((l) => /^ *state +worker /.test(l)), /task line/);
 });
 
 test('render: cards view renders multi-line agent cards with ctx bar and metrics', () => {
@@ -335,8 +339,8 @@ test('agent column: short model name and effort letter', () => {
   const m = board.buildModel(sample());
   ui.setColor(false);
   const out = board.render(m, { width: 118, view: 'line' });
-  assert.match(out, /○ idle 4m +docs +w1:p1 +opus +med/);
-  assert.match(out, /helper +w1:p4/);
+  assert.match(out, /○ idle 4m +docs \(w1:p1\) +opus +med/);
+  assert.match(out, /helper \(w1:p4\)/);
 });
 
 test('render: blocked panes lead their workspace, quiet unknowns, folded groups', () => {
@@ -451,7 +455,7 @@ test('render: line 0 is a four-zone live status bar with click regions', () => {
   const hits = [];
   const out = board.render(m, { width: 200, height: 30, load: [2.14, 1.8, 1.1], hits }).split('\n');
   assert.ok(!out[0].includes('🐓ROOSTR🐓'), 'the pane header carries the name now');
-  assert.ok(out[0].startsWith('1 orchestrator · 5 workers'), 'the counts lead line 0');
+  assert.ok(out[0].startsWith('1 jefa · 5 workers'), 'the counts lead line 0');
   assert.match(out[0], /● 2 working · ○ 1 idle · ◼ 1 blocked · ✓ 1 done/);
   assert.match(out[0], /today \$3\.45 ⚡ 1\.2×/);
   assert.match(out[0], /14:30 {2}load 2\.14 1\.80 1\.10/);
@@ -518,7 +522,7 @@ test('render: detail box for the selected row, with its buttons', () => {
   const out = board.render(m, { width: 120, height: 40, menu: { tags: 'off', view: 'auto', scope: 'all' }, selected: i, detail: true, hits }).split('\n');
   const top = out.findIndex((l) => l.startsWith('── '));
   assert.ok(top > 0, 'box header');
-  assert.match(out[top], /\[f focus\] \[esc close\]$/);
+  assert.match(out[top], /\[f focus\] \[Del stop\] \[esc close\]$/);
   assert.match(out[top + 1], /^  owner +docs$/);
   assert.match(out[top + 2], /^  task +write the API guide$/);
   assert.match(out[top + 3], /^  tool +claude · model opus · effort medium$/);
@@ -946,7 +950,10 @@ test('role and about: row suffix, detail lines and JSON fields', () => {
 
   const rowLine = board.render(m, { width: 140, menu: { tags: 'off', view: 'auto', scope: 'all' } })
     .split('\n').find((l) => l.includes('w1:p1'));
-  assert.match(rowLine, /docs · board core and CLI/);
+  // The owner column is gone: the section header is the owner, and the role
+  // lives in the detail drawer.
+  assert.match(rowLine, /docs \(w1:p1\)/);
+  assert.doesNotMatch(rowLine, /board core and CLI/);
 
   const i = board.visibleTree(m).findIndex((e) => e.row && e.row.paneId === 'w1:p1');
   const box = board.render(m, { width: 120, height: 40, selected: i, detail: true }).split('\n');
@@ -1132,7 +1139,8 @@ test('banner: blocked panes, panes over budget, today over the daily budget', ()
   assert.match(out.split('\n')[2], /^◼ 1 BLOCKED: copy 30s │ \$ 1 OVER BUDGET: docs \$6\.50\/\$5\.00/);
   assert.match(out.split('\n')[0], /today \$41\.20/);
   const calm = board.buildModel({ ...sample(), mem: { tags: {}, status: {} }, snap: { ...input.snap, agents: input.snap.agents.slice(1) } });
-  assert.deepEqual(board.banner({ ...calm, rows: calm.rows.filter((r) => r.status !== 'blocked') }), []);
+  const noBlocked = calm.rows.filter((r) => r.status !== 'blocked');
+  assert.deepEqual(board.banner({ ...calm, rows: noBlocked, workerRows: noBlocked }), []);
 });
 
 test('budgets: amber from 80%, red at 100%, crew pane budget wins', () => {
@@ -1212,7 +1220,7 @@ test('render: the frame always fits the pane height', () => {
         const where = `${width}x${height} ${name}`;
         assert.ok(lines.length <= height, `${where}: ${lines.length} lines`);
         assert.match(lines[lines.length - 1], /q quit/, `${where}: footer is last`);
-        if (height >= 2) assert.ok(/orch/.test(lines[0]), `${where}: status bar is first`);
+        if (height >= 2) assert.ok(/jefa|worker/.test(lines[0]), `${where}: status bar is first`);
         for (const h of hits) {
           assert.ok(h.y < lines.length, `${where}: hit y ${h.y}`);
           assert.ok(h.x1 < width, `${where}: hit x1 ${h.x1}`);
@@ -1993,7 +2001,7 @@ test('usage limits: Shift+P (P) toggles sub-views inside subscription, condensin
     menu: { tags: 'tokens', view: 'auto', scope: 'all', provider: 'agy', subview: 'agy gemini', hasSubviews: true },
   });
   assert.match(menuBarOut, /\[usage: agy \(gemini\)\]/);
-  assert.match(menuBarOut, /p P/);
+  assert.match(menuBarOut, /p \[/);
 });
 
 test('menu: orchestrate item has hit region when orchestration enabled', () => {
@@ -2658,9 +2666,9 @@ test('collect: herdr down keeps the board and shows headless registry workers', 
 
     ui.setColor(false);
     const out = board.render(m, { width: 160, view: 'line' });
-    assert.match(out, /ana +mac-worker-1/);
+    assert.match(out, /mac-worker-1/);
     assert.doesNotMatch(out, /\[headless\]/);
-    assert.match(out, /\bhb \d/);
+    assert.doesNotMatch(out, /\bhb \d/);
   } finally {
     herdr.snapshot = savedSnapshot;
     if (savedRegistry === undefined) delete process.env.ROOSTR_REGISTRY;
@@ -2950,8 +2958,8 @@ test('pkg-tui-minimal: empty optional columns auto-omit for bare headless rows a
   const autoLines = board.render(m, { width: 140, view: 'auto' }).split('\n');
   const autoHead = autoLines.find((l) => /^ {5}state /.test(l));
   assert.ok(autoHead, 'header has 5-space tree gutter');
-  assert.doesNotMatch(autoHead, /owner|eff|ctx|tokens|cost|task line/);
-  assert.match(autoHead, /^ {5}state +worker +model +ram *$/);
+  assert.doesNotMatch(autoHead, /owner|eff|task line/);
+  assert.match(autoHead, /^ {5}state +worker +model +ram +cost +ctx +tokens *$/);
   assert.ok(autoLines.includes('▾ 🐓 head-honcho  2 workers'), 'synthetic orchestrator is clean');
 
   const lineLines = board.render(m, { width: 140, view: 'line' }).split('\n');

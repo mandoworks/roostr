@@ -293,9 +293,12 @@ async function collect(opts, mem) {
   }
   const headlessRss = await headlessTreeRss(registryRows, now);
   // tokscale is slow, so only a live board starts it; --once would wait on it.
+  // The workspace totals also start in the background and the last cached
+  // result shows, so a frame never blocks on the first slow call.
   const tokscaleData = opts.live ? tokscale.today(now) : null;
+  const tokscaleWorkspaces = opts.live ? tokscale.workspaces(now) : null;
   const model = _model.buildModel({
-    snap, agents, screens, reports, events, rss, headlessRss, tokscale: tokscaleData, crewFor, mem, now, budget: opts.budget, trust, tagScope: opts.tagScope,
+    snap, agents, screens, reports, events, rss, headlessRss, tokscale: tokscaleData, tokscaleWorkspaces, crewFor, mem, now, budget: opts.budget, trust, tagScope: opts.tagScope,
     registry: registryRows, hostMem: readHostMem(), herdrOnline, sort: opts.sort, showArchived: Boolean(opts.showArchived), hidePanes: opts.panes !== 'show',
     headName: loadedConfig.config.headName, headNames: config.HEAD_NAMES.map((h) => h.name),
     taskTitles: _model.loadTaskTitles([process.cwd(), opts.planDir]),
@@ -341,6 +344,7 @@ async function collect(opts, mem) {
   const limits = newestLimits(usageReports, now);
   model.limits = burn.forecast(limits, now, { save: Boolean(opts.live) });
   model.tokscale = tokscaleData;
+  model.tokscaleWorkspaces = tokscaleWorkspaces;
   // The hourly chart costs a tokscale run per agent, so it starts only once
   // the today view has been opened.
   model.hourly = opts.live && opts.wantHourly && model.tokscale

@@ -16,12 +16,19 @@ const EVERY_MS = 5 * 60 * 1000;
 const HOURLY_EVERY_MS = 30 * 60 * 1000;
 const MAX_CLIENTS = 5;
 const ARGV = ['-n', '10', 'tokscale', '--json', '--today', '--group-by', 'client,session,model', '--no-spinner'];
+// A worker with no session-level match is found by the directory it runs in, so
+// the same slow poll also groups the day by workspace.
+const WS_ARGV = ['-n', '10', 'tokscale', '--json', '--today', '--group-by', 'workspace,model', '--no-spinner'];
 const COUNTS = ['input', 'output', 'cacheRead', 'cacheWrite', 'reasoning', 'cost'];
 const RUN_OPTS = { timeout: 60 * 1000, maxBuffer: 64 * 1024 * 1024 };
 
 let last = null; // { at, total, sessions, clients }
 let running = false;
 let started = -Infinity;
+
+let lastWorkspaces = null; // { at, workspaces: { key: { key, label, client, models, ...counts } } }
+let wsRunning = false;
+let wsStarted = -Infinity;
 
 let lastHourly = null; // { at, hours: { 'HH': { client: { tokens, cost } } } }
 let hourlyRunning = false;
@@ -81,6 +88,44 @@ function parse(text, now) {
     m.clients = [...modelClients.get(name)].sort();
   }
   return { at: now, total: d.totalCost, sessions, clients, models };
+}
+
+// tokscale's grouped-by-workspace JSON -> { at, workspaces: { key: totals } },
+// where each total carries the parsed counters, the workspace label, the client
+// and the models seen there. Null when the payload is not what we expect.
+function parseWorkspaces(text, now) {
+  const d = jsonOf(text);
+  if (!d || !Array.isArray(d.entries)) return null;
+  const workspaces = {};
+  for (const e of d.entries) {
+    if (!e) continue;
+    const key = typeof e.workspaceKey === 'string' && e.workspaceKey ? e.workspaceKey
+      : (typeof e.workspace === 'string' && e.workspace ? e.workspace : null);
+    if (!key) continue;
+    const w = workspaces[key] || (workspaces[key] = { key, label: null, client: null, models: [], ...zero() });
+    if (typeof e.workspaceLabel === 'string' && e.workspaceLabel) w.label = e.workspaceLabel;
+    if (typeof e.client === 'string' && e.client && !w.client) w.client = e.client;
+    if (typeof e.model === 'string' && e.model && !w.models.includes(e.model)) w.models.push(e.model);
+    add(w, e);
+  }
+  return { at: now, workspaces };
+}
+
+// The newest workspace totals for today, or null. Starts a background refresh
+// when one is due; the last result keeps showing until the next one lands, so a
+// frame never waits on the first slow call. `run` is execFile (tests swap it).
+function workspaces(now = Date.now(), run = execFile) {
+  if (!wsRunning && now - wsStarted >= EVERY_MS) {
+    wsRunning = true;
+    wsStarted = now;
+    const child = run('nice', WS_ARGV, RUN_OPTS, (err, stdout) => {
+      wsRunning = false;
+      if (!err) lastWorkspaces = parseWorkspaces(stdout, now) || lastWorkspaces;
+    });
+    if (child && child.unref) child.unref();
+  }
+  if (lastWorkspaces && !sameDay(lastWorkspaces.at, now)) return null;
+  return lastWorkspaces;
 }
 
 // One client's hourly JSON -> { 'HH': { tokens, cost } }, or null.
@@ -147,4 +192,4 @@ function hourly(now = Date.now(), clients = [], run = execFile) {
   return lastHourly;
 }
 
-module.exports = { parse, parseHourly, today, hourly };
+module.exports = { parse, parseHourly, parseWorkspaces, today, hourly, workspaces };

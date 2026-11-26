@@ -58,7 +58,7 @@ test('header and footer count workers, and the id column is worker while the nam
   ui.setColor(false);
   const out = board.render(m, { width: 120, view: 'line' }).split('\n');
   assert.match(out[0], /1 working/);
-  assert.match(out.find((l) => l.includes('owner')), /owner +worker +model/);
+  assert.match(out.find((l) => l.includes('state') && l.includes('worker')), /state +worker +model/);
   assert.match(out[0], /1 worker/);
   assert.match(out[out.length - 1], /↑↓ select · ↵ logs · D detail · S spawn · \? keys · q quit/);
   assert.ok(!out.join('\n').includes('no agent panes'));
@@ -82,7 +82,7 @@ test('detail box shows the worker fields in worker language', () => {
   const top = out.findIndex((l) => l.startsWith('── '));
   assert.ok(top > 0, 'detail box is open');
   const box = out.slice(top);
-  assert.match(box[0], /\[y copy id\] \[c copy cmd\] \[esc close\]$/);
+  assert.match(box[0], /\[y copy id\] \[c copy cmd\] \[Del stop\] \[esc close\]$/);
   for (const label of ['owner', 'task', 'tool', 'state', 'ram', 'log tail', 'resume', 't3 thread']) {
     assert.ok(box.some((l) => l.startsWith(`  ${label.padEnd(10)}`)), `${label} field`);
   }
@@ -99,10 +99,10 @@ test('help calls the viewer optional Herdr and keeps copy id', () => {
   const m = modelWith([worker()]);
   ui.setColor(false);
   const out = board.render(m, { width: 200, menu: { tags: 'off', view: 'auto', scope: 'all' }, help: true });
-  assert.match(out, /^  f +focus: Herdr viewer \(optional\)/m);
-  assert.match(out, /^  y +copy worker id/m);
+  assert.match(out, /^  f +focus: the selected pane \(pane mode\)/m);
+  assert.match(out, /^  y +copy the worker or pane id/m);
   assert.doesNotMatch(out, /double click jumps/);
-  assert.match(out, /double click focuses/);
+  assert.match(out, /double click opens detail/);
 });
 
 test('orchestrate tab lists registry heads and o cycles them', () => {
