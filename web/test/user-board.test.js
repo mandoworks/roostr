@@ -344,14 +344,14 @@ test('the board toggles private through the existing route and only for owned ro
   }
 });
 
-test('the root redirects to the board', async () => {
+test('the root redirects to the public leaderboard', async () => {
   const { store } = ownedStore();
   const server = createServer({ store, sessionSecret: SECRET });
   const port = await once(server);
   try {
     const res = await req(port, '/');
     assert.equal(res.status, 302);
-    assert.equal(res.headers.get('location'), '/user/');
+    assert.equal(res.headers.get('location'), '/leaderboard');
   } finally {
     server.close();
   }

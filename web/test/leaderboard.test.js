@@ -241,7 +241,7 @@ test('the server redirects / and serves the page, JSON and health', async () => 
   try {
     const root = await get(port, '/');
     assert.equal(root.status, 302);
-    assert.equal(root.headers.get('location'), '/user/');
+    assert.equal(root.headers.get('location'), '/leaderboard');
 
     const plural = await get(port, '/leaderboards');
     assert.equal(plural.status, 301);
@@ -269,6 +269,7 @@ test('the server redirects / and serves the page, JSON and health', async () => 
 
     const missing = await get(port, '/nope');
     assert.equal(missing.status, 404);
+    assert.ok(missing.text.includes('href="/leaderboard"'));
   } finally {
     server.close();
   }

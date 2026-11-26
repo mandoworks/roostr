@@ -13,7 +13,7 @@ const { rank, parseFilters } = require('./lib/leaderboard');
 const patterns = require('./lib/patterns');
 const retention = require('./lib/retention');
 const migrate = require('./migrate');
-const { renderPage, escapeHtml, formatDay } = require('./lib/render');
+const { renderPage, errorPage, escapeHtml, formatDay } = require('./lib/render');
 const renderUser = require('./lib/render-user');
 const modelPage = require('./lib/model-page');
 const renderModel = require('./lib/render-model');
@@ -1163,7 +1163,7 @@ function createServer({
         if (!csrfOk(req, origin)) return sendJson(res, 403, { error: 'CSRF check failed' });
       }
 
-      if (req.method === 'GET' && url.pathname === '/') return redirect(res, '/user/');
+      if (req.method === 'GET' && url.pathname === '/') return redirect(res, '/leaderboard');
       // The arena help and older docs print this plural path.
       if (req.method === 'GET' && (url.pathname === '/leaderboards' || url.pathname === '/leaderboards/')) {
         return redirect(res, '/leaderboard', 301);
@@ -1720,9 +1720,13 @@ function createServer({
         '/user/board.js',
         '/auth/verify',
       ];
-      if (known.includes(url.pathname)) return sendText(res, 405, 'method not allowed');
-
-      return sendText(res, 404, 'not found');
+      if (url.pathname.startsWith('/api/')) {
+        return sendJson(res, known.includes(url.pathname) ? 405 : 404, {
+          error: known.includes(url.pathname) ? 'method not allowed' : 'not found',
+        });
+      }
+      if (known.includes(url.pathname)) return sendHtml(res, 405, errorPage('Method not allowed', 'That page exists, but not for this request.'));
+      return sendHtml(res, 404, errorPage('Not found', `There is no page at ${url.pathname}.`));
     } catch (err) {
       process.stderr.write(`roostr-web: ${err && err.stack ? err.stack : err}\n`);
       if (!res.headersSent) return sendJson(res, 500, { error: 'internal error' });

@@ -205,6 +205,30 @@ function emptyHtml(filtered) {
   return `<p class="empty">${escapeHtml(message)}</p>`;
 }
 
+// A quiet, navigable error page. The API keeps JSON; only a browser GET reaches
+// this.
+function errorPage(title, message) {
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${escapeHtml(title)} · Roostr</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="wrap">
+<main id="main" tabindex="-1">
+<h1>${escapeHtml(title)}</h1>
+<p>${escapeHtml(message)}</p>
+<p><a href="/leaderboard">Back to the leaderboard</a></p>
+</main>
+</div>
+</body>
+</html>
+`;
+}
+
 function renderPage({
   rows = [],
   provisional = [],
@@ -272,6 +296,7 @@ ${footerHtml(generatedAt, filters.minRuns)}
 module.exports = {
   DEFAULT_SORT,
   ariaSort,
+  errorPage,
   escapeHtml,
   filterHref,
   formatInt,

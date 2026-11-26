@@ -313,3 +313,18 @@ test('panes: the menu offers Close pane only on a live Herdr row', () => {
   const offline = board.contextMenuLines({ index: 0 }, { rows: [pane], herdrOnline: false }, 80, pane);
   assert.equal(offline.hits.find((h) => h.action === 'ctx:close-pane').disabled, true);
 });
+
+test('task label: prose with a slash stays a label, a bare path keeps its dim line', () => {
+  const prose = build([registryRow({ id: 'orch-1', role: 'orchestrator' }), registryRow({
+    id: 'worker-1', parentId: 'orch-1',
+    task: 'Read docs/orchestration/tasks/pkg-a.md and reply with a summary',
+  })]);
+  const p = prose.rows.find((r) => r.paneId === 'worker-1');
+  assert.equal(p.taskPath, null);
+  assert.ok(p.taskLabel.startsWith('Read docs/orchestration/tasks/pkg-a.md'));
+  assert.ok(p.taskLabel.endsWith('…'));
+  const bare = build([registryRow({ id: 'orch-1', role: 'orchestrator' }), registryRow({
+    id: 'worker-2', parentId: 'orch-1', task: 'docs/orchestration/tasks/pkg-a.md',
+  })]);
+  assert.equal(bare.rows.find((r) => r.paneId === 'worker-2').taskPath, 'docs/orchestration/tasks/pkg-a.md');
+});

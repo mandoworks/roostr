@@ -264,7 +264,9 @@ function loadTaskTitles(dirs = []) {
 function taskLabelFor(task, titles = {}) {
   if (typeof task !== 'string' || !task.trim()) return null;
   const raw = task.trim();
-  const base = isPathLike(raw) ? path.basename(raw.replace(/[/\\]+$/, '')) : raw;
+  // Only a bare path is reduced to its basename. A prose prompt keeps its words.
+  const prose = /\s/.test(raw);
+  const base = !prose && isPathLike(raw) ? path.basename(raw.replace(/[/\\]+$/, '')) : raw;
   const bare = base.replace(/\.md$/i, '');
   const byId = (titles && (titles[raw] || titles[base] || titles[bare])) || null;
   const label = byId || bare || base;
@@ -594,7 +596,9 @@ function buildModel({
 
   for (const r of visibleRows) {
     r.taskLabel = taskLabelFor(r.task, taskTitles);
-    r.taskPath = isPathLike(r.task) ? r.task : null;
+    // Only a single path token gets the dim full-path line. Prose that happens to
+    // contain a slash (a prompt with a file reference) stays a one-line label.
+    r.taskPath = isPathLike(r.task) && !/\s/.test(r.task.trim()) ? r.task : null;
   }
   const orchestrators = buildTree(visibleRows, { headName, headNames });
 
