@@ -41,6 +41,11 @@ test('config: defaults when the file is missing', () => {
   assert.deepEqual(c.models, {});
   assert.equal(c.roles['head-honcho'].effort, 'high');
   assert.deepEqual(c.taskKinds.docs, { tool: '', model: '', fallbacks: [], effort: '' });
+  assert.deepEqual(c.share, { mode: 'off', url: 'https://roostr.mando.works', taskLabels: false });
+  assert.equal(c.skills.maxPerTask, 3);
+  assert.equal(c.skills.maxBytes, 16384);
+  assert.equal(c.skills.enabled, true);
+  assert.equal(c.skills.auto, true);
 });
 
 test('config: round trip writes mode 0600 and reads back', () => {
@@ -78,6 +83,7 @@ test('config: invalid values fall back with warnings', () => {
     headLanguage: 'xx',
     models: 'nope',
     roles: { worker: { tool: 'ghost', effort: 'turbo', args: 'no' } },
+    skills: { maxPerTask: 9, maxBytes: -1 },
   });
   assert.equal(c.headName, 'auto');
   assert.equal(c.headLanguage, 'en');
@@ -85,7 +91,16 @@ test('config: invalid values fall back with warnings', () => {
   assert.equal(c.roles.worker.tool, 'claude');
   assert.equal(c.roles.worker.effort, 'medium');
   assert.deepEqual(c.roles.worker.args, []);
-  assert.ok(warnings.length >= 3);
+  assert.equal(c.skills.maxPerTask, 3);
+  assert.equal(c.skills.maxBytes, 16384);
+  assert.ok(warnings.length >= 5);
+
+  const { config: customSkills, warnings: skillWarnings } = config.normalize({
+    skills: { maxPerTask: 0, maxBytes: 8192 },
+  });
+  assert.deepEqual(skillWarnings, []);
+  assert.equal(customSkills.skills.maxPerTask, 0);
+  assert.equal(customSkills.skills.maxBytes, 8192);
 });
 
 test('config: advisor reads the tier map from config and honors disabledModels', () => {

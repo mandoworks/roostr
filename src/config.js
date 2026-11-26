@@ -67,13 +67,13 @@ function defaultConfig() {
       reviewer: { tool: 'claude', model: '', effort: 'medium', args: [] },
     },
     grillSkill: { mode: 'recommended', command: '' },
-    skills: { roots: defaultSkillRoots(), maxPerTask: 3, enabled: true, auto: false },
+    skills: { roots: defaultSkillRoots(), maxPerTask: 3, maxBytes: 16384, enabled: true, auto: true },
     orchestration: { enabled: false },
     t3Remote: {
       sshHost: '', cwdMap: {}, connectTimeoutMs: 2000,
       transport: 'ssh', mcpUrl: '', environmentId: '', tokenFile: '',
     },
-    share: { mode: 'on', url: 'https://roostr.mando.works', taskLabels: true },
+    share: { mode: 'off', url: 'https://roostr.mando.works', taskLabels: false },
   };
 }
 
@@ -285,11 +285,16 @@ function normalize(raw) {
   }
   if (skills.maxPerTask !== undefined) {
     const n = Number(skills.maxPerTask);
-    if (Number.isInteger(n) && n >= 1 && n <= 3) config.skills.maxPerTask = n;
-    else warnings.push('skills.maxPerTask must be 1-3; using 3');
+    if (Number.isInteger(n) && n >= 0 && n <= 5) config.skills.maxPerTask = n;
+    else warnings.push('skills.maxPerTask must be 0-5; using 3');
+  }
+  if (skills.maxBytes !== undefined) {
+    const n = Number(skills.maxBytes);
+    if (Number.isInteger(n) && n > 0) config.skills.maxBytes = n;
+    else warnings.push('skills.maxBytes must be a positive integer; using 16384');
   }
   config.skills.enabled = bool(skills.enabled, true);
-  config.skills.auto = bool(skills.auto, false);
+  config.skills.auto = bool(skills.auto, true);
 
   const orchestration = plainObject(raw.orchestration) ? raw.orchestration : {};
   if (orchestration.enabled !== undefined && typeof orchestration.enabled !== 'boolean') {
@@ -352,7 +357,7 @@ function normalize(raw) {
   const shareMode = text(share.mode, 4).toLowerCase();
   if (shareMode) {
     if (SHARE_MODES.includes(shareMode)) config.share.mode = shareMode;
-    else warnings.push('share.mode must be on or off; using on');
+    else warnings.push('share.mode must be on or off; using off');
   }
   if (share.url !== undefined) {
     if (typeof share.url !== 'string' || !text(share.url, 240)) {
@@ -364,7 +369,7 @@ function normalize(raw) {
   }
   if (share.taskLabels !== undefined) {
     if (typeof share.taskLabels !== 'boolean') {
-      warnings.push('share.taskLabels must be true or false; using true');
+      warnings.push('share.taskLabels must be true or false; using false');
     } else {
       config.share.taskLabels = share.taskLabels;
     }

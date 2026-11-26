@@ -134,8 +134,14 @@ function writeState(next, file) {
 
 // ---- envelope --------------------------------------------------------------
 
-function hashTask(task) {
-  return crypto.createHash('sha256').update(typeof task === 'string' ? task : '').digest('hex');
+function hmacTask(task, secret) {
+  const value = typeof task === 'string' ? task : '';
+  if (!secret) return crypto.createHash('sha256').update(value).digest('hex');
+  return crypto.createHmac('sha256', secretBytes(secret)).update(value).digest('hex');
+}
+
+function hashTask(task, secret) {
+  return hmacTask(task, secret);
 }
 
 // The label is a title prefix, never the prompt body: control characters and
@@ -173,7 +179,7 @@ function skillsFrom(spawn) {
 // Keep the contract field order so a body is stable and inspectable.
 function envelopeFor(spawn, outcome, deps = {}) {
   const host = deps.host || 'ovh';
-  const taskLabel = deps.labels === false ? null : taskLabelFrom(spawn.task);
+  const taskLabel = deps.labels === true ? taskLabelFrom(spawn.task) : null;
   return {
     schema: SCHEMA,
     id: outcome.runId,
@@ -187,7 +193,7 @@ function envelopeFor(spawn, outcome, deps = {}) {
     rework: Math.max(0, Math.floor(finiteOrNull(outcome.rework) ?? 0)),
     durationMs: finiteOrNull(outcome.durationMs),
     ...costFrom(outcome, spawn, deps.row || null),
-    taskHash: hashTask(spawn.task),
+    taskHash: hmacTask(spawn.task, deps.secret),
     ...(taskLabel ? { taskLabel } : {}),
     skills: skillsFrom(spawn),
     source: `roostr/${version.VERSION}`,
@@ -252,6 +258,8 @@ function pendingEnvelopes(opts = {}) {
   }
 
   const chosen = [];
+  const keyInfo = opts.secret ? null : loadKey({ create: false, keyFile: opts.keyFile });
+  const secret = opts.secret || (keyInfo && keyInfo.key ? keyInfo.key.secret : null);
   const seen = new Set();
   const push = (runId) => {
     if (seen.has(runId)) return;
@@ -267,6 +275,7 @@ function pendingEnvelopes(opts = {}) {
       host: opts.host || defaultHost(env),
       tool: opts.tool || configuredTool,
       labels: opts.labels,
+      secret,
       row,
     }));
   };
@@ -399,7 +408,7 @@ function effectiveMode(loaded) {
 }
 
 function effectiveLabelsFor(env, loaded) {
-  return config.labelsFromEnv(env.ROOSTR_SHARE_LABELS, loaded.config.share.taskLabels !== false);
+  return config.labelsFromEnv(env.ROOSTR_SHARE_LABELS, loaded.config.share.taskLabels === true);
 }
 
 function effectiveLabels(loaded) {
@@ -437,6 +446,29 @@ function statusPayload(opts = {}) {
       return warnings;
     })(),
   };
+}
+
+function rotateLegacyKey(opts = {}) {
+  const file = opts.keyFile || keyPath();
+  const existing = state.readJson(file);
+  if (!existing || typeof existing.id !== 'string' || typeof existing.secret !== 'string') {
+    return { rotated: false, key: existing || null };
+  }
+  if (existing.secret !== existing.id) {
+    return { rotated: false, key: existing };
+  }
+  const next = {
+    ...existing,
+    secret: crypto.randomBytes(32).toString('hex'),
+    rotatedAt: new Date(typeof opts.now === 'number' ? opts.now : Date.now()).toISOString(),
+  };
+  state.writeJson(file, next);
+  try {
+    fs.chmodSync(file, 0o600);
+  } catch {
+    // Backends without POSIX modes are fine.
+  }
+  return { rotated: true, key: next };
 }
 
 function setMode(mode) {
@@ -515,8 +547,21 @@ async function main(argv = [], deps = {}) {
     if (sub === 'enable' || sub === 'disable') {
       const mode = sub === 'enable' ? 'on' : 'off';
       const share = setMode(mode);
-      if (json) out.write(JSON.stringify({ mode: share.mode, url: share.url }) + '\n');
-      else out.write(`share: ${share.mode} (${share.url})\n`);
+      const rot = sub === 'enable' ? rotateLegacyKey() : { rotated: false, key: null };
+      if (json) {
+        out.write(JSON.stringify({ mode: share.mode, url: share.url, ...(sub === 'enable' ? { keyRotated: rot.rotated } : {}) }) + '\n');
+      } else {
+        out.write(`share: ${share.mode} (${share.url})\n`);
+        if (rot.rotated) out.write('share: rotated legacy key secret\n');
+        if (sub === 'enable') {
+          const sample = envelopeFor(
+            { at: new Date().toISOString(), tool: 'claude', model: 'example-model', effort: 'medium', kind: 'feature', task: 'example task' },
+            { runId: 'run-example', outcome: 'pass', durationMs: 12000, rework: 0 },
+            { labels: false, secret: rot.key ? rot.key.secret : null },
+          );
+          out.write(`sample envelope:\n${JSON.stringify(sample, null, 2)}\n`);
+        }
+      }
       return 0;
     }
 
@@ -602,7 +647,9 @@ module.exports = {
   loadKey,
   sign,
   headersFor,
+  hmacTask,
   hashTask,
+  rotateLegacyKey,
   taskLabelFrom,
   skillsFrom,
   envelopeFor,
