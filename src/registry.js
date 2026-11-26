@@ -53,6 +53,7 @@ const USAGE = [
   '       roostr registry register --id <id> [--owner <name>] [--task <text>] [--host <host>] [--state <state>] [--mode <headless|pane>] [--role <orchestrator|worker>] [--parent <id>] [--archived]',
   '       roostr registry status --id <id> --state <state> [--task <text>] [--session <id>] [--rss-kb <n>] [--pid <n>] [--command <cmd>] [--role <role>] [--parent <id>]',
   '       roostr registry archive <id>',
+  '       roostr registry archive-terminal',
   '       roostr registry unarchive <id>',
   '       roostr registry token --label <label> [--role worker|resident-operator] [--host-scope ovh|mac]',
 ].join('\n');
@@ -339,6 +340,26 @@ function archiveWorker(id, options = {}) {
   });
 }
 
+function archiveTerminalWorkers(options = {}) {
+  return mutateRegistry(options, (records) => {
+    const nowIso = new Date(nowMs(options)).toISOString();
+    let count = 0;
+    for (let i = 0; i < records.length; i += 1) {
+      const record = records[i];
+      if (record.archived === true) continue;
+      if (record.state !== 'done' && record.state !== 'failed') continue;
+      records[i] = {
+        ...record,
+        archived: true,
+        archivedAt: nowIso,
+        updatedAt: nowIso,
+      };
+      count += 1;
+    }
+    return count;
+  });
+}
+
 function unarchiveWorker(id, options = {}) {
   return mutateRegistry(options, (records) => {
   const index = records.findIndex((r) => r.id === id);
@@ -617,6 +638,13 @@ function main(argv = [], deps = {}) {
       return 0;
     }
 
+    if (sub === 'archive-terminal') {
+      const count = archiveTerminalWorkers(options);
+      if (flags.json) stdout.write(JSON.stringify({ archived: count }, null, 2) + '\n');
+      else stdout.write(`archived ${count} terminal workers\n`);
+      return 0;
+    }
+
     if (sub === 'archive' || sub === 'unarchive') {
       const id = flags._[0] || flags.id;
       if (!id) {
@@ -662,6 +690,7 @@ module.exports = {
   registerWorker,
   updateStatus,
   archiveWorker,
+  archiveTerminalWorkers,
   unarchiveWorker,
   listWorkers,
   getWorker,

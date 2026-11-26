@@ -210,3 +210,41 @@ test('main: register, status, list and token subcommands via injected io', () =>
   assert.equal(registry.main(['status', '--id', 'ghost', '--state', 'done'], h.deps), 1);
   assert.match(h.buf.err, /unknown worker/);
 });
+
+test('archive-terminal marks non-archived done and failed workers as archived and prints count', () => {
+  const termDir = fs.mkdtempSync(path.join(os.tmpdir(), 'roostr-registry-archive-term-'));
+  try {
+    const opts = { dir: termDir, now: () => 1_700_000_000_000 };
+    registry.registerWorker({ id: 'w-done', owner: 'a', task: 't', state: 'done' }, opts);
+    registry.registerWorker({ id: 'w-failed', owner: 'b', task: 't', state: 'failed' }, opts);
+    registry.registerWorker({ id: 'w-working', owner: 'c', task: 't', state: 'working' }, opts);
+    registry.registerWorker({ id: 'w-already', owner: 'd', task: 't', state: 'done', archived: true }, opts);
+
+    const buf = { out: '', err: '' };
+    const code = registry.main(['archive-terminal'], {
+      ...opts,
+      stdout: { write: (s) => { buf.out += s; } },
+      stderr: { write: (s) => { buf.err += s; } },
+    });
+    assert.equal(code, 0, buf.err);
+    assert.match(buf.out, /archived 2 terminal workers/);
+
+    assert.equal(registry.getWorker('w-done', opts).archived, true);
+    assert.ok(registry.getWorker('w-done', opts).archivedAt);
+    assert.equal(registry.getWorker('w-failed', opts).archived, true);
+    assert.equal(registry.getWorker('w-working', opts).archived, false);
+    assert.equal(registry.getWorker('w-already', opts).archived, true);
+
+    // Running again archives 0.
+    const buf2 = { out: '', err: '' };
+    const code2 = registry.main(['archive-terminal', '--json'], {
+      ...opts,
+      stdout: { write: (s) => { buf2.out += s; } },
+      stderr: { write: (s) => { buf2.err += s; } },
+    });
+    assert.equal(code2, 0, buf2.err);
+    assert.equal(JSON.parse(buf2.out).archived, 0);
+  } finally {
+    fs.rmSync(termDir, { recursive: true, force: true });
+  }
+});

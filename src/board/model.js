@@ -587,11 +587,13 @@ function buildModel({
 
   rows.sort((x, y) => wsOrder.get(x.workspace) - wsOrder.get(y.workspace) || (y.status === 'blocked') - (x.status === 'blocked'));
   if (sort === 'ram' || sort === true) sortRowsByRam(rows);
-  // Archived ledger rows stay out of the default view; the sort above already
-  // ran, so turning them on does not reshuffle the visible rows.
+  // Archived ledger rows and terminal headless rows stay out of the default view;
+  // the sort above already ran, so turning them on does not reshuffle the visible rows.
+  const isRetiredHeadless = (r) => r.mode === 'headless' && (r.status === 'done' || r.status === 'failed');
+  const retiredCount = showArchived ? 0 : rows.filter((r) => r.archived !== true && isRetiredHeadless(r)).length;
   const paneRows = rows.filter((r) => r.mode === 'pane').length;
   // Roostr is worker first; a legacy Herdr pane is opt-in noise unless shown.
-  const visibleRows = (showArchived ? rows : rows.filter((r) => r.archived !== true))
+  const visibleRows = (showArchived ? rows : rows.filter((r) => r.archived !== true && !isRetiredHeadless(r)))
     .filter((r) => !hidePanes || r.mode !== 'pane');
 
   for (const r of visibleRows) {
@@ -617,6 +619,7 @@ function buildModel({
     rows: visibleRows,
     orchestrators,
     hiddenPanes: hidePanes ? paneRows : 0,
+    retiredCount,
     crews: all,
     untrusted: all.filter((c) => !trusted(c) && (
       c.checks.length || Object.keys(c.panes).length || c.budget !== null || c.dailyBudget !== null || c.tags !== null
