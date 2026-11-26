@@ -198,6 +198,13 @@ The board shows task lines, project names and costs. A screenshot shared in publ
 - **A read only state dir.** The board still renders. It cannot write reports, memory or backups.
 - **The board changed a label.** Tag mutations are limited to the home workspace by default. Use `--tags-scope all` only when you mean it.
 
+## Optional dependencies
+
+Core `roostr` has zero npm runtime dependencies and runs on Node.js builtins alone.
+
+- **[tokscale](https://github.com/junhoyeo/tokscale)** (optional CLI on `PATH`): powers exact per-session token/cost attribution (for the board and ledger outcomes) and daily/hourly spend views (`--today`).
+- **Clean fallback**: when `tokscale` is not installed, `roostr` continues working normally and leaves unreported token/cost fields as `?` / `null` (unless the worker CLI itself reports them, such as `claude --output-format json` or T3 usage).
+
 ## Development
 
 ```sh

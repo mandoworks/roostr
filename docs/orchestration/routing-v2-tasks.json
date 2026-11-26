@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "plan": "Routing & data loop v2 (Wave 1: ledger hygiene + tool capabilities)",
+  "tasks": [
+    {
+      "id": "pkg-ledger-hygiene",
+      "title": "Isolate test ledger writes, add ledger v2 schema fields, and add ledger doctor --quarantine",
+      "kind": "feature",
+      "status": "done",
+      "tool": "agy",
+      "model": "gemini-4-hydrogen-medium",
+      "effort": "medium",
+      "brief": "docs/orchestration/tasks/pkg-ledger-hygiene.md",
+      "report": "docs/orchestration/reports/pkg-ledger-hygiene.md",
+      "owns": [
+        "test/helpers/isolate.js",
+        "verify.sh",
+        "src/ledger.js",
+        "test/ledger.test.js",
+        "test/t3remote.test.js"
+      ],
+      "depends_on": []
+    },
+    {
+      "id": "pkg-tool-capabilities",
+      "title": "Add per-CLI capability matrix and codex exec headless runner",
+      "kind": "feature",
+      "status": "pending",
+      "tool": "agy",
+      "model": "gemini-4-hydrogen-medium",
+      "effort": "medium",
+      "brief": "docs/orchestration/tasks/pkg-tool-capabilities.md",
+      "report": "docs/orchestration/reports/pkg-tool-capabilities.md",
+      "owns": [
+        "src/tools/capabilities.js",
+        "src/runner.js",
+        "test/capabilities.test.js",
+        "test/runner.test.js"
+      ],
+      "depends_on": []
+    }
+  ]
+}
