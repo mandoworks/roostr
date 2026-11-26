@@ -5,6 +5,7 @@
 
 
 const os = require('os');
+const path = require('path');
 const ram = require('../ram');
 const { VERSION, COMMIT, label: buildLabel } = require('../version');
 const state = require('../state');
@@ -114,6 +115,7 @@ function tabBadge(r) {
 // enough of one to flow through the shared cell code.
 function orchestratorPseudo(node, now) {
   return {
+    _synthetic: true,
     paneId: node.id, name: node.name, displayName: node.name, isNamed: true, label: null,
     role: node.role || 'orchestrator', parentId: null, about: null, task: null, taskSrc: 'unknown',
     kind: 'orchestrator', model: { v: null, src: 'unknown' }, effort: null, status: 'working',
@@ -161,26 +163,23 @@ function rowCells(r, shortState) {
   const label = shortState ? glyph : `${glyph} ${r.status}`;
   const asleep = r.hibernated === true;
   const tb = tabBadge(r);
-  // A reported worker says where it came from: a headless run has no Herdr pane,
-  // enriched row was joined to the registry. The heartbeat age is the age the
-  // row already carries in `statusFor`.
-  const sourceTag = r.mode === 'headless' ? ' [headless]' : (r.source === 'reported' ? ' [reported]' : '');
   const readSkills = Object.values(r.skillsRead || {}).filter(Boolean).length;
   const skillsTag = Array.isArray(r.skills) && r.skills.length ? ` [skills ${readSkills}/${r.skills.length}]` : '';
   const heartbeat = r.mode === 'headless' ? ` · hb ${_model.fmtDuration(r.statusFor)}` : '';
   const val = (f, fmt) => (f.v === null
     ? { text: '?', paint: C.dim }
     : { text: fmt(f.v), paint: f.src === 'screen' ? C.screen : C.text });
+  const ownerBase = r.owner || (r.mode !== 'headless' && r.name && r.name !== r.paneId ? r.name : null);
+  const orchPrefix = _model.ORCH_ROLES.has(String(r.role || '').toLowerCase()) && !String(ownerBase || r.name || '').startsWith('🐓') ? '🐓 ' : '';
+  const ownerText = ownerBase
+    ? `${orchPrefix}${ownerBase}${r.role ? ` · ${r.role}` : ''}${skillsTag}`
+    : (skillsTag ? skillsTag.trimStart() : '-');
   return {
     tag: { text: r.tag || '', paint: (s) => s },
     name: {
-      // The human name, then the role in a dim suffix when it is set. A
-      // reported owner is who the worker belongs to, so it wins the head. An
-      // orchestrator carries the rooster so it reads at a glance.
-      text: `${`${
-        _model.ORCH_ROLES.has(String(r.role || '').toLowerCase()) && !String(r.name || '').startsWith('🐓') ? '🐓 ' : ''
-      }${r.owner || r.name}${r.role ? ` · ${r.role}` : ''}`}${sourceTag}${skillsTag}`,
+      text: ownerText,
       paint: (s) => {
+        if (s === '-') return C.dim(s);
         const i = s.indexOf(_state.SEP);
         const head = i >= 0 ? s.slice(0, i) : s;
         const tail = i >= 0 ? s.slice(i) : '';
@@ -295,18 +294,34 @@ function taskCell(r, width) {
 }
 
 
+// Auto-omit optional columns whose values are all null/empty across visible
+// non-synthetic rows so standalone headless boards stay uncluttered.
+function isOptionalColumnEmpty(key, rows) {
+  const data = rows.filter((r) => r && !r._synthetic);
+  if (!data.length) return false;
+  if (key === 'name') return data.every((r) => !r.owner && (r.mode === 'headless' || !r.isNamed || r.name === r.paneId));
+  if (key === 'effort') return data.every((r) => !r.effort);
+  if (key === 'ctx') return data.every((r) => !r.ctx || r.ctx.v == null);
+  if (key === 'tokens') return data.every((r) => !r.tokens || r.tokens.v == null);
+  if (key === 'cost') return data.every((r) => !r.cost || r.cost.v == null);
+  if (key === 'tag') return data.every((r) => !r.tag);
+  return false;
+}
+
+
 // Size every column to its widest cell, then give way until the row fits:
 // in "line" view the task line needs MIN_TASK cells beside the columns; in
 // "wrap" view it sits on its own line under them.
 function fitColumns(rows, width, view) {
   const room = view === 'line' ? Math.min(MIN_TASK, Math.max(1, ...rows.map(taskWidth))) : 0;
+  const activeColumns = COLUMNS.filter((c) => !isOptionalColumnEmpty(c.key, rows));
   for (const shortState of [false, true]) {
     const cells = rows.map((r) => rowCells(r, shortState));
-    let cols = COLUMNS.map((c) => ({
+    let cols = activeColumns.map((c) => ({
       ...c,
       w: Math.min(c.max || Infinity, Math.max(ui.strWidth(c.head), ...cells.map((x) => ui.strWidth(x[c.key].text)))),
     }));
-    const used = () => cols.reduce((n, c) => n + c.w + 1, 0);
+    const used = () => 5 + cols.reduce((n, c) => n + c.w + 1, 0);
     if (!shortState && used() + room > width) continue;
     const order = cols.filter((c) => c.drop).sort((a, b) => a.drop - b.drop);
     while (used() + room > width && order.length) {
@@ -320,11 +335,10 @@ function fitColumns(rows, width, view) {
 
 
 function crewTitle(model) {
-  const names = [...new Set(model.crews.map((c) => c.name).filter(Boolean))];
-  if (names.length) return names.join(', ');
-  const ws = [...new Set(model.rows.map((r) => r.workspace))];
-  if (ws.length === 1) return ws[0];
-  return ws.length ? `${ws.length} workspaces` : '';
+  const crewNames = [...new Set((model.crews || []).map((c) => c.name).filter(Boolean))];
+  if (crewNames.length) return crewNames.join(', ');
+  if (model.scopeLabel && model.scopeLabel !== 'all') return model.scopeLabel;
+  return path.basename(process.cwd());
 }
 
 
@@ -360,17 +374,11 @@ function menuBar(arg1, arg2, arg3, arg4, arg5, arg6) {
 
   const provider = ui.clean(menu.provider);
   const items = [
-    ['tags', `tags: ${menu.tags}`],
     ['view', `view: ${menu.view}`],
     ['scope', `scope: ${menu.scope}`],
-    ['edit', 'edit task'],
-    ['log', 'L log'],
-    ['backups', 'B backups'],
-    ['respawn', 'X respawn'],
-    ['options', 'o options'],
   ];
   if (menu.approvals) {
-    items.splice(5, 0, ['approvals', 'A approvals']);
+    items.push(['approvals', 'A approvals']);
   }
   if (menu.spawn) {
     items.push(['spawn', 'S spawn']);
@@ -378,6 +386,7 @@ function menuBar(arg1, arg2, arg3, arg4, arg5, arg6) {
   if (menu.skills) {
     items.push(['skills', 'K skills']);
   }
+  items.push(['options', 'o options']);
   if (menu.orchestration) {
     items.push(
       ['orchestrate', 'O orchestrate']
@@ -411,7 +420,7 @@ function menuBar(arg1, arg2, arg3, arg4, arg5, arg6) {
   const orchKeys = menu.orchestration ? ' O C' : '';
   const hint = menu.notice
     ? bold(C.green(` ✓ ${menu.notice}`))
-    : ` ↑↓ ↵ · right click menu · f e t v w s R/B L X o d K${orchKeys}${pKeys}${menu.trust ? ' a' : ''}${menu.update ? ' u' : ''} ? q`;
+    : ` ↑↓ ↵ · right click menu · e v w s o d K${orchKeys}${pKeys}${menu.trust ? ' a' : ''}${menu.update ? ' u' : ''} ? q`;
   if (x + ui.strWidth(hint) <= width) line += (menu.notice ? hint : C.dim(hint));
   return { line, hits };
 }
@@ -785,8 +794,9 @@ function render(model, {
     const entries = treeEntries(model, treeOpen);
     const { cols, cells, taskW } = fitColumns(entries.map((e) => e.row), width, view);
     const indent = 3;
-    const head = cols.map((c) => (c.right ? ui.padStart(c.head, c.w) : ui.padEnd(c.head, c.w))).join(' ');
-    lines.push(C.dim(view === 'wrap' || ui.strWidth(head) + 10 > width ? head : `${head} task line`));
+    const headPrefix = ' '.repeat(indent + 2);
+    const head = headPrefix + cols.map((c) => (c.right ? ui.padStart(c.head, c.w) : ui.padEnd(c.head, c.w))).join(' ');
+    lines.push(C.dim(view === 'line' && ui.strWidth(head) + 10 <= width ? `${head} task line` : head));
 
     entries.forEach((e) => {
       const r = e.row;
@@ -818,10 +828,16 @@ function render(model, {
         const summaryCell = bad
           ? C.text(`${e.node.children.length} workers `) + bold(C.red(`· ${bad} blocked/failed`))
           : C.dim(_model.orchestratorSummary(e.node));
+        if (e.node.synthetic) {
+          const orchLine = `${mark}🐓 ${bold(C.title(e.node.name))}  ${summaryCell}`;
+          lines.push(bgLine(ui.clip(orchLine, width), bg, width));
+          return;
+        }
         const seg = (key) => {
           const col = cols.find((c) => c.key === key);
           if (!col) return '';
           const cell = cells[i][key];
+          if (!cell || cell.text === '?' || cell.text === '-') return '';
           return ui.cell(cell.text, col.w, cell.paint, col.right);
         };
         let orchLine = `${mark}${seg('state')} ${seg('name')}  ${summaryCell}`;
@@ -858,31 +874,14 @@ function render(model, {
     lines.push(...cm.lines);
   }
 
-  const count = (s) => model.rows.filter((r) => r.status === s).length;
-  const ts = model.tokscale;
-  const spend = ts ? (_model.BUDGET_PAINT[_model.budgetState(ts.total, model.dailyBudget)] || C.text)(`today ${_model.fmtCost(ts.total)}`) + C.dim(' · via tokscale') : '';
   let foot = [
-    C.dim(`${workerCount} workers`),
-    C.green(`● ${count('working')} working`),
-    C.amber(`○ ${count('idle')} idle`),
-    C.red(`◼ ${count('blocked')} blocked`),
-    C.cyan(`✓ ${count('done')} done`),
-    spend,
-    model.hiddenPanes ? C.dim(`${model.hiddenPanes} panes hidden · p show`) : '',
+    C.dim('↑↓ select · ↵ logs · D detail · S spawn · ? keys · q quit'),
     model.retiredCount ? C.dim(`${model.retiredCount} retired (h)`) : '',
-    C.dim('? unknown  ≥ since board saw it  tinted = read from screen'),
   ].filter(Boolean).join('  ');
   if (ui.strWidth(foot) > width) {
     foot = [
-      C.dim(`${workerCount} workers`),
-      C.green(`● ${count('working')}`),
-      C.amber(`○ ${count('idle')}`),
-      C.red(`◼ ${count('blocked')}`),
-      C.cyan(`✓ ${count('done')}`),
-      spend,
-      model.hiddenPanes ? C.dim(`${model.hiddenPanes} panes · p`) : '',
+      C.dim('↑↓ · ↵ logs · D detail · ? keys · q quit'),
       model.retiredCount ? C.dim(`${model.retiredCount} retired (h)`) : '',
-      C.dim('? unknown  ≥ lower bound'),
     ].filter(Boolean).join('  ');
   }
   if (orchestrate) {
@@ -932,7 +931,9 @@ function render(model, {
         const nextSubPaint = nextSubHint ? C.dim(nextSubHint) : '';
         return ui.clip(line + nextProvPaint + nextSubPaint, width);
       });
-  const box = detail && !help && !today && !backups && !logView && !options && !orchestrate && !contextMenu && entryRow(model, treeOpen, selected) ? _views.detailBox(entryRow(model, treeOpen, selected), width, model.tokscale, menu && menu.notice, model.now) : null;
+  const box = detail && !help && !today && !backups && !logView && !options && !orchestrate && !contextMenu && entryRow(model, treeOpen, selected)
+    ? _views.detailBox(entryRow(model, treeOpen, selected), width, model.tokscale, menu && menu.notice, model.now, { herdrOnline: model.herdrOnline })
+    : null;
   const body = lines.map((l) => ui.clip(l, width));
   const footer = ui.clip(foot, width);
 
@@ -958,13 +959,6 @@ function render(model, {
     out.push(...usage);
     out.push(footer);
     if (hits && menu) {
-      if (spend) {
-        const spendPlain = ui.clean(spend);
-        const spendMatch = ui.clean(foot).indexOf(spendPlain);
-        if (spendMatch >= 0) {
-          hits.push({ action: 'today', y: out.length - 1, x0: spendMatch, x1: spendMatch + ui.strWidth(spendPlain) - 1 });
-        }
-      }
       hits.push({ action: 'help', y: out.length - 1, x0: 0, x1: width - 1 });
     }
     return out.join('\n');
@@ -1066,15 +1060,7 @@ function render(model, {
         if (y >= 0) hits.push({ ...h, y });
       }
     }
-    // The footer explains ? and ≥; clicking it opens the help.
-    if (menu) {
-      if (spend) {
-        const spendPlain = ui.clean(spend);
-        const spendMatch = ui.clean(foot).indexOf(spendPlain);
-        if (spendMatch >= 0) {
-          hits.push({ action: 'today', y: out.length - 1, x0: spendMatch, x1: spendMatch + ui.strWidth(spendPlain) - 1 });
-        }
-      }
+    if (hits) {
       hits.push({ action: 'help', y: out.length - 1, x0: 0, x1: width - 1 });
     }
   }

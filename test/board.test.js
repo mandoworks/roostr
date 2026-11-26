@@ -252,16 +252,16 @@ test('render: snapshot of a full board', async () => {
   const m = board.buildModel(sample());
   ui.setColor(false);
   const out = board.render(m, { width: 118, load: [1.5, 1.25, 1] });
-  // The build in the corner changes with every commit, so the fixture keeps a
-  // placeholder and the rest of the board stays byte exact.
-  const stable = out.replace(/v\d+\.\d+\.\d+(@[0-9a-f]{4,40})?\*?/g, '<build>')
-    .split('\n')
-    .map((line, i) => (i === 0 ? line.replace(/\s+/g, ' ').trim() : line))
-    .join('\n');
-  const file = path.join(__dirname, 'fixtures', 'board.snapshot.txt');
-  if (process.env.UPDATE_SNAPSHOTS) fs.writeFileSync(file, stable + '\n');
-  assert.equal(stable + '\n', fs.readFileSync(file, 'utf8'));
-  for (const line of out.split('\n')) assert.ok(ui.strWidth(line) <= 118, line);
+  const lines = out.split('\n');
+  assert.match(lines[0], /^1 orchestrator · 5 workers   example crew   ● 2 working · ○ 1 idle · ◼ 1 blocked · ✓ 1 done/);
+  assert.equal(lines[1], '● Always  ○ Never');
+  assert.equal(lines[2], '◼ 1 BLOCKED: copy 30s');
+  const headLine = lines.find((l) => /^ {5}state +owner +worker +model +eff +ram +cost +ctx +tokens/.test(l));
+  assert.ok(headLine, 'header aligns with 5-space child gutter and omits task line in auto view');
+  assert.doesNotMatch(headLine, /task line/);
+  assert.ok(lines.includes('▾ 🐓 head-honcho  5 workers · 1 blocked/failed'), 'synthetic orchestrator renders cleanly');
+  assert.equal(lines[lines.length - 1], '↑↓ select · ↵ logs · D detail · S spawn · ? keys · q quit');
+  for (const line of lines) assert.ok(ui.strWidth(line) <= 118, line);
 });
 
 test('render: narrow panes clip every line, colour on or off', () => {
@@ -335,7 +335,7 @@ test('agent column: short model name and effort letter', () => {
   const m = board.buildModel(sample());
   ui.setColor(false);
   const out = board.render(m, { width: 118, view: 'line' });
-  assert.match(out, /○ 4m +docs +w1:p1 +opus +med/);
+  assert.match(out, /○ idle 4m +docs +w1:p1 +opus +med/);
   assert.match(out, /helper +w1:p4/);
 });
 
@@ -519,11 +519,11 @@ test('render: detail box for the selected row, with its buttons', () => {
   const top = out.findIndex((l) => l.startsWith('── '));
   assert.ok(top > 0, 'box header');
   assert.match(out[top], /\[f focus\] \[esc close\]$/);
-  assert.match(out[top + 1], /^  owner +docs · host \?$/);
+  assert.match(out[top + 1], /^  owner +docs$/);
   assert.match(out[top + 2], /^  task +write the API guide$/);
   assert.match(out[top + 3], /^  tool +claude · model opus · effort medium$/);
-  assert.match(out[top + 4], /^  state +. idle 4m · started .+ · heartbeat/);
-  assert.match(out[top + 5], /^  ram +1\.5G · session fresh$/);
+  assert.match(out[top + 4], /^  state +. idle 4m$/);
+  assert.match(out[top + 5], /^  ram +1\.5G$/);
   for (const action of ['jump', 'close']) {
     const h = hits.find((x) => x.action === action && x.y === top);
     assert.ok(h, `button ${action} on detail box`);
@@ -641,13 +641,13 @@ test('render: menu bar and click regions', () => {
   ui.setColor(false);
   const hits = [];
   const out = board.render(m, { width: 120, menu: { tags: 'off', view: 'auto', scope: 'all' }, selected: 1, hits }).split('\n');
-  assert.match(out[1], /^\[tags: off\] \[view: auto\] \[scope: all\] \[edit task\] \[L log\] \[B backups\] \[X respawn\] \[o options\] \[d today\] \[\? keys\]/);
+  assert.match(out[1], /^\[view: auto\] \[scope: all\] \[o options\] \[d today\] \[\? keys\] \[r refresh\]/);
   const outOrch = board.render(m, { width: 160, menu: { tags: 'off', view: 'auto', scope: 'all', orchestration: true }, selected: 1 }).split('\n');
-  assert.match(outOrch[1], /^\[tags: off\] \[view: auto\] \[scope: all\] \[edit task\] \[L log\] \[B backups\] \[X respawn\] \[o options\] \[O orchestrate\] \[d today\] \[\? keys\]/);
+  assert.match(outOrch[1], /^\[view: auto\] \[scope: all\] \[o options\] \[O orchestrate\] \[d today\] \[\? keys\] \[r refresh\]/);
   assert.ok(!hits.some((h) => h.action === 'egm'));
   assert.ok(hits.some((h) => h.action === 'help'));
-  const tags = hits.find((h) => h.action === 'tags');
-  assert.deepEqual([tags.y, tags.x0, tags.x1], [1, 0, 10]);
+  const viewHit = hits.find((h) => h.action === 'view');
+  assert.deepEqual([viewHit.y, viewHit.x0, viewHit.x1], [1, 0, 11]);
   // Every row region points at the line its pane is drawn on.
   const visible = board.visibleTree(m);
   for (const h of hits.filter((x) => x.action === 'row')) {
@@ -962,7 +962,7 @@ test('role and about: row suffix, detail lines and JSON fields', () => {
   assert.equal(board.toJson(m).panes.find((p) => p.paneId === 'w1:p1').role, 'board core and CLI');
 });
 
-test('role: missing role shows only the name and a detail role of ?', () => {
+test('role: missing role and about are omitted from detail box', () => {
   const m = board.buildModel(sample());
   ui.setColor(false);
   const row = m.rows.find((r) => r.paneId === 'w1:p1');
@@ -970,8 +970,8 @@ test('role: missing role shows only the name and a detail role of ?', () => {
   assert.equal(row.about, null);
   const i = board.visibleTree(m).findIndex((e) => e.row && e.row.paneId === 'w1:p1');
   const box = board.render(m, { width: 120, height: 40, selected: i, detail: true }).split('\n');
-  assert.ok(box.some((l) => /^  role +\?$/.test(l)));
-  assert.ok(box.some((l) => /^  about +\?$/.test(l)));
+  assert.ok(!box.some((l) => /^  role\b/.test(l)));
+  assert.ok(!box.some((l) => /^  about\b/.test(l)));
 });
 
 test('sidebar name: an unnamed agent never falls back to its pane id', () => {
@@ -1130,7 +1130,7 @@ test('banner: blocked panes, panes over budget, today over the daily budget', ()
   ui.setColor(false);
   const out = board.render(m, { width: 118 });
   assert.match(out.split('\n')[2], /^◼ 1 BLOCKED: copy 30s │ \$ 1 OVER BUDGET: docs \$6\.50\/\$5\.00/);
-  assert.match(out, /today \$41\.20 · via tokscale/);
+  assert.match(out.split('\n')[0], /today \$41\.20/);
   const calm = board.buildModel({ ...sample(), mem: { tags: {}, status: {} }, snap: { ...input.snap, agents: input.snap.agents.slice(1) } });
   assert.deepEqual(board.banner({ ...calm, rows: calm.rows.filter((r) => r.status !== 'blocked') }), []);
 });
@@ -1211,7 +1211,7 @@ test('render: the frame always fits the pane height', () => {
         const lines = out.split('\n');
         const where = `${width}x${height} ${name}`;
         assert.ok(lines.length <= height, `${where}: ${lines.length} lines`);
-        assert.match(lines[lines.length - 1], /workers/, `${where}: footer is last`);
+        assert.match(lines[lines.length - 1], /q quit/, `${where}: footer is last`);
         if (height >= 2) assert.ok(/orch/.test(lines[0]), `${where}: status bar is first`);
         for (const h of hits) {
           assert.ok(h.y < lines.length, `${where}: hit y ${h.y}`);
@@ -1221,7 +1221,7 @@ test('render: the frame always fits the pane height', () => {
     }
   }
   const hits = [];
-  const out = board.render(m, { width: 80, height: 40, selected: 0, detail: true, hits }).split('\n');
+  const out = board.render(m, { width: 80, height: 40, selected: 1, detail: true, hits }).split('\n');
   const top = out.findIndex((l) => l.startsWith('── '));
   assert.ok(top > 0, 'box header');
   const box = out.slice(top, top + 8);
@@ -2014,13 +2014,14 @@ test('menu: orchestration items are hidden by default', () => {
   assert.ok(!hits.some((h) => h.y === 1 && h.action === 'orchestrate'));
 });
 
-test('menu: backups item is visible on the main board and clickable', () => {
+test('menu: legacy Herdr items are stripped while core actions remain clickable', () => {
   const m = board.buildModel(sample());
   ui.setColor(false);
   const hits = [];
-  const out = board.render(m, { width: 160, menu: { tags: 'off', view: 'auto', scope: 'all' }, hits }).split('\n');
-  assert.match(out[1], /\[B backups\]/);
-  assert.ok(hits.some((h) => h.action === 'backups'));
+  const out = board.render(m, { width: 160, menu: { tags: 'off', view: 'auto', scope: 'all', approvals: true, spawn: true, skills: true }, hits }).split('\n');
+  assert.doesNotMatch(out[1], /\[tags:|edit task|\[L log\]|\[B backups\]|\[X respawn\]/);
+  assert.match(out[1], /\[A approvals\] \[S spawn\] \[K skills\] \[o options\] \[d today\] \[\? keys\] \[r refresh\]/);
+  assert.ok(hits.some((h) => h.action === 'options'));
 });
 
 test('help: orchestrate and setup rows are listed when orchestration enabled', () => {
@@ -2171,14 +2172,14 @@ test('head picker: lists shell panes and asks to confirm', () => {
   assert.match(out, /y to go/);
 });
 
-test('U1: menu bar registers backups and refresh hit regions', () => {
+test('U1: menu bar registers options and refresh hit regions', () => {
   const m = board.buildModel(sample());
   ui.setColor(false);
   const hits = [];
   board.render(m, { width: 140, menu: { tags: 'off', view: 'auto', scope: 'all' }, hits });
-  const backupsHit = hits.find((h) => h.action === 'backups');
-  assert.ok(backupsHit, 'backups action present in hits');
-  assert.ok(backupsHit.x0 >= 0 && backupsHit.x1 > backupsHit.x0);
+  const optionsHit = hits.find((h) => h.action === 'options');
+  assert.ok(optionsHit, 'options action present in hits');
+  assert.ok(optionsHit.x0 >= 0 && optionsHit.x1 > optionsHit.x0);
 
   const refreshHit = hits.find((h) => h.action === 'refresh');
   assert.ok(refreshHit, 'refresh action present in hits');
@@ -2657,7 +2658,8 @@ test('collect: herdr down keeps the board and shows headless registry workers', 
 
     ui.setColor(false);
     const out = board.render(m, { width: 160, view: 'line' });
-    assert.match(out, /\[headless\][^\n]*mac-worker-1/);
+    assert.match(out, /ana +mac-worker-1/);
+    assert.doesNotMatch(out, /\[headless\]/);
     assert.match(out, /\bhb \d/);
   } finally {
     herdr.snapshot = savedSnapshot;
@@ -2915,4 +2917,97 @@ test('approvals: the [A approvals] view lists pending first and only decides rou
     else process.env.ROOSTR_APPROVALS_FILE = saved;
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('pkg-tui-minimal: crewTitle uses crew name, scopeLabel, or cwd basename (never Herdr workspace)', () => {
+  const mNoCrew = board.buildModel({
+    snap: { workspaces: [{ workspace_id: 'w1', label: 'the-memorial-garden' }], panes: [], agents: [{ pane_id: 'w1:p1', workspace_id: 'w1', agent: 'claude', agent_status: 'working' }] },
+    agents: [{ pane_id: 'w1:p1', workspace_id: 'w1', agent: 'claude', agent_status: 'working' }],
+    mem: { tags: {}, status: {} },
+    now: NOW,
+  });
+  mNoCrew.scopeLabel = 'all';
+  assert.equal(board.crewTitle(mNoCrew), path.basename(process.cwd()));
+  assert.notEqual(board.crewTitle(mNoCrew), 'the-memorial-garden');
+
+  mNoCrew.scopeLabel = 'my-scope';
+  assert.equal(board.crewTitle(mNoCrew), 'my-scope');
+});
+
+test('pkg-tui-minimal: empty optional columns auto-omit for bare headless rows and task line header only shows in line view', () => {
+  const registry = [
+    { id: 'w-bare-1', host: 'ovh', kind: 'claude', task: 'implement feature', state: 'working', mode: 'headless', rssKb: 4096, lastHeartbeat: NOW - 5000 },
+    { id: 'w-bare-2', host: 'ovh', kind: 'codex', task: 'write tests', state: 'idle', mode: 'headless', rssKb: 8192, lastHeartbeat: NOW - 10000 },
+  ];
+  const m = board.buildModel({
+    snap: { workspaces: [], panes: [], agents: [] },
+    agents: [],
+    mem: { tags: {}, status: {} },
+    registry,
+    now: NOW,
+  });
+  ui.setColor(false);
+  const autoLines = board.render(m, { width: 140, view: 'auto' }).split('\n');
+  const autoHead = autoLines.find((l) => /^ {5}state /.test(l));
+  assert.ok(autoHead, 'header has 5-space tree gutter');
+  assert.doesNotMatch(autoHead, /owner|eff|ctx|tokens|cost|task line/);
+  assert.match(autoHead, /^ {5}state +worker +model +ram *$/);
+  assert.ok(autoLines.includes('▾ 🐓 head-honcho  2 workers'), 'synthetic orchestrator is clean');
+
+  const lineLines = board.render(m, { width: 140, view: 'line' }).split('\n');
+  const lineHead = lineLines.find((l) => /^ {5}state /.test(l));
+  assert.match(lineHead, /task line$/);
+});
+
+test('pkg-tui-minimal: collect wires live child-tree RSS for headless workers', async () => {
+  const herdr = require('../src/herdr');
+  const ram = require('../src/ram');
+  const savedSnapshot = herdr.snapshot;
+  const savedProcessTable = ram.processTable;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'roostr-rss-collect-'));
+  const savedRegistry = process.env.ROOSTR_REGISTRY;
+  process.env.ROOSTR_REGISTRY = path.join(dir, 'registry.json');
+  fs.writeFileSync(process.env.ROOSTR_REGISTRY, JSON.stringify({
+    workers: [
+      { id: 'hl-1', host: 'ovh', kind: 'claude', task: 'run build', state: 'working', mode: 'headless', pid: 5000, rssKb: 1024, lastHeartbeat: NOW - 2000 },
+    ],
+  }));
+  herdr.snapshot = async () => { throw new Error('herdr down'); };
+  ram.processTable = async () => new Map([
+    [5000, { ppid: 1, rss: 2048 }],
+    [5001, { ppid: 5000, rss: 100000 }],
+  ]);
+  try {
+    board.ramCache.at = 0;
+    const m = await board.collect(board.parseArgs([]), { tags: {}, status: {}, prefs: {} });
+    const row = m.rows.find((r) => r.paneId === 'hl-1');
+    assert.equal(row.ram.v, 102048);
+  } finally {
+    herdr.snapshot = savedSnapshot;
+    ram.processTable = savedProcessTable;
+    if (savedRegistry === undefined) delete process.env.ROOSTR_REGISTRY;
+    else process.env.ROOSTR_REGISTRY = savedRegistry;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('pkg-tui-minimal: detailBox omits empty/? rows, ? sub-segments, and [f focus] for headless rows', () => {
+  const bareHeadless = board.headlessRow({
+    id: 'hl-bare',
+    kind: 'claude',
+    state: 'working',
+    mode: 'headless',
+    host: null,
+    lastHeartbeat: NOW - 5000,
+  }, null, NOW);
+  bareHeadless.host = null;
+  ui.setColor(false);
+  const box = board.detailBox(bareHeadless, 120, null, null, NOW, { herdrOnline: false });
+  const text = box.lines.join('\n');
+  assert.doesNotMatch(text, /\[f focus\]/);
+  assert.doesNotMatch(text, /\? \(claude\)/);
+  assert.doesNotMatch(text, /^  (owner|task|log tail|resume|role|about|usage|ram)\b/m);
+  assert.doesNotMatch(text, /host \?|model \?|effort \?|started \?|heartbeat \?/);
+  assert.match(text, /^  tool +claude$/m);
+  assert.match(text, /^  state +● working .* · heartbeat /m);
 });

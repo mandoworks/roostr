@@ -465,8 +465,8 @@ function helpLines(menu, sources, width = 100) {
       ['u', 'install the offered update'],
       ['r', 'refresh now'],
       ['R / B', 'backups: viewer layouts (Herdr, optional), restore a session'],
-      ['X', 'respawn this workspace, resuming every session'],
-      ['L', 'log: reopen a recent session after its tab closed'],
+      ['X', 'respawn this workspace, resuming every session (Herdr, optional)'],
+      ['L', 'log: reopen a recent session after its tab closed (Herdr, optional)'],
       ['o', 'options: tokscale, compaction, settings'],
       ['?', 'this help'],
       ['esc', 'close details, today, log, backups, approvals, skills or options'],
@@ -541,18 +541,26 @@ function logTail(file, lines = 3) {
 // The detail box for row `r`: who the worker is, what it is after, what it
 // does next, and its numbers. Returns its lines and the click regions of its
 // buttons (y counted from the box's first line).
-function detailBox(r, width, ts = null, notice = null, now = Date.now()) {
+function detailBox(r, width, ts = null, notice = null, now = Date.now(), opts = {}) {
   const hits = [];
+  const herdrOnline = opts.herdrOnline !== false;
   const title = ` ${r.name} `;
-  const modelText = r.model.v ? _model.shortModel(r.model.v) : '?';
+  const modelText = r.model.v ? _model.shortModel(r.model.v) : null;
+  const whoBase = modelText ? `${modelText} (${r.kind})` : `(${r.kind})`;
   const who = r.isNamed || r.name !== r.paneId
-    ? ` ${modelText} (${r.kind}) · ${r.paneId} `
-    : ` ${modelText} (${r.kind}) `;
+    ? ` ${whoBase} · ${r.paneId} `
+    : ` ${whoBase} `;
   const copied = Boolean(notice && notice.includes(r.paneId));
   const copyBtn = copied ? '[✓ copied]' : '[y copy id]';
   // The same resume handle the failsafe view uses. Copy only, never execute.
   const resume = r.session ? activeSessions.resumeCommand(r.kind, r.session) : null;
-  const buttons = [['copy-id', copyBtn], ...(resume ? [['copy-command', '[c copy cmd]']] : []), ['jump', '[f focus]'], ['close', '[esc close]']];
+  const canFocus = r.mode !== 'headless' && !r._synthetic && herdrOnline;
+  const buttons = [
+    ['copy-id', copyBtn],
+    ...(resume ? [['copy-command', '[c copy cmd]']] : []),
+    ...(canFocus ? [['jump', '[f focus]']] : []),
+    ['close', '[esc close]'],
+  ];
   const btnW = buttons.reduce((n, [, t]) => n + ui.strWidth(t) + 1, 0);
   const rule = Math.max(2, width - 2 - ui.strWidth(title) - ui.strWidth(who) - btnW);
   let head = C.dim('──') + (r.isNamed ? bold(C.title(ui.clean(title))) : C.dim(ui.clean(title))) + C.dim(ui.clean(who)) + C.dim('─'.repeat(rule));
@@ -579,16 +587,38 @@ function detailBox(r, width, ts = null, notice = null, now = Date.now()) {
   const started = agoOf(r.startedAt, now);
   const heartbeat = agoOf(r.heartbeatAt, now);
   const c = _render.rowCells(r, false);
-  push('owner', C.text(ui.truncate(ui.clean(r.owner || r.name), room))
-    + sep + C.dim('host ') + (r.host ? C.text(ui.clean(r.host)) : C.dim('?')));
-  push('task', r.task ? C.text(ui.truncate(ui.clean(r.task), room)) : C.dim('?'));
-  push('tool', (r.kind ? C.text(ui.clean(r.kind)) : C.dim('?'))
-    + sep + C.dim('model ') + (r.model.v ? C.text(ui.clean(_model.shortModel(r.model.v))) : C.dim('?'))
-    + sep + C.dim('effort ') + (r.effort ? C.text(ui.clean(r.effort)) : C.dim('?')));
-  push('state', c.state.paint(c.state.text)
-    + sep + C.dim('started ') + (started ? `${C.text(ui.clean(started))} ago` : C.dim('?'))
-    + sep + C.dim('heartbeat ') + (heartbeat ? `${C.text(ui.clean(heartbeat))} ago` : C.dim('?')));
-  push('ram', c.ram.paint(c.ram.text) + sep + C.dim('session ') + (r.session ? C.text(ui.clean(r.session)) : C.dim('fresh')));
+  const ownerLabel = r.owner || (r.mode !== 'headless' && r.name !== r.paneId ? r.name : null);
+  if (ownerLabel || r.host) {
+    const ownerParts = [
+      ownerLabel ? C.text(ui.truncate(ui.clean(ownerLabel), room)) : null,
+      r.host ? C.dim('host ') + C.text(ui.clean(r.host)) : null,
+    ].filter(Boolean);
+    push('owner', ownerParts.join(sep));
+  }
+  if (r.task) {
+    push('task', C.text(ui.truncate(ui.clean(r.task), room)));
+  }
+  const toolParts = [
+    r.kind ? C.text(ui.clean(r.kind)) : null,
+    r.model.v ? C.dim('model ') + C.text(ui.clean(_model.shortModel(r.model.v))) : null,
+    r.effort ? C.dim('effort ') + C.text(ui.clean(r.effort)) : null,
+  ].filter(Boolean);
+  if (toolParts.length) {
+    push('tool', toolParts.join(sep));
+  }
+  const stateParts = [
+    c.state.paint(c.state.text),
+    started ? C.dim('started ') + `${C.text(ui.clean(started))} ago` : null,
+    heartbeat ? C.dim('heartbeat ') + `${C.text(ui.clean(heartbeat))} ago` : null,
+  ].filter(Boolean);
+  push('state', stateParts.join(sep));
+  if (r.ram.v != null || r.hibernated || r.session) {
+    const ramParts = [
+      (r.ram.v != null || r.hibernated) ? c.ram.paint(c.ram.text) : null,
+      r.session ? C.dim('session ') + C.text(ui.clean(r.session)) : null,
+    ].filter(Boolean);
+    push('ram', ramParts.join(sep));
+  }
   const logFile = r.logFile || (r.paneId
     ? path.join(stateDirResolver.resolvePath('logs', [], { dirEnvNames: ['ROOSTR_STATE_DIR', 'CREW_BOARD_STATE_DIR'] }), `${r.paneId}.log`)
     : null);
@@ -596,13 +626,19 @@ function detailBox(r, width, ts = null, notice = null, now = Date.now()) {
   if (tail.length) {
     push('log tail', C.text(ui.truncate(tail[0], room)) + C.dim(` (${logFile})`));
     for (const l of tail.slice(1)) rows[rows.length - 1].lines.push(`  ${C.dim('          ')}${C.text(ui.truncate(l, room))}`);
-  } else {
-    push('log tail', C.dim('?'));
   }
-  push('resume', resume ? C.text(ui.truncate(resume, room)) : C.dim('fresh'));
+  if (resume) {
+    push('resume', C.text(ui.truncate(resume, room)));
+  } else if (r.mode !== 'headless') {
+    push('resume', C.dim('fresh'));
+  }
   if (r.threadLink) push('t3 thread', C.text(ui.truncate(ui.clean(r.threadLink), room)));
-  push('role', r.role ? C.text(ui.truncate(ui.clean(r.role), room)) : C.dim('?'));
-  push('about', r.about ? C.text(ui.truncate(ui.clean(r.about), room)) : C.dim('?'));
+  if (r.role && r.role !== r.name) {
+    push('role', C.text(ui.truncate(ui.clean(r.role), room)));
+  }
+  if (r.about) {
+    push('about', C.text(ui.truncate(ui.clean(r.about), room)));
+  }
   if (r.advisory) {
     push('advice', C.amber(ui.truncate(ui.clean(r.advisory), room)));
   }
@@ -614,12 +650,15 @@ function detailBox(r, width, ts = null, notice = null, now = Date.now()) {
     const cost = recorded.avgCost === null || recorded.avgCost === undefined ? '' : `, $${recorded.avgCost} avg`;
     push('recorded', C.dim(ui.truncate(` ${recorded.model} ${recorded.count} runs, ${recorded.passRate ?? '?'}% first try${cost}`, room)));
   }
-  const budget = r.budget ? C.dim(` of ${_model.fmtCost(r.budget)}`) : '';
-  push('usage', [
-    `ctx ${c.ctx.paint(c.ctx.text)}`,
-    `${c.tokens.paint(c.tokens.text)} tokens`,
-    c.cost.paint(c.cost.text) + budget,
-  ].join(C.dim(' · ')));
+  if (r.ctx.v != null || r.tokens.v != null || r.cost.v != null) {
+    const budget = r.budget ? C.dim(` of ${_model.fmtCost(r.budget)}`) : '';
+    const usageParts = [
+      r.ctx.v != null ? `ctx ${c.ctx.paint(c.ctx.text)}` : null,
+      r.tokens.v != null ? `${c.tokens.paint(c.tokens.text)} tokens` : null,
+      r.cost.v != null ? c.cost.paint(c.cost.text) + budget : null,
+    ].filter(Boolean);
+    push('usage', usageParts.join(C.dim(' · ')));
+  }
   // tokscale knows the session's split for today when the worker reports its
   // session id (Claude Code's statusline does).
   const s = ts && r.session ? ts.sessions[r.session] : null;

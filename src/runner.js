@@ -143,12 +143,22 @@ function parseVmRss(text) {
   return m ? Number(m[1]) : null;
 }
 
-// Resident size of a pid in KiB, or null once it has exited. On Linux the cheap
-// path reads /proc/<pid>/status; anywhere else, or when that read fails, the
-// `ps` census gives the summed RSS of the pid and everything under it.
+// Resident size of a pid in KiB, or null once it has exited. Measures the
+// full descendant tree via `ram.treeRss`, falling back to /proc/<pid>/status
+// on Linux when the pid is not present in the sampled process table.
 async function samplePidRssKb(pid, options = {}) {
   const target = Number(pid);
   if (!Number.isInteger(target) || target <= 0) return null;
+  const processTable = options.processTable || ram.processTable;
+  try {
+    const table = await processTable();
+    if (table && typeof table.has === 'function') {
+      const tree = ram.treeRss(table, target);
+      if (tree != null) return tree;
+    }
+  } catch {
+    // Fall through to /proc/<pid>/status on Linux.
+  }
   const platform = options.platform || process.platform;
   const readFileSync = options.readFileSync || fs.readFileSync;
   if (platform === 'linux') {
@@ -158,20 +168,10 @@ async function samplePidRssKb(pid, options = {}) {
       const rss = parseVmRss(status);
       if (rss != null) return rss;
     } catch (e) {
-      // A missing status file means the pid is gone; any other read error falls
-      // through to the process table so a permission blip is not a death.
       if (e && e.code === 'ENOENT') return null;
     }
   }
-  const processTable = options.processTable || ram.processTable;
-  let table;
-  try {
-    table = await processTable();
-  } catch {
-    return null;
-  }
-  if (!table || typeof table.has !== 'function') return null;
-  return ram.treeRss(table, target);
+  return null;
 }
 
 // registry.json is written directly so the runner stands on its own in its

@@ -228,6 +228,7 @@ test('200x60 is legible: every column, both levels and the task path', () => {
   ]);
   m.rows.find((r) => r.paneId === 'worker-1').taskPath = 'docs/orchestration/tasks/pkg-a.md';
   m.rows.find((r) => r.paneId === 'worker-1').taskLabel = 'Finish the worker board';
+  m.rows.find((r) => r.paneId === 'worker-1').cost = { v: 1.25, src: 'exact' };
   ui.setColor(false);
   const out = board.render(m, { width: 200, height: 60, load: [1, 1, 1] });
   const lines = out.split('\n');
@@ -290,7 +291,7 @@ test('panes: legacy Herdr rows are hidden unless asked for and counted', () => {
   assert.equal(m.rows.some((r) => r.mode === 'pane'), false);
   assert.equal(m.hiddenPanes, 1);
   ui.setColor(false);
-  assert.match(board.render(m, { width: 220 }), /1 panes hidden · p show/);
+  assert.match(board.render(m, { width: 220 }), /no workers running · S spawn/);
   const shown = board.buildModel({
     snap, agents: snap.agents, mem: { tags: {}, status: {} }, now: NOW, hidePanes: false,
   });

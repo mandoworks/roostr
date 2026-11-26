@@ -179,11 +179,33 @@ async function paneRss(agents, now) {
     }
   };
   await Promise.all([worker(), worker(), worker()]);
-  if (now - ramCache.at >= RAM_TTL_MS) ramCache = { at: now, table: await ram.processTable() };
+  if (now - ramCache.at >= RAM_TTL_MS) {
+    ramCache.at = now;
+    ramCache.table = await ram.processTable();
+  }
   const out = {};
   for (const a of agents) {
     const { pid } = shellPids.get(a.pane_id) || {};
     if (pid) out[a.pane_id] = ram.treeRss(ramCache.table, pid);
+  }
+  return out;
+}
+
+
+async function headlessTreeRss(registryRows, now) {
+  const liveHeadless = (registryRows || []).filter(
+    (w) => w && w.mode === 'headless' && Number.isInteger(Number(w.pid)) && Number(w.pid) > 0
+      && w.state !== 'done' && w.state !== 'failed' && w.archived !== true,
+  );
+  if (!liveHeadless.length) return {};
+  if (now - ramCache.at >= RAM_TTL_MS || !ramCache.table.size) {
+    ramCache.at = now;
+    ramCache.table = await ram.processTable();
+  }
+  const out = {};
+  for (const w of liveHeadless) {
+    const kb = ram.treeRss(ramCache.table, Number(w.pid));
+    if (Number.isFinite(kb)) out[w.id] = kb;
   }
   return out;
 }
@@ -266,8 +288,14 @@ async function collect(opts, mem) {
     });
   }
   const loadedConfig = config.loadConfig();
+  for (const w of registryRows) {
+    if (w && w.id && !reports[w.id]) reports[w.id] = readReport(w.id, now);
+  }
+  const headlessRss = await headlessTreeRss(registryRows, now);
+  // tokscale is slow, so only a live board starts it; --once would wait on it.
+  const tokscaleData = opts.live ? tokscale.today(now) : null;
   const model = _model.buildModel({
-    snap, agents, screens, reports, events, rss, crewFor, mem, now, budget: opts.budget, trust, tagScope: opts.tagScope,
+    snap, agents, screens, reports, events, rss, headlessRss, tokscale: tokscaleData, crewFor, mem, now, budget: opts.budget, trust, tagScope: opts.tagScope,
     registry: registryRows, hostMem: readHostMem(), herdrOnline, sort: opts.sort, showArchived: Boolean(opts.showArchived), hidePanes: opts.panes !== 'show',
     headName: loadedConfig.config.headName, headNames: config.HEAD_NAMES.map((h) => h.name),
     taskTitles: _model.loadTaskTitles([process.cwd(), opts.planDir]),
@@ -312,8 +340,7 @@ async function collect(opts, mem) {
     .concat(experiential.limits(now, { enabled: model.explabsEnabled }) || []);
   const limits = newestLimits(usageReports, now);
   model.limits = burn.forecast(limits, now, { save: Boolean(opts.live) });
-  // tokscale is slow, so only a live board starts it; --once would wait on it.
-  model.tokscale = opts.live ? tokscale.today(now) : null;
+  model.tokscale = tokscaleData;
   // The hourly chart costs a tokscale run per agent, so it starts only once
   // the today view has been opened.
   model.hourly = opts.live && opts.wantHourly && model.tokscale

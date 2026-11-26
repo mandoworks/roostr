@@ -38,12 +38,20 @@ function sortRowsByRam(rows) {
 // A worker with no Herdr viewer: a headless run from the standalone registry.
 // Everything a normal row carries is filled in, so the shared renderer treats
 // it like any other worker.
-function headlessRow(entry, rss, now, showArchived = false) {
+function headlessRow(entry, rss, now, showArchived = false, extra = {}) {
   const status = entry.state === 'waiting-approval' ? 'blocked' : (entry.state || 'working');
   const heartbeatAt = entry.lastHeartbeat || entry.updatedAt || null;
   const hb = typeof heartbeatAt === 'number' ? heartbeatAt : (heartbeatAt ? Date.parse(heartbeatAt) : NaN);
   const statusFor = Number.isFinite(hb) ? Math.max(0, now - hb) : 0;
   const archived = entry.archived === true;
+  const rep = extra.report || {};
+  const ts = extra.tokscaleSession || null;
+  const tsTokens = ts && (Number.isFinite(ts.input) || Number.isFinite(ts.output))
+    ? (ts.input || 0) + (ts.output || 0) + (ts.cacheRead || 0) + (ts.cacheWrite || 0)
+    : null;
+  const ctxField = _state.pick([rep.ctx, 'exact']);
+  const tokensField = _state.pick([rep.tokens, 'exact'], [tsTokens, 'exact']);
+  const costField = _state.pick([rep.cost, 'exact'], [ts && Number.isFinite(ts.cost) ? ts.cost : null, 'exact']);
   return {
     paneId: entry.id,
     workspaceId: null,
@@ -61,21 +69,21 @@ function headlessRow(entry, rss, now, showArchived = false) {
     labelName: null,
     role: entry.role || null,
     parentId: entry.parentId || null,
-    about: null,
+    about: rep.about || null,
     task: entry.task || null,
     taskSrc: entry.task ? 'exact' : 'unknown',
     kind: entry.kind || 'headless',
-    model: { v: entry.model || null, src: entry.model ? 'exact' : 'unknown' },
-    effort: entry.effort || null,
+    model: { v: entry.model || rep.model || null, src: (entry.model || rep.model) ? 'exact' : 'unknown' },
+    effort: entry.effort || rep.effort || null,
     advisory: null,
     advisoryKind: null,
     modelStats: null,
     status,
     statusFor,
     statusExact: false,
-    ctx: { v: null, src: 'unknown' },
-    tokens: { v: null, src: 'unknown' },
-    cost: { v: null, src: 'unknown' },
+    ctx: ctxField,
+    tokens: tokensField,
+    cost: costField,
     price: null,
     ram: { v: Number.isFinite(rss) ? rss : null, src: 'reported' },
     budget: null,
@@ -382,7 +390,7 @@ function visibleTree(model, treeOpen = null) {
 // hash you allowed (a crew file runs commands, so a new or changed one runs
 // none until you allow it).
 function buildModel({
-  snap, agents, screens = {}, reports = {}, events = {}, rss = {}, crewFor = () => null, mem, now, budget = null, trust = {}, tagScope = null,
+  snap, agents, screens = {}, reports = {}, events = {}, rss = {}, headlessRss = {}, tokscale = null, crewFor = () => null, mem, now, budget = null, trust = {}, tagScope = null,
   registry = [], hostMem = null, herdrOnline = true, sort = null, showArchived = false, headName = null, headNames = [], taskTitles = {}, hidePanes = false,
   hereCwd = null,
 }) {
@@ -539,6 +547,7 @@ function buildModel({
   const byPane = new Map(rows.map((r) => [r.paneId, r]));
   const censusProcs = hostMem && Array.isArray(hostMem.processes) ? hostMem.processes : null;
   const reportedRss = (entry) => {
+    if (entry.id && Number.isFinite(headlessRss[entry.id])) return headlessRss[entry.id];
     if (censusProcs) {
       const hit = censusProcs.find((p) => (Number.isFinite(entry.pid) && Number(p.pid) === Number(entry.pid))
         || (entry.command && p.command === entry.command));
@@ -581,7 +590,8 @@ function buildModel({
       continue;
     }
     if (entry.mode !== 'headless') continue;
-    const row = headlessRow(entry, rss, now, showArchived);
+    const tokscaleSession = entry.session && tokscale && tokscale.sessions ? tokscale.sessions[entry.session] : null;
+    const row = headlessRow(entry, rss, now, showArchived, { report: reports[entry.id], tokscaleSession });
     byPane.set(row.paneId, row);
     rows.push(row);
   }
