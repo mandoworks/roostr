@@ -292,7 +292,10 @@ test('render: line view drops low priority columns first, task line stays', () =
   assert.doesNotMatch(head(60), /tokens/);
   assert.match(head(60), /^ *state +worker +model/);
   assert.match(head(44), /^ *state +worker/);
-  for (const w of [44, 48, 55, 60, 70, 80]) {
+  for (const w of [44, 48]) {
+    assert.ok(board.render(m, { width: w, view: 'line' }).includes('write'), `task line clipped on same line at width ${w}`);
+  }
+  for (const w of [55, 60, 70, 80]) {
     assert.ok(board.render(m, { width: w, view: 'line' }).includes('write the A'), `task line at width ${w}`);
   }
 });
@@ -3059,4 +3062,88 @@ test('pkg-orch-rename: contextMenuLines includes Rename for orchestrator rows an
     edit: { kind: 'rename', text: 'new-orch', current: 'old-orch', row: orchRow },
   });
   assert.match(out, /rename old-orch: new-orch/);
+});
+
+test('pkg-tui-real-fix: exact-session tokscale only, never workspace-wide totals', () => {
+  const ts = tokscale.parse(JSON.stringify({
+    totalCost: 10,
+    entries: [{ client: 'claude', sessionId: 'ses-exact', model: 'claude-opus-4-5', input: 1000, output: 500, cost: 2.5 }],
+  }), NOW);
+  const tsWs = tokscale.parseWorkspaces(JSON.stringify({
+    entries: [{ workspace: process.cwd(), client: 'claude', model: 'claude-opus-4-5', input: 99999, output: 11111, cost: 42 }],
+  }), NOW);
+  const m = board.buildModel({
+    snap: { workspaces: [], panes: [], agents: [] },
+    agents: [],
+    mem: { tags: {}, status: {} },
+    tokscale: ts,
+    tokscaleWorkspaces: tsWs,
+    registry: [
+      { id: 'w-exact', host: 'ovh', kind: 'claude', task: 'with session', state: 'working', mode: 'headless', session: 'ses-exact', cwd: process.cwd(), lastHeartbeat: NOW },
+      { id: 'w-no-ses', host: 'ovh', kind: 'claude', task: 'no session', state: 'working', mode: 'headless', cwd: process.cwd(), lastHeartbeat: NOW },
+    ],
+    now: NOW,
+  });
+  const exactRow = m.rows.find((r) => r.paneId === 'w-exact');
+  const noSesRow = m.rows.find((r) => r.paneId === 'w-no-ses');
+  assert.equal(exactRow.tokens.v, 1500);
+  assert.equal(exactRow.cost.v, 2.5);
+  assert.equal(noSesRow.tokens.v, null);
+  assert.equal(noSesRow.cost.v, null);
+  assert.equal(tokscale.workspaces(NOW), null);
+});
+
+test('pkg-tui-real-fix: live RAM, ctx, tokens, cost, model, status on registered orchestrators', () => {
+  const cwd = '/tmp/roostr-orch-live-test';
+  const m = board.buildModel({
+    snap: {
+      workspaces: [{ workspace_id: 'w1', label: 'app' }],
+      panes: [{ pane_id: 'w1:p9', workspace_id: 'w1', label: 'Jefa', cwd }],
+      agents: [{ pane_id: 'w1:p9', workspace_id: 'w1', agent: 'claude', name: 'Jefa', agent_status: 'working', cwd }],
+    },
+    agents: [{ pane_id: 'w1:p9', workspace_id: 'w1', agent: 'claude', name: 'Jefa', agent_status: 'working', cwd }],
+    reports: { 'w1:p9': { model: 'claude-opus-4-5', ctx: 37, tokens: 12000, cost: 1.45 } },
+    rss: { 'w1:p9': 256 * 1024 },
+    mem: { tags: {}, status: {} },
+    registry: [
+      { id: 'orch-jefa', name: 'jefa', owner: 'jefa', role: 'orchestrator', mode: 'orchestrator', state: 'idle', cwd },
+    ],
+    hidePanes: true,
+    now: NOW,
+  });
+  const orch = m.rows.find((r) => r.paneId === 'orch-jefa');
+  assert.ok(orch);
+  assert.equal(orch.ram.v, 256 * 1024);
+  assert.equal(orch.ctx.v, 37);
+  assert.equal(orch.tokens.v, 12000);
+  assert.equal(orch.cost.v, 1.45);
+  assert.equal(orch.model.v, 'claude-opus-4-5');
+  assert.equal(orch.status, 'working');
+
+  ui.setColor(false);
+  const out = board.render(m, { width: 160 });
+  assert.match(out, /🐓 jefa 🐓.*Opus 4\.5.*256M.*ctx 37%.*12K.*\$1\.45.*live/);
+});
+
+test('pkg-tui-real-fix: crewTitle never leaks unrelated crew under --all and line view never wraps', () => {
+  const m = board.buildModel({
+    snap: { workspaces: [{ workspace_id: 'w1', label: 'the-memorial-garden' }], panes: [], agents: [] },
+    agents: [],
+    mem: { tags: {}, status: {} },
+    registry: [
+      { id: 'w-long', host: 'ovh', kind: 'claude', task: 'a very long task description that definitely exceeds the remaining task column width at ninety columns', state: 'working', mode: 'headless', lastHeartbeat: NOW },
+    ],
+    now: NOW,
+  });
+  m.scopeLabel = 'all';
+  m.crews = [{ name: 'the-memorial-garden', dir: '/tmp/the-memorial-garden', checks: [], errors: [] }];
+  assert.equal(board.crewTitle(m), path.basename(process.cwd()));
+  assert.notEqual(board.crewTitle(m), 'the-memorial-garden');
+
+  ui.setColor(false);
+  const lines = board.render(m, { width: 90, view: 'line' }).split('\n');
+  const rowIdx = lines.findIndex((l) => l.includes('w-long'));
+  assert.ok(rowIdx >= 0);
+  assert.ok(lines[rowIdx].includes('a very long task'), 'task stays on the same line');
+  assert.ok(!lines[rowIdx + 1] || !lines[rowIdx + 1].trim().startsWith('a very long task'), 'no wrapped task line below row');
 });

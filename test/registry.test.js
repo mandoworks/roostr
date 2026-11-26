@@ -280,3 +280,21 @@ test('archive-terminal marks non-archived done and failed workers as archived an
     fs.rmSync(termDir, { recursive: true, force: true });
   }
 });
+
+test('pkg-tui-real-fix: archiveWorker allows archiving orchestrator rows in working or idle state', () => {
+  const orchDir = fs.mkdtempSync(path.join(os.tmpdir(), 'roostr-registry-archive-orch-'));
+  try {
+    const opts = { dir: orchDir, now: () => 1_700_000_000_000 };
+    registry.registerWorker({ id: 'orch-working', role: 'orchestrator', owner: 'jefa', state: 'working' }, opts);
+    registry.registerWorker({ id: 'orch-idle', mode: 'orchestrator', owner: 'jefa2', state: 'idle' }, opts);
+    registry.registerWorker({ id: 'worker-working', role: 'worker', owner: 'w', state: 'working' }, opts);
+
+    const archivedWorking = registry.archiveWorker('orch-working', opts);
+    assert.equal(archivedWorking.archived, true);
+    const archivedIdle = registry.archiveWorker('orch-idle', opts);
+    assert.equal(archivedIdle.archived, true);
+    assert.throws(() => registry.archiveWorker('worker-working', opts), /cannot archive worker-working while it is working/);
+  } finally {
+    fs.rmSync(orchDir, { recursive: true, force: true });
+  }
+});

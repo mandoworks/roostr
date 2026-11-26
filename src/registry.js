@@ -333,7 +333,8 @@ function archiveWorker(id, options = {}) {
   const index = records.findIndex((r) => r.id === id);
   if (index < 0) return null;
   const record = records[index];
-  if (UNSAFE_TO_ARCHIVE.includes(record.state)) {
+  const isOrchestrator = record.role === 'orchestrator' || record.role === 'head-honcho' || record.mode === 'orchestrator';
+  if (!isOrchestrator && UNSAFE_TO_ARCHIVE.includes(record.state)) {
     throw new Error(`cannot archive ${id} while it is ${record.state}`);
   }
   if (record.archived === true) return record;
@@ -374,7 +375,8 @@ function unarchiveWorker(id, options = {}) {
   const index = records.findIndex((r) => r.id === id);
   if (index < 0) return null;
   const record = records[index];
-  if (UNSAFE_TO_ARCHIVE.includes(record.state)) {
+  const isOrchestrator = record.role === 'orchestrator' || record.role === 'head-honcho' || record.mode === 'orchestrator';
+  if (!isOrchestrator && UNSAFE_TO_ARCHIVE.includes(record.state)) {
     throw new Error(`cannot unarchive ${id} while it is ${record.state}`);
   }
   if (record.archived !== true) return record;

@@ -55,14 +55,9 @@ function headlessRow(entry, rss, now, showArchived = false, extra = {}) {
   const tsTokens = ts && (Number.isFinite(ts.input) || Number.isFinite(ts.output))
     ? (ts.input || 0) + (ts.output || 0) + (ts.cacheRead || 0) + (ts.cacheWrite || 0)
     : null;
-  // No session-level match: the workspace totals stand in, sourced by directory.
-  const ws = extra.tokscaleWorkspace || null;
-  const wsTokens = ws && (Number.isFinite(ws.input) || Number.isFinite(ws.output))
-    ? (ws.input || 0) + (ws.output || 0) + (ws.cacheRead || 0) + (ws.cacheWrite || 0)
-    : null;
   const ctxField = _state.pick([rep.ctx, 'exact']);
-  const tokensField = _state.pick([rep.tokens, 'exact'], [tsTokens, 'exact'], [wsTokens, 'tokscale']);
-  const costField = _state.pick([rep.cost, 'exact'], [ts && Number.isFinite(ts.cost) ? ts.cost : null, 'exact'], [ws && Number.isFinite(ws.cost) ? ws.cost : null, 'tokscale']);
+  const tokensField = _state.pick([rep.tokens, 'exact'], [tsTokens, 'exact']);
+  const costField = _state.pick([rep.cost, 'exact'], [ts && Number.isFinite(ts.cost) ? ts.cost : null, 'exact']);
   return {
     paneId: entry.id,
     workspaceId: null,
@@ -651,8 +646,74 @@ function buildModel({
     // entry with no live pane is a stale record, not a row.
     if (entryMode !== 'headless' && entryMode !== 'orchestrator' && !entryIsOrchestrator) continue;
     const tokscaleSession = entry.session && tokscale && tokscale.sessions ? tokscale.sessions[entry.session] : null;
-    const tokscaleWorkspace = !tokscaleSession ? matchWorkspace(entry.cwd, tokscaleWorkspaces) : null;
-    const row = headlessRow(entry, rss, now, showArchived, { report: reports[entry.id], tokscaleSession, tokscaleWorkspace });
+    const row = headlessRow(entry, rss, now, showArchived, { report: reports[entry.id], tokscaleSession });
+    if (entryIsOrchestrator) {
+      const liveCandidates = rows.filter((r) => r.mode === 'pane').map((r) => ({
+        paneId: r.paneId,
+        names: [r.name, r.agentName, r.labelName, r.label],
+        cwd: r.cwd,
+        row: r,
+      }));
+      for (const a of snap.agents || []) {
+        if (!a || !a.pane_id || byPane.has(a.pane_id)) continue;
+        const p = paneById.get(a.pane_id) || {};
+        const parsed = _state.parseLabel(typeof p.label === 'string' ? p.label : null);
+        liveCandidates.push({
+          paneId: a.pane_id,
+          names: [a.name, parsed.name, p.label],
+          cwd: a.cwd || p.cwd || null,
+          agent: a,
+        });
+      }
+      const entryNames = new Set([entry.name, entry.owner, entry.id]
+        .map((s) => String(s || '').trim().toLowerCase())
+        .filter(Boolean));
+      let match = liveCandidates.find((c) => (entry.paneId && c.paneId === entry.paneId) || (entry.id && c.paneId === entry.id));
+      if (!match && entryNames.size) {
+        match = liveCandidates.find((c) => c.names.some((n) => n && entryNames.has(String(n).trim().toLowerCase())));
+      }
+      if (!match && entry.cwd) {
+        const entryCwd = path.resolve(String(entry.cwd));
+        const cwdMatches = liveCandidates.filter((c) => c.cwd && path.resolve(String(c.cwd)) === entryCwd);
+        if (cwdMatches.length === 1) match = cwdMatches[0];
+      }
+      if (match) {
+        if (match.row) {
+          const liveRow = match.row;
+          if (liveRow.ram && Number.isFinite(liveRow.ram.v)) row.ram = liveRow.ram;
+          if (liveRow.ctx && liveRow.ctx.v != null) row.ctx = liveRow.ctx;
+          if (liveRow.tokens && liveRow.tokens.v != null) row.tokens = liveRow.tokens;
+          if (liveRow.cost && liveRow.cost.v != null) row.cost = liveRow.cost;
+          if (liveRow.model && liveRow.model.v != null) row.model = liveRow.model;
+          if (liveRow.status) {
+            row.status = liveRow.status;
+            row.statusFor = liveRow.statusFor;
+            row.statusExact = liveRow.statusExact;
+          }
+        } else if (match.agent) {
+          const a = match.agent;
+          const rep = reports[a.pane_id] || {};
+          const scr = screens[a.pane_id] != null ? parseScreen(a.agent, screens[a.pane_id]) : {};
+          const st = _state.trackStatus(mem, a, now, events[a.pane_id]);
+          const liveRam = _state.pick([rss[a.pane_id], 'exact']);
+          const liveModel = _state.pick([rep.model, 'exact'], [scr.model, 'screen']);
+          const liveCtx = _state.pick([rep.ctx, 'exact'], [scr.ctx, 'screen']);
+          const liveTokens = _state.pick([rep.tokens, 'exact'], [scr.tokens, 'screen']);
+          const apiEst = pricing.estimate(liveModel.v, rep);
+          const liveCost = _state.pick([rep.cost, 'exact'], [scr.cost, 'screen'], [apiEst && apiEst.cost, 'estimate']);
+          if (Number.isFinite(liveRam.v)) row.ram = liveRam;
+          if (liveCtx.v != null) row.ctx = liveCtx;
+          if (liveTokens.v != null) row.tokens = liveTokens;
+          if (liveCost.v != null) row.cost = liveCost;
+          if (liveModel.v != null) row.model = liveModel;
+          if (st && st.status) {
+            row.status = st.status;
+            row.statusFor = now - st.since;
+            row.statusExact = st.exact;
+          }
+        }
+      }
+    }
     byPane.set(row.paneId, row);
     rows.push(row);
   }
@@ -668,7 +729,7 @@ function buildModel({
   const paneCount = paneRows.length;
   // Roostr is worker first; a legacy Herdr pane is opt-in noise unless shown.
   let visibleRows = (showArchived ? rows : rows.filter((r) => r.archived !== true && !isRetiredHeadless(r)))
-    .filter((r) => !hidePanes || r.mode !== 'pane');
+    .filter((r) => !hidePanes || r.mode !== 'pane' || r.isOrchestrator);
   const headSet = headNameSet(headName, headNames);
   if (hereCwd) {
     const root = path.resolve(String(hereCwd));
