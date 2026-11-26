@@ -21,6 +21,7 @@ const t3remote = require('./t3remote');
 const t3mcp = require('./t3mcp');
 const skillLibrary = require('./skill-library');
 const capabilities = require('./tools/capabilities');
+const ledger = require('./ledger');
 
 const KINDS = ['opencode', 'kilo', 'claude', 'agy', 'codex', 't3', 'custom'];
 const LOG_DIR_ENV = ['ROOSTR_STATE_DIR', 'CREW_BOARD_STATE_DIR'];
@@ -421,6 +422,7 @@ async function spawnHeadless(opts = {}, deps = {}) {
 
   const entry = {
     id,
+    runId: opts.runId || null,
     name: typeof opts.name === 'string' && opts.name.trim() ? opts.name.trim() : null,
     owner: opts.owner || null,
     orchestrator: opts.orchestrator || null,
@@ -745,6 +747,30 @@ async function refreshHeadless(options = {}) {
       w.updatedAt = when;
       if (failed) result.failed += 1;
       else result.done += 1;
+    }
+    if (TERMINAL_STATES.has(w.state) && w.runId && !w.exitOutcomeRecorded) {
+      const failed = w.state === 'failed';
+      const startedMs = w.startedAt ? new Date(w.startedAt).getTime() : NaN;
+      const durationMs = Number.isFinite(startedMs) ? Math.max(0, now.getTime() - startedMs) : null;
+      if (options.ledgerFile || !process.env.NODE_TEST_CONTEXT) {
+        try {
+          ledger.append({
+            at: when,
+            event: 'outcome',
+            stage: 'exit',
+            runId: w.runId,
+            outcome: failed ? 'fail' : 'pass',
+            rework: 0,
+            cost: w.costUsd ?? null,
+            durationMs,
+            exitCode: w.exitCode ?? null,
+            note: null,
+          }, options.ledgerFile);
+        } catch {
+          // A ledger hiccup never fails a heartbeat.
+        }
+      }
+      w.exitOutcomeRecorded = true;
     }
     changed = true;
     result.workers.push({ id: w.id, pid: w.pid || null, state: w.state, rssKb: w.rssKb });

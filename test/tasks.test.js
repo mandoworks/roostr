@@ -183,7 +183,7 @@ test('tasks dispatch --owner stamps owner and orchestrator, stores a drawn name'
   const fx = dispatchFixture(1);
   try {
     const h = dispatchDeps(fx, () => 'mateo');
-    const code = await tasks.dispatch(['--file', fx.taskFile, '--owner', 'jefa-a'], h.deps);
+    const code = await tasks.dispatch(['--file', fx.taskFile, '--owner', 'jefa-a', '--force'], h.deps);
     assert.equal(code, 0, h.err());
     const orch = registry.getWorker('jefa-a', { dir: fx.stateDir });
     assert.ok(orch);
@@ -241,5 +241,107 @@ test('tasks dispatch survives a naming draw that returns nothing and the board f
     fs.rmSync(fx.repoDir, { recursive: true, force: true });
     fs.rmSync(fx.stateDir, { recursive: true, force: true });
   }
+});
+
+test('tasks dispatch persists runId, increments reworkCount on re-dispatch, and verify/accept/reject record joined outcomes', async () => {
+  const fx = dispatchFixture(1);
+  try {
+    const ledgerFile = path.join(fx.stateDir, 'ledger.jsonl');
+    const h = dispatchDeps(fx, () => 'mateo');
+    h.deps.ledgerFile = ledgerFile;
+
+    const doc = JSON.parse(fs.readFileSync(fx.taskFile, 'utf8'));
+    doc.tasks[0].owns = ['src/t1.js'];
+    fs.writeFileSync(fx.taskFile, JSON.stringify(doc, null, 2));
+
+    const code = await tasks.dispatch(['--file', fx.taskFile, '--owner', 'jefa-a', '--force'], h.deps);
+    assert.equal(code, 0, h.err());
+
+    const afterDispatch = JSON.parse(fs.readFileSync(fx.taskFile, 'utf8'));
+    const t1 = afterDispatch.tasks.find((t) => t.id === 't1');
+    assert.ok(t1.runId);
+    const firstRunId = t1.runId;
+
+    const entries = [];
+    let verifyOut = '';
+    let verifyErr = '';
+    const verifyCode = await tasks.verifyTask(['t1', '--file', fx.taskFile, '--json'], {
+      file: fx.taskFile,
+      cwd: fx.repoDir,
+      execFile: async (cmd, args) => {
+        if (cmd === 'git') return { code: 0, stdout: '', stderr: '' };
+        return { code: 0, stdout: 'ok\n', stderr: '' };
+      },
+      ledgerAppend: (e) => entries.push(e),
+      stdout: { write: (s) => { verifyOut += s; } },
+      stderr: { write: (s) => { verifyErr += s; } },
+    });
+    assert.equal(verifyCode, 0, `${verifyOut}\n${verifyErr}`);
+    assert.equal(entries.length, 2);
+    assert.equal(entries[0].event, 'verify');
+    assert.equal(entries[0].stage, 'verify');
+    assert.equal(entries[0].runId, firstRunId);
+    assert.equal(entries[1].event, 'outcome');
+    assert.equal(entries[1].stage, 'verify');
+    assert.equal(entries[1].runId, firstRunId);
+    assert.equal(entries[1].outcome, 'pass');
+
+    const rejectEntries = [];
+    const rejectCode = await tasks.rejectTask(['t1', '--file', fx.taskFile, '--note', 'needs tests'], {
+      file: fx.taskFile,
+      ledgerAppend: (e) => rejectEntries.push(e),
+      stdout: { write: () => {} },
+      stderr: { write: () => {} },
+    });
+    assert.equal(rejectCode, 0);
+    const afterReject = JSON.parse(fs.readFileSync(fx.taskFile, 'utf8'));
+    assert.equal(afterReject.tasks[0].status, 'pending');
+    assert.equal(afterReject.tasks[0].reworkCount, 1);
+    assert.equal(rejectEntries[0].stage, 'review');
+    assert.equal(rejectEntries[0].outcome, 'fail');
+    assert.equal(rejectEntries[0].runId, firstRunId);
+    assert.equal(rejectEntries[0].rework, 1);
+    assert.equal(rejectEntries[0].note, 'needs tests');
+
+    const acceptEntries = [];
+    const acceptCode = await tasks.acceptTask(['t1', '--file', fx.taskFile, '--cost', '0.12', '--note', 'lgtm'], {
+      file: fx.taskFile,
+      ledgerAppend: (e) => acceptEntries.push(e),
+      stdout: { write: () => {} },
+      stderr: { write: () => {} },
+    });
+    assert.equal(acceptCode, 0);
+    const afterAccept = JSON.parse(fs.readFileSync(fx.taskFile, 'utf8'));
+    assert.equal(afterAccept.tasks[0].status, 'done');
+    assert.equal(acceptEntries[0].stage, 'review');
+    assert.equal(acceptEntries[0].outcome, 'pass');
+    assert.equal(acceptEntries[0].cost, 0.12);
+    assert.equal(acceptEntries[0].note, 'lgtm');
+  } finally {
+    fs.rmSync(fx.repoDir, { recursive: true, force: true });
+    fs.rmSync(fx.stateDir, { recursive: true, force: true });
+  }
+});
+
+test('resolveAutoAccept: auto-accepts docs/tests after 24h when verify passed cleanly without review', () => {
+  const now = new Date('2026-11-26T12:00:00.000Z');
+  assert.equal(tasks.resolveAutoAccept({
+    kind: 'docs',
+    verifyResult: 'pass',
+    ownsClean: true,
+    verifiedAt: '2026-11-25T11:00:00.000Z',
+  }, now), true);
+  assert.equal(tasks.resolveAutoAccept({
+    kind: 'feature',
+    verifyResult: 'pass',
+    ownsClean: true,
+    verifiedAt: '2026-11-25T11:00:00.000Z',
+  }, now), false);
+  assert.equal(tasks.resolveAutoAccept({
+    kind: 'tests',
+    verifyResult: 'pass',
+    ownsClean: true,
+    verifiedAt: '2026-11-26T10:00:00.000Z',
+  }, now), false);
 });
 

@@ -294,3 +294,44 @@ test('main: help, usage errors, logs, and refresh --json', async () => {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('refreshHeadless: records stage exit outcome once when worker with runId terminates', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'roostr-runner-exit-'));
+  const prev = process.env.ROOSTR_STATE_DIR;
+  process.env.ROOSTR_STATE_DIR = root;
+  try {
+    const regFile = path.join(root, 'registry.json');
+    const ledgerFile = path.join(root, 'ledger.jsonl');
+    const startedAt = '2026-11-26T10:00:00.000Z';
+    fs.writeFileSync(regFile, `${JSON.stringify({
+      workers: [
+        { id: 'w-pass', runId: 'run-pass-1', mode: 'headless', state: 'working', pid: 2147483600, startedAt, exitCode: 0, rssKb: null },
+        { id: 'w-fail', runId: 'run-fail-1', mode: 'headless', state: 'working', pid: 2147483601, startedAt, exitCode: 2, rssKb: null },
+      ],
+    }, null, 2)}\n`);
+
+    const now = () => new Date('2026-11-26T10:01:00.000Z');
+    await runner.refreshHeadless({ ledgerFile, now, processTable: async () => new Map() });
+    await runner.refreshHeadless({ ledgerFile, now, processTable: async () => new Map() });
+
+    const rows = fs.readFileSync(ledgerFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.equal(rows.length, 2);
+    assert.equal(rows[0].event, 'outcome');
+    assert.equal(rows[0].stage, 'exit');
+    assert.equal(rows[0].runId, 'run-pass-1');
+    assert.equal(rows[0].outcome, 'pass');
+    assert.equal(rows[0].durationMs, 60000);
+    assert.equal(rows[1].stage, 'exit');
+    assert.equal(rows[1].runId, 'run-fail-1');
+    assert.equal(rows[1].outcome, 'fail');
+    assert.equal(rows[1].exitCode, 2);
+
+    const byId = Object.fromEntries(workersOf(regFile).map((w) => [w.id, w]));
+    assert.equal(byId['w-pass'].exitOutcomeRecorded, true);
+    assert.equal(byId['w-fail'].exitOutcomeRecorded, true);
+  } finally {
+    if (prev === undefined) delete process.env.ROOSTR_STATE_DIR;
+    else process.env.ROOSTR_STATE_DIR = prev;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

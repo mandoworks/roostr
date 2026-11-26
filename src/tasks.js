@@ -574,13 +574,29 @@ async function dispatch(argv = [], deps = {}) {
     const workerName = drawWorkerName(cfg, nameExcludes(owner, t.id, deps), deps);
     let worker = null;
     let error = null;
+    let runId = null;
     try {
       const wt = await cmd('git', ['worktree', 'add', worktree, '-b', branch], { cwd });
       if (wt.code !== 0) {
         error = (wt.stderr || wt.stdout || 'git worktree add failed').trim();
       } else {
+        try {
+          const spawned = ledger.spawn({
+            pane: t.id,
+            task: t.id,
+            role: 'worker',
+            kind: t.kind || 'feature',
+            model: t.model || null,
+            effort: t.effort || null,
+            skills: attached.map((s) => ({ name: s.name, hash: s.hash, bytes: s.bytes })),
+          }, deps.ledgerFile);
+          runId = spawned.entry.runId;
+        } catch {
+          // A ledger hiccup never fails a live dispatch.
+        }
         const out = await spawnHeadless({
           id: t.id,
+          runId,
           name: workerName || undefined,
           kind: t.tool || 'opencode',
           task: buildTaskPrompt(t, worktree, attached, mapPath ? { mapPath } : {}),
@@ -607,20 +623,10 @@ async function dispatch(argv = [], deps = {}) {
       failedWave = true;
       results.push({ id: t.id, action: 'failed', worktree, branch, error });
     } else {
-      let runId = null;
-      try {
-        const spawned = ledger.spawn({
-          pane: t.id,
-          task: t.id,
-          role: 'worker',
-          kind: t.kind || 'feature',
-          model: t.model || null,
-          effort: t.effort || null,
-          skills: attached.map((s) => ({ name: s.name, hash: s.hash, bytes: s.bytes })),
-        }, deps.ledgerFile);
-        runId = spawned.entry.runId;
-      } catch {
-        // A ledger hiccup never fails a live dispatch.
+      const rawTask = Array.isArray(raw.tasks) ? raw.tasks.find((x) => x && x.id === t.id) : null;
+      if (rawTask) {
+        if (rawTask.runId) rawTask.reworkCount = (rawTask.reworkCount || 0) + 1;
+        rawTask.runId = runId;
       }
       markTaskStatus(raw, t.id, 'working');
       try {
@@ -704,6 +710,9 @@ async function verifyTask(argv = [], deps = {}) {
     stderr.write(`roostr tasks: unknown task ${id}\n`);
     return 2;
   }
+  const rawTask = Array.isArray(raw.tasks) ? raw.tasks.find((t) => t && t.id === id) : null;
+  const runId = (rawTask && rawTask.runId) || task.runId || null;
+  const rework = (rawTask && rawTask.reworkCount) || task.reworkCount || 0;
 
   const changed = await changedFiles(cmd, cwd);
   const gate = checkOwns(changed, task.owns);
@@ -716,13 +725,19 @@ async function verifyTask(argv = [], deps = {}) {
       stdout.write(`owns gate failed for ${id}: ${gate.offenders.length} changed file(s) outside owns\n`);
       for (const f of gate.offenders) stdout.write(`  unowned: ${f}\n`);
     }
-    ledgerAppend({ at, event: 'verify', task: id, result: 'blocked', gate: 'owns', offenders: gate.offenders });
+    ledgerAppend({ at, event: 'verify', stage: 'verify', runId, task: id, result: 'blocked', gate: 'owns', offenders: gate.offenders });
+    if (runId) {
+      ledgerAppend({ at, event: 'outcome', stage: 'verify', runId, outcome: 'fail', rework, cost: null, durationMs: null, note: 'owns gate failed' });
+    }
     return 1;
   }
 
   const run = await cmd('env', ['-u', 'HERDR_ENV', './verify.sh'], { cwd, timeout: deps.verifyTimeoutMs || 10 * 60 * 1000 });
   const result = run.code === 0 ? 'pass' : 'fail';
-  ledgerAppend({ at, event: 'verify', task: id, result, gate: 'ok', changed: changed.length, exitCode: run.code });
+  ledgerAppend({ at, event: 'verify', stage: 'verify', runId, task: id, result, gate: 'ok', changed: changed.length, exitCode: run.code });
+  if (runId) {
+    ledgerAppend({ at, event: 'outcome', stage: 'verify', runId, outcome: result, rework, cost: null, durationMs: null, note: null });
+  }
 
   if (json) {
     stdout.write(JSON.stringify({ task: id, result, gate: 'ok', changed: changed.length, exitCode: run.code }, null, 2) + '\n');
@@ -735,11 +750,107 @@ async function verifyTask(argv = [], deps = {}) {
   return run.code === 0 ? 0 : 1;
 }
 
+function resolveAutoAccept(task, now = new Date()) {
+  if (!task || (task.kind !== 'docs' && task.kind !== 'tests')) return false;
+  if (!(task.verifyPassed === true || task.verifyResult === 'pass')) return false;
+  if (task.ownsClean === false) return false;
+  if (task.reviewedAt || task.reviewOutcome) return false;
+  if (!task.verifiedAt) return false;
+  const verifiedMs = new Date(task.verifiedAt).getTime();
+  const nowMs = (now instanceof Date ? now : new Date(now)).getTime();
+  if (!Number.isFinite(verifiedMs) || !Number.isFinite(nowMs)) return false;
+  return nowMs - verifiedMs > 24 * 60 * 60 * 1000;
+}
+
+async function reviewTask(outcome, argv = [], deps = {}) {
+  const stdout = deps.stdout || process.stdout;
+  const stderr = deps.stderr || process.stderr;
+  const json = argv.includes('--json');
+  const id = argv.find((a) => !a.startsWith('-'));
+  const cmdName = outcome === 'pass' ? 'accept' : 'reject';
+  if (!id) {
+    stderr.write(`usage: roostr tasks ${cmdName} <task-id> [--file <path>] [--rework N]${outcome === 'pass' ? ' [--cost N]' : ''} [--note "<text>"] [--json]\n`);
+    return 2;
+  }
+  const file = flagValue(argv, '--file') || deps.file || taskFile();
+  const ledgerAppend = deps.ledgerAppend || ((entry) => ledger.append(entry, deps.ledgerFile));
+
+  let raw;
+  try {
+    raw = load(file);
+  } catch (e) {
+    stderr.write(`roostr tasks: ${e.message}\n`);
+    return 1;
+  }
+  const rawTask = Array.isArray(raw.tasks) ? raw.tasks.find((t) => t && t.id === id) : null;
+  if (!rawTask) {
+    stderr.write(`roostr tasks: unknown task ${id}\n`);
+    return 2;
+  }
+
+  const reworkRaw = flagValue(argv, '--rework');
+  const costRaw = flagValue(argv, '--cost');
+  const note = flagValue(argv, '--note') || null;
+  const at = (deps.now ? deps.now() : new Date()).toISOString();
+
+  if (outcome === 'pass') {
+    markTaskStatus(raw, id, 'done');
+  } else {
+    markTaskStatus(raw, id, 'pending');
+    rawTask.reworkCount = (rawTask.reworkCount || 0) + 1;
+  }
+  state.writeJson(file, raw);
+
+  const rework = reworkRaw != null && Number.isFinite(Number(reworkRaw))
+    ? Number(reworkRaw)
+    : (rawTask.reworkCount || 0);
+  const cost = outcome === 'pass' && costRaw != null && Number.isFinite(Number(costRaw))
+    ? Number(costRaw)
+    : null;
+
+  if (rawTask.runId) {
+    ledgerAppend({
+      at,
+      event: 'outcome',
+      stage: 'review',
+      runId: rawTask.runId,
+      outcome,
+      rework,
+      cost,
+      durationMs: null,
+      note,
+    });
+  }
+
+  if (json) {
+    stdout.write(JSON.stringify({
+      task: id,
+      status: rawTask.status,
+      outcome,
+      runId: rawTask.runId || null,
+      reworkCount: rawTask.reworkCount || 0,
+    }, null, 2) + '\n');
+  } else {
+    stdout.write(`${cmdName} ${id}: ${rawTask.status}${rawTask.runId ? ` (runId ${rawTask.runId})` : ''}\n`);
+  }
+  return 0;
+}
+
+function acceptTask(argv = [], deps = {}) {
+  return reviewTask('pass', argv, deps);
+}
+
+function rejectTask(argv = [], deps = {}) {
+  return reviewTask('fail', argv, deps);
+}
+
 function main(argv = []) {
   const sub = argv[0];
   if (sub === 'dispatch') return dispatch(argv.slice(1));
   if (sub === 'approve') return approve(argv.slice(1));
   if (sub === 'verify') return verifyTask(argv.slice(1));
+  if (sub === 'accept') return acceptTask(argv.slice(1));
+  if (sub === 'reject') return rejectTask(argv.slice(1));
   if (argv.includes('-h') || argv.includes('--help')) {
     process.stdout.write(`${USAGE}\n`);
     return 0;
@@ -771,5 +882,5 @@ function main(argv = []) {
 
 module.exports = {
   TASK_FILE, STATUSES, USAGE, taskFile, load, validate, planHash, approvalStatus, approve, markTaskStatus, applyOverrides, enrich, formatTable, flagValue, main,
-  execFileP, normalizeOwn, checkOwns, changedFiles, dispatch, verifyTask, resolveSkills, buildTaskPrompt,
+  execFileP, normalizeOwn, checkOwns, changedFiles, dispatch, verifyTask, acceptTask, rejectTask, resolveAutoAccept, resolveSkills, buildTaskPrompt,
 };
