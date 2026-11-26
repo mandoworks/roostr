@@ -4,7 +4,7 @@ Dashboard monitor hierarchy, hash views and phone top bar.
 
 Status: complete. All owned files changed, all required tests pass.
 
-Worktree: `/home/ubuntu/workspace/roostr/.worktrees/pkg-ui-orch-hierarchy`
+Worktree: `.worktrees/pkg-ui-orch-hierarchy` (repo relative)
 Branch: `crew/pkg-ui-orch-hierarchy`
 
 ## 1. Reproduced behaviours (before the change)
