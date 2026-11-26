@@ -11,6 +11,8 @@ process.env.CREW_BOARD_SUMMARY = path.join(tmpRoot, 'missing-summary.json');
 
 const tasks = require('../src/tasks');
 const config = require('../src/config');
+const registry = require('../src/registry');
+const boardModel = require('../src/board/model');
 
 test.after(() => {
   if (savedSummary === undefined) delete process.env.CREW_BOARD_SUMMARY;
@@ -118,3 +120,126 @@ test('tasks: the CLI prints a table and rejects a broken file', () => {
     process.stderr.write = savedErr;
   }
 });
+
+function dispatchFixture(count) {
+  const repoDir = fs.mkdtempSync(path.join(tmpRoot, 'repo-'));
+  const stateDir = fs.mkdtempSync(path.join(tmpRoot, 'state-'));
+  const taskFile = path.join(repoDir, 'tasks.json');
+  const rows = [];
+  for (let i = 1; i <= count; i += 1) {
+    rows.push({
+      id: `t${i}`,
+      title: `task ${i}`,
+      kind: 'docs',
+      brief: 'docs/brief.md',
+      report: 'docs/report.md',
+      status: 'pending',
+      depends_on: [],
+    });
+  }
+  const raw = { version: 1, plan: 'plan', tasks: rows };
+  raw.approval = { approved: true, by: 'test', at: new Date().toISOString(), hash: tasks.planHash(raw) };
+  fs.writeFileSync(taskFile, JSON.stringify(raw, null, 2));
+  return { repoDir, stateDir, taskFile };
+}
+
+function dispatchDeps(fx, drawName) {
+  const captured = [];
+  const io = { out: '', err: '' };
+  return {
+    captured,
+    out: () => io.out,
+    err: () => io.err,
+    deps: {
+      cwd: fx.repoDir,
+      file: fx.taskFile,
+      stdout: { write: (s) => { io.out += s; } },
+      stderr: { write: (s) => { io.err += s; } },
+      execFile: async () => ({ code: 0, stdout: '', stderr: '', error: null }),
+      spawnHeadless: async (opts) => {
+        captured.push(opts);
+        registry.registerWorker({
+          id: opts.id,
+          name: opts.name,
+          owner: opts.owner,
+          orchestrator: opts.orchestrator,
+          role: 'worker',
+          mode: 'headless',
+          state: 'working',
+          cwd: opts.cwd,
+        }, { dir: fx.stateDir });
+        return { id: opts.id, pid: 1234 };
+      },
+      ledgerFile: path.join(fx.stateDir, 'ledger.jsonl'),
+      registryOptions: { dir: fx.stateDir },
+      config: { ...config.defaultConfig(), headLanguage: 'en' },
+      skillsIndex: null,
+      drawName,
+    },
+  };
+}
+
+test('tasks dispatch --owner stamps owner and orchestrator, stores a drawn name', async () => {
+  const fx = dispatchFixture(1);
+  try {
+    const h = dispatchDeps(fx, () => 'mateo');
+    const code = await tasks.dispatch(['--file', fx.taskFile, '--owner', 'jefa-a'], h.deps);
+    assert.equal(code, 0, h.err());
+    const orch = registry.getWorker('jefa-a', { dir: fx.stateDir });
+    assert.ok(orch);
+    assert.equal(orch.role, 'orchestrator');
+    assert.equal(orch.mode, 'orchestrator');
+    const worker = registry.getWorker('t1', { dir: fx.stateDir });
+    assert.ok(worker);
+    assert.equal(worker.owner, 'jefa-a');
+    assert.equal(worker.orchestrator, 'jefa-a');
+    assert.equal(worker.name, 'mateo');
+    assert.equal(worker.mode, 'headless');
+    assert.equal(h.captured[0].name, 'mateo');
+
+    const built = boardModel.buildModel({
+      snap: { workspaces: [], panes: [], tabs: [], agents: [] },
+      agents: [],
+      mem: { tags: {}, status: {} },
+      now: Date.now(),
+      registry: registry.listWorkers({ dir: fx.stateDir }),
+    });
+    const row = built.rows.find((r) => r.paneId === 't1');
+    assert.equal(row.name, 'mateo');
+    assert.equal(row.displayName, 'mateo');
+    const node = built.orchestrators.find((n) => n.id === 'jefa-a');
+    assert.ok(node);
+    assert.equal(node.children[0].paneId, 't1');
+  } finally {
+    fs.rmSync(fx.repoDir, { recursive: true, force: true });
+    fs.rmSync(fx.stateDir, { recursive: true, force: true });
+  }
+});
+
+test('tasks dispatch survives a naming draw that returns nothing and the board falls back to the id', async () => {
+  const fx = dispatchFixture(1);
+  try {
+    const h = dispatchDeps(fx, () => null);
+    const code = await tasks.dispatch(['--file', fx.taskFile, '--owner', 'jefa-b'], h.deps);
+    assert.equal(code, 0, h.err());
+    const worker = registry.getWorker('t1', { dir: fx.stateDir });
+    assert.ok(worker);
+    assert.equal(worker.name, null);
+    assert.equal(worker.owner, 'jefa-b');
+
+    const built = boardModel.buildModel({
+      snap: { workspaces: [], panes: [], tabs: [], agents: [] },
+      agents: [],
+      mem: { tags: {}, status: {} },
+      now: Date.now(),
+      registry: registry.listWorkers({ dir: fx.stateDir }),
+    });
+    const row = built.rows.find((r) => r.paneId === 't1');
+    assert.equal(row.name, 't1');
+    assert.equal(row.displayName, 't1');
+  } finally {
+    fs.rmSync(fx.repoDir, { recursive: true, force: true });
+    fs.rmSync(fx.stateDir, { recursive: true, force: true });
+  }
+});
+

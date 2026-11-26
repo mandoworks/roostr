@@ -93,6 +93,38 @@ test('updateStatus: patches the allowed fields, refreshes stamps, rejects unknow
   assert.throws(() => registry.updateStatus(rec.id, { state: 'bogus' }, { dir }), /invalid state/);
 });
 
+test('orchestrator mode: role orchestrator coerces headless, explicit orchestrator is valid, workers stay headless, name persists and patches', () => {
+  const orchDir = path.join(root, 'orchestrator-mode');
+
+  const coerced = registry.registerWorker({ id: 'orch-headless', role: 'orchestrator', mode: 'headless' }, { dir: orchDir, now: NOW });
+  assert.equal(coerced.mode, 'orchestrator', 'a stored headless orchestrator becomes orchestrator');
+
+  const implicit = registry.registerWorker({ id: 'orch-implicit', role: 'orchestrator' }, { dir: orchDir, now: NOW });
+  assert.equal(implicit.mode, 'orchestrator', 'a missing mode on an orchestrator becomes orchestrator');
+
+  const explicit = registry.registerWorker({ id: 'orch-pane', role: 'orchestrator', mode: 'orchestrator' }, { dir: orchDir, now: NOW });
+  assert.equal(explicit.mode, 'orchestrator');
+
+  const pane = registry.registerWorker({ id: 'orch-live-pane', role: 'orchestrator', mode: 'pane' }, { dir: orchDir, now: NOW });
+  assert.equal(pane.mode, 'pane', 'a live Herdr pane orchestrator keeps pane');
+
+  const worker = registry.registerWorker({ id: 'worker-headless', role: 'worker', mode: 'headless' }, { dir: orchDir, now: NOW });
+  assert.equal(worker.mode, 'headless', 'workers stay headless');
+  const workerNoMode = registry.registerWorker({ id: 'worker-no-mode', role: 'worker' }, { dir: orchDir, now: NOW });
+  assert.equal(workerNoMode.mode, 'headless');
+
+  const named = registry.registerWorker({ id: 'notshown', name: 'mateo', role: 'worker' }, { dir: orchDir, now: NOW });
+  assert.equal(named.name, 'mateo');
+  const stored = registry.getWorker('notshown', { dir: orchDir });
+  assert.equal(stored.name, 'mateo');
+
+  const renamed = registry.updateStatus('notshown', { name: 'diego' }, { dir: orchDir });
+  assert.equal(renamed.name, 'diego');
+  assert.equal(registry.getWorker('notshown', { dir: orchDir }).name, 'diego');
+  const cleared = registry.updateStatus('notshown', { name: '' }, { dir: orchDir });
+  assert.equal(cleared.name, null);
+});
+
 test('listWorkers and getWorker: stable sorted listing and lookup', () => {
   const listingDir = path.join(root, 'listing');
   registry.registerWorker({ id: 'b-worker', kind: 'claude' }, { dir: listingDir, now: NOW + 1000 });

@@ -411,6 +411,7 @@ async function spawnHeadless(opts = {}, deps = {}) {
 
   const entry = {
     id,
+    name: typeof opts.name === 'string' && opts.name.trim() ? opts.name.trim() : null,
     owner: opts.owner || null,
     orchestrator: opts.orchestrator || null,
     host: opts.host || (placement === 'mac' ? 'mac' : 'ovh'),

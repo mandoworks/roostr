@@ -41,8 +41,8 @@ function build(registry, extra = {}) {
 
 function treeModel(extra = {}) {
   return build([
-    registryRow({ id: 'orch-1', owner: 'lead-a', role: 'orchestrator', parentId: null, task: null, state: 'idle' }),
-    registryRow({ id: 'orch-2', owner: 'lead-b', role: 'orchestrator', parentId: null, task: null, state: 'idle' }),
+    registryRow({ id: 'orch-1', owner: 'jefa-a', role: 'orchestrator', mode: 'orchestrator', parentId: null, task: null, state: 'idle' }),
+    registryRow({ id: 'orch-2', owner: 'jefa-b', role: 'orchestrator', mode: 'orchestrator', parentId: null, task: null, state: 'idle' }),
     registryRow({ id: 'worker-1', parentId: 'orch-1' }),
     registryRow({ id: 'worker-2', parentId: 'orch-1', state: 'blocked' }),
     registryRow({ id: 'worker-3', parentId: 'orch-1', state: 'failed' }),
@@ -64,17 +64,17 @@ test('tree: orchestrators start open and a click folds one', () => {
   ui.setColor(false);
   const openDefault = board.render(m, { width: 200 }).split('\n');
   assert.ok(openDefault.some((l) => l.includes('worker-1')));
-  assert.ok(openDefault.some((l) => /^▾ .*lead-a/.test(l)));
+  assert.ok(openDefault.some((l) => /^▾ .*jefa-a/.test(l)));
   const hits = [];
   const closed = board.render(m, { width: 200, treeOpen: new Map([['orch-1', false]]), hits }).split('\n');
   assert.ok(!closed.some((l) => l.includes('worker-1')));
-  assert.ok(closed.some((l) => /^▸ .*lead-a/.test(l)));
+  assert.ok(closed.some((l) => /^▸ .*jefa-a/.test(l)));
   assert.ok(hits.some((h) => h.action === 'fold-tree' && h.treeId === 'orch-1'));
 });
 
 test('tree: a single orchestrator is open by default; a click folds it', () => {
   const m = build([
-    registryRow({ id: 'orch-1', owner: 'lead-a', role: 'orchestrator', parentId: null, state: 'idle' }),
+    registryRow({ id: 'orch-1', owner: 'jefa-a', role: 'orchestrator', mode: 'orchestrator', parentId: null, state: 'idle' }),
     registryRow({ id: 'worker-1', parentId: 'orch-1' }),
   ]);
   ui.setColor(false);
@@ -94,9 +94,9 @@ test('tree: old rows without a role group under head-honcho', () => {
 
 test('tree: a parentId beats the legacy orchestrator string', () => {
   const m = build([
-    registryRow({ id: 'orch-1', name: 'lead-a', owner: 'lead-a', role: 'orchestrator', parentId: null, state: 'idle' }),
-    registryRow({ id: 'orch-2', owner: 'lead-b', role: 'orchestrator', parentId: null, state: 'idle' }),
-    registryRow({ id: 'worker-1', parentId: 'orch-2', orchestrator: 'lead-a' }),
+    registryRow({ id: 'orch-1', name: 'jefa-a', owner: 'jefa-a', role: 'orchestrator', mode: 'orchestrator', parentId: null, state: 'idle' }),
+    registryRow({ id: 'orch-2', owner: 'jefa-b', role: 'orchestrator', mode: 'orchestrator', parentId: null, state: 'idle' }),
+    registryRow({ id: 'worker-1', parentId: 'orch-2', orchestrator: 'jefa-a' }),
   ]);
   assert.deepEqual(m.orchestrators.find((n) => n.id === 'orch-2').children.map((r) => r.paneId), ['worker-1']);
   assert.equal(m.orchestrators.find((n) => n.id === 'orch-1').children.length, 0);
@@ -114,7 +114,7 @@ test('task label: a tasks.json title wins, else the basename, cut at 48 cells', 
 
 test('task label: the full path is a dim line only under an expanded child', () => {
   const m = build([
-    registryRow({ id: 'orch-1', role: 'orchestrator', parentId: null, state: 'idle' }),
+    registryRow({ id: 'orch-1', role: 'orchestrator', mode: 'orchestrator', parentId: null, state: 'idle' }),
     registryRow({ id: 'worker-1', parentId: 'orch-1', task: 'docs/orchestration/tasks/pkg-a.md' }),
   ]);
   m.rows.find((r) => r.paneId === 'worker-1').taskPath = 'docs/orchestration/tasks/pkg-a.md';
@@ -221,7 +221,7 @@ test('80x24 fits, keeps the tree, the columns and the clock, and says workers no
 
 test('200x60 is legible: every column, both levels and the task path', () => {
   const m = build([
-    registryRow({ id: 'orch-1', role: 'orchestrator', parentId: null, state: 'idle', task: null }),
+    registryRow({ id: 'orch-1', role: 'orchestrator', mode: 'orchestrator', parentId: null, state: 'idle', task: null }),
     registryRow({ id: 'worker-1', parentId: 'orch-1', task: 'docs/orchestration/tasks/pkg-a.md' }),
     registryRow({ id: 'worker-2', parentId: 'orch-1', state: 'blocked' }),
   ]);
@@ -259,15 +259,16 @@ test('backups speaks viewer layouts and sessions, approvals stay on the menu', (
   assert.match(view, /Sessions resumes/);
 });
 
-test('registry persists the role and parent it is given', () => {
+test('registry persists the role, mode and parent it is given', () => {
   const saved = process.env.ROOSTR_STATE_DIR;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'roostr-reg-p6-'));
   process.env.ROOSTR_STATE_DIR = dir;
   try {
     const registry = require('../src/registry');
-    const head = registry.registerWorker({ id: 'orch-1', role: 'orchestrator', owner: 'lead' });
+    const head = registry.registerWorker({ id: 'orch-1', role: 'orchestrator', owner: 'jefa' });
     const child = registry.registerWorker({ id: 'worker-1', role: 'worker', parentId: 'orch-1' });
     assert.equal(head.role, 'orchestrator');
+    assert.equal(head.mode, 'orchestrator');
     assert.equal(child.parentId, 'orch-1');
     const patched = registry.updateStatus('worker-1', { role: 'worker', parentId: 'orch-2' });
     assert.equal(patched.parentId, 'orch-2');
@@ -331,7 +332,7 @@ test('task label: prose with a slash stays a label, a bare path keeps its dim li
 
 test('an orchestrator name carries the rooster, a worker does not', () => {
   const m = build([
-    registryRow({ id: 'orch-1', name: 'la-jefa', owner: 'la-jefa', role: 'orchestrator', parentId: null }),
+    registryRow({ id: 'orch-1', name: 'la-jefa', owner: 'la-jefa', role: 'orchestrator', mode: 'orchestrator', parentId: null }),
     registryRow({ id: 'worker-1', parentId: 'orch-1' }),
   ]);
   ui.setColor(false);

@@ -40,6 +40,12 @@ function sortRowsByRam(rows) {
 // it like any other worker.
 function headlessRow(entry, rss, now, showArchived = false, extra = {}) {
   const status = entry.state === 'waiting-approval' ? 'blocked' : (entry.state || 'working');
+  const role = entry.role || null;
+  const isOrchestrator = ORCH_ROLES.has(String(role || '').toLowerCase()) || entry.mode === 'orchestrator';
+  // A legacy orchestrator still stored as `headless` becomes an orchestrator row
+  // here, so it is never retired with the ephemeral workers.
+  const mode = isOrchestrator ? 'orchestrator' : (entry.mode === 'pane' ? 'pane' : 'headless');
+  const displayName = entry.name || entry.id;
   const heartbeatAt = entry.lastHeartbeat || entry.updatedAt || null;
   const hb = typeof heartbeatAt === 'number' ? heartbeatAt : (heartbeatAt ? Date.parse(heartbeatAt) : NaN);
   const statusFor = Number.isFinite(hb) ? Math.max(0, now - hb) : 0;
@@ -62,12 +68,13 @@ function headlessRow(entry, rss, now, showArchived = false, extra = {}) {
     tag: null,
     displayAgent: null,
     label: null,
-    name: entry.id,
+    name: displayName,
     agentName: null,
-    displayName: entry.id,
+    displayName,
     isNamed: true,
     labelName: null,
-    role: entry.role || null,
+    role,
+    isOrchestrator,
     parentId: entry.parentId || null,
     about: rep.about || null,
     task: entry.task || null,
@@ -99,7 +106,7 @@ function headlessRow(entry, rss, now, showArchived = false, extra = {}) {
     owner: entry.owner || null,
     orchestrator: entry.orchestrator || null,
     host: entry.host || 'ovh',
-    mode: 'headless',
+    mode,
     source: 'reported',
     pid: entry.pid || null,
     command: entry.command || null,
@@ -292,6 +299,7 @@ function headNameSet(headName, headNames = []) {
 
 function isOrchestratorRow(row, heads) {
   if (!row) return false;
+  if (row.isOrchestrator === true || row.mode === 'orchestrator') return true;
   if (ORCH_ROLES.has(String(row.role || '').toLowerCase())) return true;
   return Boolean(row.name && heads.has(String(row.name).toLowerCase()));
 }
@@ -314,7 +322,12 @@ function orchestratorSummary(node) {
 // nothing ever disappears from the board.
 function buildTree(rows, { headName = null, headNames = [] } = {}) {
   const heads = headNameSet(headName, headNames);
-  const list = Array.isArray(rows) ? rows : [];
+  const all = Array.isArray(rows) ? rows : [];
+  // In an orchestrator board, panes live outside the tree: only permanent
+  // orchestrators and their ephemeral workers belong in it. A legacy board with
+  // no orchestrator at all keeps its pane census grouped under head-honcho.
+  const hasOrchestrator = all.some((row) => row && isOrchestratorRow(row, heads));
+  const list = hasOrchestrator ? all.filter((row) => row && row.mode !== 'pane') : all;
   const nodes = new Map();
   const top = [];
   for (const row of list) {
@@ -570,6 +583,13 @@ function buildModel({
       target.orchestrator = entry.orchestrator || null;
       target.host = entry.host || null;
       target.role = entry.role || target.role;
+      if (entry.name) {
+        target.name = entry.name;
+        target.displayName = entry.name;
+      }
+      target.isOrchestrator = ORCH_ROLES.has(String(entry.role || target.role || '').toLowerCase())
+        || entry.mode === 'orchestrator'
+        || target.isOrchestrator === true;
       target.parentId = entry.parentId || target.parentId;
       target.hibernated = entry.hibernated === true;
       target.pid = Number.isFinite(entry.pid) ? entry.pid : target.pid;
@@ -593,7 +613,13 @@ function buildModel({
       }
       continue;
     }
-    if (entry.mode !== 'headless') continue;
+    const entryRole = String(entry.role || '').toLowerCase();
+    const entryMode = entry.mode || 'headless';
+    const entryIsOrchestrator = ORCH_ROLES.has(entryRole) || entryMode === 'orchestrator';
+    // Legacy orchestrators were stored as `headless`; include them so a
+    // permanent identity never falls out of the board. A pane-only registry
+    // entry with no live pane is a stale record, not a row.
+    if (entryMode !== 'headless' && entryMode !== 'orchestrator' && !entryIsOrchestrator) continue;
     const tokscaleSession = entry.session && tokscale && tokscale.sessions ? tokscale.sessions[entry.session] : null;
     const row = headlessRow(entry, rss, now, showArchived, { report: reports[entry.id], tokscaleSession });
     byPane.set(row.paneId, row);
@@ -606,10 +632,13 @@ function buildModel({
   // the sort above already ran, so turning them on does not reshuffle the visible rows.
   const isRetiredHeadless = (r) => r.mode === 'headless' && (r.status === 'done' || r.status === 'failed');
   const retiredCount = showArchived ? 0 : rows.filter((r) => r.archived !== true && isRetiredHeadless(r)).length;
-  const paneRows = rows.filter((r) => r.mode === 'pane').length;
+  // Every live pane row, independent of hidePanes, so callers can count them.
+  const paneRows = rows.filter((r) => r.mode === 'pane');
+  const paneCount = paneRows.length;
   // Roostr is worker first; a legacy Herdr pane is opt-in noise unless shown.
   let visibleRows = (showArchived ? rows : rows.filter((r) => r.archived !== true && !isRetiredHeadless(r)))
     .filter((r) => !hidePanes || r.mode !== 'pane');
+  const headSet = headNameSet(headName, headNames);
   if (hereCwd) {
     const root = path.resolve(String(hereCwd));
     const rootPrefix = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
@@ -618,17 +647,20 @@ function buildModel({
       const resolved = path.resolve(String(cwd));
       return resolved === root || resolved.startsWith(rootPrefix);
     };
-    const headSet = headNameSet({ headName, headNames });
     const matchingOwners = new Set();
     for (const r of visibleRows) {
-      if (r.mode === 'headless' && !isOrchestratorRow(r, headSet) && matchesHere(r.cwd)) {
-        for (const k of [r.owner, r.orchestrator, r.parentId]) if (k) matchingOwners.add(k);
-      }
+      if (r.mode === 'pane' || isOrchestratorRow(r, headSet)) continue;
+      if (!matchesHere(r.cwd)) continue;
+      for (const k of [r.owner, r.orchestrator, r.parentId]) if (k) matchingOwners.add(k);
     }
     visibleRows = visibleRows.filter((r) => {
-      if (r.mode !== 'headless') return true;
+      if (r.mode === 'pane') return true;
       if (isOrchestratorRow(r, headSet)) {
-        return matchesHere(r.cwd) || matchingOwners.has(r.id) || matchingOwners.has(r.name) || matchingOwners.has(r.paneId);
+        return matchesHere(r.cwd)
+          || matchingOwners.has(r.id)
+          || matchingOwners.has(r.name)
+          || matchingOwners.has(r.paneId)
+          || (r.parentId && matchingOwners.has(r.parentId));
       }
       return matchesHere(r.cwd);
     });
@@ -640,15 +672,12 @@ function buildModel({
     // contain a slash (a prompt with a file reference) stays a one-line label.
     r.taskPath = isPathLike(r.task) && !/\s/.test(r.task.trim()) ? r.task : null;
   }
-  // Test-registration leftovers and finished leads with no workers are noise,
-  // not live sections. Keep real leads even when they have no workers yet.
-  const isDeadLead = (node) => {
-    if (!node || (node.children || []).length > 0) return false;
-    if (/^auto-orch-/.test(String(node.id || ''))) return true;
-    const status = node.row && node.row.status;
-    return Boolean(node.row && (status === 'done' || status === 'failed') && node.row.archived !== true && !showArchived);
-  };
-  const orchestrators = buildTree(visibleRows, { headName, headNames }).filter((node) => !isDeadLead(node));
+  // Orchestrators are permanent identities: they render even with no workers and
+  // even when their last state is done or failed. Only an explicit archive hides
+  // one, and the default view already dropped archived rows above.
+  const orchestrators = buildTree(visibleRows, { headName, headNames });
+  const isOrch = (r) => isOrchestratorRow(r, headSet);
+  const workerRows = visibleRows.filter((r) => r.mode !== 'pane' && !isOrch(r));
 
   const crewChecks = [];
   for (const crew of crews.values()) {
@@ -664,7 +693,12 @@ function buildModel({
   return {
     rows: visibleRows,
     orchestrators,
-    hiddenPanes: hidePanes ? paneRows : 0,
+    workerRows,
+    paneRows,
+    orchestratorCount: orchestrators.length,
+    workerCount: workerRows.length,
+    paneCount,
+    hiddenPanes: hidePanes ? paneCount : 0,
     retiredCount,
     crews: all,
     untrusted: all.filter((c) => !trusted(c) && (
@@ -747,8 +781,33 @@ function toJsonRows(model) {
 }
 
 
+// The board snapshot is also a stable API: older callers spread the summary and
+// compare it whole. The new counts are serialized in JSON (through toJSON) but
+// kept non-enumerable so that spread still yields the pre-existing shape.
+function withCounts(base, counts) {
+  const summary = { ...base };
+  for (const [key, value] of Object.entries(counts)) {
+    Object.defineProperty(summary, key, { value, enumerable: false, configurable: true });
+  }
+  Object.defineProperty(summary, 'toJSON', {
+    value: () => ({ ...summary, ...counts }),
+    enumerable: false,
+  });
+  return summary;
+}
+
 function toJson(model) {
-  const summary = { total: model.rows.length, working: 0, idle: 0, blocked: 0, done: 0, unknown: 0 };
+  const base = { total: model.rows.length, working: 0, idle: 0, blocked: 0, done: 0, unknown: 0 };
+  const orchestrators = Number.isFinite(model.orchestratorCount)
+    ? model.orchestratorCount
+    : (model.orchestrators || []).length;
+  const workers = Number.isFinite(model.workerCount)
+    ? model.workerCount
+    : model.rows.filter((r) => r.mode !== 'pane' && !ORCH_ROLES.has(String(r.role || '').toLowerCase())).length;
+  const panes = Number.isFinite(model.paneCount)
+    ? model.paneCount
+    : model.rows.filter((r) => r.mode === 'pane').length;
+  const summary = withCounts(base, { orchestrators, workers, panes });
   let totalCost = null;
   for (const r of model.rows) {
     if (['working', 'idle', 'blocked', 'done'].includes(r.status)) summary[r.status]++;

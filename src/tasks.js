@@ -73,10 +73,46 @@ function registerOrchestratorOwner(owner, cwd, deps = {}) {
   return registry.registerWorker({
     id: name,
     role: 'orchestrator',
-    mode: 'headless',
+    mode: 'orchestrator',
     state: 'working',
     cwd: path.resolve(cwd || process.cwd()),
   }, deps.registryOptions || {});
+}
+
+// Worker names are an optional fun alias because workers are ephemeral. A draw
+// that fails, returns nothing, or collides never blocks a dispatch.
+function drawWorkerName(cfg, exclude = [], deps = {}) {
+  const language = (cfg && cfg.headLanguage) || 'en';
+  try {
+    if (typeof deps.drawName === 'function') {
+      const drawn = deps.drawName({ language, exclude });
+      return text(drawn, 80) || null;
+    }
+    const names = require('./names');
+    const drawn = names.drawFor({ language, count: 1, exclude, role: 'worker' });
+    const first = Array.isArray(drawn) ? drawn[0] : drawn;
+    return text(first, 80) || null;
+  } catch {
+    return null;
+  }
+}
+
+// Every id and name already on the board, plus the orchestrator and the worker
+// being dispatched, so a new alias never shadows a permanent identity.
+function nameExcludes(owner, workerId, deps = {}) {
+  const out = new Set([owner, workerId].filter(Boolean).map((v) => String(v).toLowerCase()));
+  try {
+    for (const rec of registry.listWorkers(deps.registryOptions || {})) {
+      if (rec.id) out.add(String(rec.id).toLowerCase());
+      if (rec.name) out.add(String(rec.name).toLowerCase());
+      if (rec.role === 'orchestrator' || rec.role === 'head-honcho') {
+        if (rec.owner) out.add(String(rec.owner).toLowerCase());
+      }
+    }
+  } catch {
+    // A registry read is best effort here; naming never fails a dispatch.
+  }
+  return [...out];
 }
 
 async function approve(argv = [], deps = {}) {
@@ -533,6 +569,9 @@ async function dispatch(argv = [], deps = {}) {
       results.push({ id: t.id, action: 'failed', worktree, branch, error: mapError });
       continue;
     }
+    // A worker alias is cosmetic and optional. Any failure here leaves it null
+    // and the dispatch goes ahead with the worker id as its display name.
+    const workerName = drawWorkerName(cfg, nameExcludes(owner, t.id, deps), deps);
     let worker = null;
     let error = null;
     try {
@@ -542,6 +581,7 @@ async function dispatch(argv = [], deps = {}) {
       } else {
         const out = await spawnHeadless({
           id: t.id,
+          name: workerName || undefined,
           kind: t.tool || 'opencode',
           task: buildTaskPrompt(t, worktree, attached, mapPath ? { mapPath } : {}),
           skills: promptSkills,
