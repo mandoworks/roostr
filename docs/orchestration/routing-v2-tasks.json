@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "plan": "Routing & data loop v2 (Wave 1-2: foundation + evidence + auto-outcomes)",
+  "plan": "Routing & data loop v2 (Wave 1-3: foundation + evidence + auto-outcomes + router + skills + opt-in)",
   "tasks": [
     {
       "id": "pkg-ledger-hygiene",
@@ -80,6 +80,71 @@
       ],
       "depends_on": [
         "pkg-ledger-hygiene"
+      ]
+    },
+    {
+      "id": "pkg-router-v2",
+      "title": "Implement unified empirical router (src/router.js and roostr route) with Thompson sampling and guardrails",
+      "kind": "complex",
+      "status": "pending",
+      "tool": "agy",
+      "model": "gemini-4-hydrogen-medium",
+      "effort": "medium",
+      "brief": "docs/orchestration/tasks/pkg-router-v2.md",
+      "report": "docs/orchestration/reports/pkg-router-v2.md",
+      "owns": [
+        "src/router.js",
+        "src/advisor.js",
+        "bin/roostr",
+        "test/router.test.js",
+        "test/advisor.test.js"
+      ],
+      "depends_on": [
+        "pkg-tool-capabilities",
+        "pkg-evidence-core"
+      ]
+    },
+    {
+      "id": "pkg-skills-router",
+      "title": "Upgrade skill indexing, YAML tags/paths, lint, byte budget, and learned lift scoring",
+      "kind": "feature",
+      "status": "pending",
+      "tool": "agy",
+      "model": "gemini-4-hydrogen-low",
+      "effort": "low",
+      "brief": "docs/orchestration/tasks/pkg-skills-router.md",
+      "report": "docs/orchestration/reports/pkg-skills-router.md",
+      "owns": [
+        "src/skills-index.js",
+        "src/skills-recommend.js",
+        "src/skill-library.js",
+        "test/skills-index.test.js",
+        "test/skill-library.test.js"
+      ],
+      "depends_on": [
+        "pkg-evidence-core"
+      ]
+    },
+    {
+      "id": "pkg-share-optin",
+      "title": "Switch sharing to opt-in, HMAC task hashes, legacy key rotation, and k-anonymity",
+      "kind": "feature",
+      "status": "pending",
+      "tool": "agy",
+      "model": "gemini-4-hydrogen-low",
+      "effort": "low",
+      "brief": "docs/orchestration/tasks/pkg-share-optin.md",
+      "report": "docs/orchestration/reports/pkg-share-optin.md",
+      "owns": [
+        "src/share.js",
+        "src/config.js",
+        "web/lib/leaderboard.js",
+        "test/share.test.js",
+        "test/config.test.js",
+        "web/test/leaderboard.test.js"
+      ],
+      "depends_on": [
+        "pkg-evidence-core"
       ]
     }
   ]
