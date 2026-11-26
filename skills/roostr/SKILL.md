@@ -19,7 +19,7 @@ Canonical runbook for the headless worker workflow. `roostr` supersedes `crew-bo
 
 ## Preconditions
 
-0. **Register as orchestrator**: Immediately run `roostr registry register --id <name> --role orchestrator --cwd "$PWD"` so the board acknowledges you.
+0. **Register as orchestrator**: Each orchestrator has its own human name (never hardcode a proper name in skills or workflows); humans and relays address you by it. Immediately run `roostr registry register --id <name> --role orchestrator --cwd "$PWD"`.
 
 ```bash
 roostr --version
@@ -71,21 +71,22 @@ roostr run --kind opencode --task "<task>" --model <model> --effort low --json
 
 ## Phase 4: Supervision, Approvals and Failsafes
 
-- **Board**: `roostr board`, or `roostr --json --all` for every workspace as JSON. Only two terminal panes matter: the board and the orchestrator. The board lists orchestrators; expand one to see its background workers with task and state. Tabs: `[A approvals]`, `[L log]`, `[M models]`. The board is registry-first and works with Herdr stopped.
-- **Daemon**: `roostr daemon status`; a failed tick never stops the loop. Reaping kills only the CLI and marks the row detached; sessions stay resumable.
-- **Approvals**: workers file with `roostr approval request` then `roostr approval wait`. You decide with `roostr approval decide <id> --decision approved --auth passkey --actor <you>`, or let policy do it:
+- **Wait (0-token sleep)**: Run `roostr wait --owner <your-name> --any --json` in background to wake when workers finish or block (0 tokens while waiting).
+- **Board**: `roostr board`, or `roostr --json --all` for all workspaces. Only two panes matter: board and orchestrator. Expand an orchestrator to see its workers. Tabs: `[A approvals]`, `[L log]`, `[M models]`. Registry-first; works with Herdr stopped.
+- **Daemon**: `roostr daemon status`; a failed tick never stops the loop. Reaping kills only the CLI and marks detached; sessions stay resumable.
+- **Approvals**: workers file with `roostr approval request` then `roostr approval wait`. Decide via `roostr approval decide <id> --decision approved --auth passkey --actor <you>`, or policy:
   ```bash
   roostr approval policy list
   roostr approval policy add "npm test"
   ```
-  Policy covers routine, OVH, worktree commands only; `git push`, `git reset --hard`, `rm -rf` and `systemctl` stay manual unless overridden.
-- **Suggestions**: `[A approvals]` and the Web Approvals panel offer allow rules after three approvals with no recent denial. Accept with `roostr approval policy add` or the button.
-- **Fail-safe**: the Sessions tab and `roostr attach <id>` print the resume command from the stored session or thread id. A crashed row stays resumable 24h. Copy the command before touching anything else. Backups are now viewer layouts only; Sessions is the real recovery.
-- **T3 questions** appear as routine approvals; the decision text is sent into the thread and the mirror closes if the human answers in T3.
+  Policy covers routine OVH worktree commands only; `git push`, `git reset --hard`, `rm -rf` and `systemctl` stay manual.
+- **Suggestions**: `[A approvals]` and Web Approvals offer allow rules after 3 approvals with no recent denial. Accept via `roostr approval policy add`.
+- **Fail-safe**: Sessions tab and `roostr attach <id>` print the resume command from the stored session or thread id. Crashed rows stay resumable 24h; copy the command first. Backups are viewer layouts only; Sessions is recovery.
+- **T3 questions** appear as routine approvals; the decision text goes to the thread and closes if answered in T3.
 
 ## Phase 5: Review, Outcome, Warm Reuse
 
-1. Read the report and `git -C .worktrees/<id> diff --stat`. Run the package tests and `env -u HERDR_ENV ./verify.sh`.
+1. Read the report and `git -C .worktrees/<id> diff --stat`. Run package tests and `env -u HERDR_ENV ./verify.sh`.
 2. Check `owns`: a diff outside it is a blocked task, not a pass.
 3. Record the outcome:
    ```bash
@@ -99,7 +100,7 @@ roostr run --kind opencode --task "<task>" --model <model> --effort low --json
 
 - Local: `roostr run --kind t3 --t3-provider opencode --model <explabs/model> --t3-option <id=value>`.
 - Resume: `t3 thread send <threadId> "<decision>"`, exposed as `roostr attach <id>` plus the thread link.
-- Remote Mac: a supervised link from OVH to the Mac (`t3 environment link … --access supervised`, code minted on the Mac), then `host: "mac"`. SSH is the v1 transport; MCP replaces it later.
+- Remote Mac: supervised link from OVH to Mac (`t3 environment link ... --access supervised`, code on Mac), then `host: "mac"`. SSH is v1 transport; MCP later.
 - Provider errors are terminal for that task; surface the log line and leave it pending.
 
 ## Sharing and the leaderboard
