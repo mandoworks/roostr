@@ -102,27 +102,39 @@ function orchestrationEnabled(cfg, opts) {
 }
 
 
-const HELP = `roostr: a live board of the workers in this Herdr workspace (--all: every workspace)
+const HELP = `roostr: standalone headless multi-agent orchestration and live worker board
+        (no Herdr required; optional Herdr viewer via roostr attach --herdr)
 
 usage: roostr [board] [options]
+       roostr run --kind <tool> --task "<text>" [--cwd <dir>] [--owner <name>] [--model <m>] [--effort <e>] [--json]
+       roostr wait [<worker-id>...] [--all] [--timeout <sec>] [--json]
+       roostr daemon <serve|ensure|status|stop>
+       roostr registry [--json] | registry <list|get|prune> ...
+       roostr route "<task>" [--kind <k>] [--owns <p1,p2>] [--explain] [--json]
+       roostr recommend "<task>" [--kind <kind>] [--effort <eff>] [--model <mod>] [--json]
+       roostr tasks [--file <path>] [--crew <file>] [--json]
+       roostr approval <request|wait|decide|list|policy> ...
+       roostr share <status|enable|disable|sync|export|private|unprivate> ...
+       roostr attach [--herdr|--t3] <worker-id>
+       roostr t3 <capabilities|mcp-token> ...
+       roostr skills <import|index|recommend|review|list> ...
+       roostr summary [--json] [--days 30]
+       roostr init [--dir <path>] [--orchestrator <name>] [--json]
+       roostr board [options]
 ${REPORT_USAGE.replace(/^usage: /, '       ')}
-       roostr recommend --task <text> [--json]
        roostr spawn [--pane <id>] [--task <text>] [--kind <tool>]
-       roostr outcome --run <id> --result pass|fail
-       roostr summary [--json]
-       roostr tasks [--check]
+       roostr outcome --run <id> --result pass|fail|blocked
        roostr template <role>
        roostr name [--language <lang>] [--count N]
        roostr backups [show|restore <label|id>] [--version N] [--layout even|saved|columns|rows] [--yes]
        roostr analytics [--days N | --today] [--by pane|model|kind|batch] [--json]
        roostr arena [--share] | arena export [--days N] | arena import --from <file>
-       roostr init [--dir <path>] [--json]
        roostr sessions [--json]
        roostr log [--all] [--dir <path>] [--kind opencode|kilo|all] [--json] | log --resume <id> [--workspace <id|label>]
        roostr restore [--workspace <id|label|here|all>] [--yes] [--dry-run]
        roostr respawn [--workspace <id|label|here>] [--yes] [--force] [--keep-old] [--layout even|saved|columns|rows]
 
-options:
+board options:
   --workspace <id|label>  only show workers in this workspace
   --crew <file>           use this crew file for every worker (default: find
                           .roostr.toml or .crew-board.toml above each worker's cwd)
