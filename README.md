@@ -6,7 +6,9 @@
 [![zero dependencies](https://img.shields.io/badge/dependencies-0-blue)](herdr-plugin.toml)
 [![license: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
 
-A [Herdr](https://herdr.dev) plugin that opens a live **board** and **multi-agent orchestration hub** for every agent pane in your session. One row per agent: its colour tag, name, model and reasoning effort, status and duration, context window and compaction risk, tokens and cost, **task line**, check badges (`REPORT READY`, `COMPACT`), and workspace backups.
+**Headless multi-agent coding orchestration with git-worktree isolation and empirical model routing.**
+
+Zero-dependency Node >= 22 control plane that works standalone with `claude`, `opencode`, `kilo`, `agy`, `codex`, and `t3`. [Herdr](https://herdr.dev) is strictly an optional terminal viewer via `roostr attach --herdr`; the daemon, registry, worktree dispatch, approvals, and board all run headless without it.
 
 ```
 🐓ROOSTR🐓  example crew                                                  14:30  load 1.50 1.25 1.00
@@ -23,9 +25,33 @@ A [Herdr](https://herdr.dev) plugin that opens a live **board** and **multi-agen
 5 panes  ● 2 working  ○ 1 idle  ◼ 1 blocked  ✓ 1 done  ? unknown
 ```
 
-Node 22 or newer, zero npm dependencies, no build step. Linux and macOS. Needs Herdr 0.9.1 or newer.
+Node 22 or newer, zero npm dependencies, no build step. Linux and macOS.
 
-## Quickstart
+## 60-Second Standalone Quickstart
+
+```sh
+# 1. Initialize .roostr.toml and detect installed agent CLIs
+roostr init
+
+# 2. Start the background daemon and register as orchestrator
+roostr daemon ensure
+roostr registry register --id <name> --role orchestrator --cwd "$PWD"
+
+# 3. Dispatch a standalone worker or task batch in isolated git worktrees
+roostr run --kind opencode --task "fix login timeout" --json
+# or dispatch ready tasks from docs/orchestration/tasks.json:
+roostr tasks dispatch --owner "<name>"
+
+# 4. Wait for workers to finish or block (0-token sleep)
+roostr wait --owner "<name>" --any --json
+
+# 5. Refresh empirical pass-rate data and route the next task
+roostr summary
+roostr route "<next task>" --kind opencode
+roostr recommend "<next task>" --kind opencode --json
+```
+
+## Installation (Standalone & Optional Herdr)
 
 ### 1-Line Install (Automatic)
 
@@ -105,8 +131,10 @@ Roostr includes a data-driven orchestration engine and canonical agent skill ([`
 - **CLI Subcommands**:
   ```sh
   roostr init                               # create & trust a starter .roostr.toml and detect installed agent CLIs
+  roostr route "<task>" --kind <kind>       # route a task using empirical pass-rate data
   roostr recommend "<task>" --kind <kind>   # empirical model, tier, and effort recommendation
   roostr tasks                              # validate docs/orchestration/tasks.json and recommend per task
+  roostr tasks archive                      # archive completed tasks from docs/orchestration/tasks.json
   roostr summary                            # refresh first-try pass rates in ~/.roostr/summary.json
   roostr analytics --days 7 --by model      # cost, token, and pass-rate breakdown (--share for leaderboard card)
   roostr arena --share                      # print & copy your 30-day pass-rate + effort leaderboard card
@@ -173,7 +201,7 @@ report = "agents/docs/report.md"
 checks = ["GREEN: npm test"]
 ```
 
-The full schema, including `[checks]` and `[providers.explabs]`, is in [docs/reference.md](docs/reference.md#the-crew-file).
+The full schema, including `[worktree].symlink` (to symlink gitignored assets like `.venv`, `node_modules`, and `.env` into dispatched worktrees), `[checks]`, and `[providers.explabs]`, is in [docs/reference.md](docs/reference.md#the-crew-file).
 
 ## Security
 
@@ -186,6 +214,7 @@ The full schema, including `[checks]` and `[providers.explabs]`, is in [docs/ref
 
 The board shows task lines, project names and costs. A screenshot shared in public shows them too.
 
+- **Public leaderboard & telemetry sharing is opt-in.** Sharing is off by default; run `roostr share enable` to opt in. Only metrics are shared, never prompts.
 - **Update check.** A live board asks GitHub for release tags at most once a day with `git ls-remote`. No pane data, usage data or reports are sent. `--no-update-check`, `ROOSTR_NO_UPDATE_CHECK=1` or `CREW_BOARD_NO_UPDATE_CHECK=1` turns it off. `--once` and `--json` never start it.
 - **Experiential Labs is opt in.** It is off until you set `EXPLABS_ENABLED=1` with `EXPLABS_API_KEY` or `EXPLABS_COOKIE`, or enable `[providers.explabs]` in a trusted crew file. The key and cookie come from the environment only, with no home directory file discovery. No pane data leaves the machine.
 - **Codex.** Codex has no statusline, so the board reads only the last `rate_limits` entry near the end of its newest session file, at most 64 KiB of it, and nothing else.
