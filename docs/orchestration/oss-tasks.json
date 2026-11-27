@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "plan": "PLAN.md",
+  "tasks": [
+    {
+      "id": "pkg-oss-roostr-tasks",
+      "title": "Fix changedFiles base diff, dir/glob owns, per-task verify, worktree symlinks, and task archive",
+      "kind": "tooling",
+      "brief": "docs/orchestration/tasks/pkg-oss-roostr-tasks.md",
+      "report": "docs/orchestration/reports/pkg-oss-roostr-tasks.md",
+      "status": "pending",
+      "tool": "agy",
+      "effort": "medium",
+      "model": "gemini-4-hydrogen-medium",
+      "owns": [
+        "src/tasks.js",
+        "src/config.js",
+        "test/tasks.test.js",
+        "docs/orchestration/reports/pkg-oss-roostr-tasks.md"
+      ],
+      "depends_on": []
+    },
+    {
+      "id": "pkg-oss-roostr-share-cli",
+      "title": "Mask keySecret in share status, sync opt-in copy, handle EPIPE, and update CLI --help",
+      "kind": "tooling",
+      "brief": "docs/orchestration/tasks/pkg-oss-roostr-share-cli.md",
+      "report": "docs/orchestration/reports/pkg-oss-roostr-share-cli.md",
+      "status": "pending",
+      "tool": "agy",
+      "effort": "medium",
+      "model": "gemini-4-hydrogen-medium",
+      "owns": [
+        "bin/roostr",
+        "src/share.js",
+        "src/board/index.js",
+        "test/share.test.js",
+        "test/board.test.js",
+        "docs/orchestration/reports/pkg-oss-roostr-share-cli.md"
+      ],
+      "depends_on": []
+    },
+    {
+      "id": "pkg-oss-roostr-docs",
+      "title": "Reposition README for standalone OSS and fix SKILL.md tags, route docs, and opt-in sharing",
+      "kind": "docs",
+      "brief": "docs/orchestration/tasks/pkg-oss-roostr-docs.md",
+      "report": "docs/orchestration/reports/pkg-oss-roostr-docs.md",
+      "status": "pending",
+      "tool": "agy",
+      "effort": "low",
+      "model": "gemini-4-hydrogen-low",
+      "owns": [
+        "README.md",
+        "skills/roostr/SKILL.md",
+        "docs/orchestration/reports/pkg-oss-roostr-docs.md"
+      ],
+      "depends_on": []
+    }
+  ]
+}
