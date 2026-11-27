@@ -1,6 +1,7 @@
 ---
 name: roostr
 description: Orchestrate headless coding workers with the roostr control plane (`roostr` / `crew-board`). Use whenever planning, dispatching, supervising, approving or reviewing workers, routing tasks by empirical pass-rate data (`roostr recommend`, `roostr tasks`, `roostr summary`, `roostr analytics`), driving T3 threads, using the worker board or Web dashboard, or sharing run metrics to the public model leaderboard.
+tags: [orchestration, workers, routing, worktrees, tasks]
 ---
 
 # Roostr Orchestration Skill
@@ -12,14 +13,14 @@ Canonical runbook for the headless worker workflow. `roostr` supersedes `crew-bo
 0. **Headless by default**: Every worker runs detached via `roostr run` or `roostr tasks dispatch` with logs in `~/.roostr/logs/`. No terminal pane, no `HERDR_ENV`. `herdr` appears only if a human opens a viewer with `roostr attach --herdr`.
 1. **One writer**: `roostrd` owns registry, RSS, reaping and approval expiry. Never hand-edit `~/.roostr/registry.json` or `~/.roostr/approvals.json` while it runs; mutate via CLI.
 2. **Never guess models**: Unreported fields stay `?`. Route with `roostr summary` and `roostr recommend`; pins on Models screens are evidence, not vibes.
-3. **Token discipline**: Orchestrator stays under 20% of batch tokens and below 30% context. Never spawn for a single-file or <30-line fix. Dispatch brief paths, never pasted briefs.
-4. **Worktree boundary**: Dispatch creates the worktree and branch; workers must not `cd` to the main repo. Gitignored assets (`.env`, `node_modules`) still need linking/copying in the worktree.
+3. **Token discipline**: Keep orchestrator <20% of batch tokens and <30% context. Never spawn for <30-line single-file fixes. Dispatch brief paths, not pasted briefs.
+4. **Worktree boundary**: Dispatch creates the worktree and branch; workers must not `cd` to the main repo. Use `[worktree].symlink` in `.roostr.toml` for `.venv`, `node_modules`, `.env`.
 5. **Approvals are real**: Routine work can be auto-approved by policy; big decisions need a passkey. Always decide via `roostr approval decide` so logging, hibernation, and resume run.
 6. **T3 threads are remote state**: A t3 worker's truth is the thread, not the CLI pid. Never treat a dead CLI as failure. Kill detaches; resume is `thread send`.
 
 ## Preconditions
 
-0. **Register as orchestrator**: Each orchestrator has its own human name (never hardcode a proper name in skills or workflows); humans and relays address you by it. Immediately run `roostr registry register --id <name> --role orchestrator --cwd "$PWD"`.
+0. **Register as orchestrator**: Each orchestrator uses a unique human name (never hardcode a proper name); run `roostr registry register --id <name> --role orchestrator --cwd "$PWD"`.
 
 ```bash
 roostr --version
@@ -29,7 +30,7 @@ roostr board                  # or Web dashboard at /agents/control/
 
 - Dashboard: `/agents/control/` (passkey); Sessions, Approvals, Models.
 - T3 (optional): `roostr t3 capabilities`; enable a provider in T3 Settings > Providers.
-- Public leaderboard sharing is on by default (`roostr share disable` opts out).
+- Public leaderboard sharing is opt-in (`roostr share enable` opts in; default is off).
 
 ## Phase 1: Grill and Empirical Summary
 
@@ -37,6 +38,7 @@ roostr board                  # or Web dashboard at /agents/control/
 2. **Warm the evidence**:
    ```bash
    roostr summary
+   roostr route "<task>" --kind <kind>
    roostr recommend --task "<task>" --json
    ```
 3. **Lock the plan** in `docs/orchestration-plan.md` with goal, non-goals, done check, touched areas, constraints, parallelism and verification. The human approves before any spawn.
@@ -93,7 +95,7 @@ roostr run --kind opencode --task "<task>" --model <model> --effort low --json
    roostr outcome --run "$RUN_ID" --result pass --rework 0 --cost 0.04
    roostr summary
    ```
-4. Merge, then remove the worktree and branch. Close only sessions that are done.
+4. Merge, remove the worktree/branch, close done sessions, and run `roostr tasks archive`.
 5. Reuse only evidence: `roostr recommend` for the next task; do not hand-carry a lucky model.
 
 ## T3 specifics
