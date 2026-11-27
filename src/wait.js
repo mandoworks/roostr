@@ -15,6 +15,7 @@ function parseArgs(argv = []) {
   let owner = null;
   let anyFlag = false;
   let allFlag = false;
+  let activeOnly = false;
   let timeoutSec = null;
   let intervalMs = 2000;
   let json = false;
@@ -30,6 +31,8 @@ function parseArgs(argv = []) {
       anyFlag = true;
     } else if (a === '--all') {
       allFlag = true;
+    } else if (a === '--active') {
+      activeOnly = true;
     } else if (a === '--owner') {
       if (i + 1 >= args.length) throw new Error('--owner requires a value');
       owner = args[++i];
@@ -67,15 +70,16 @@ function parseArgs(argv = []) {
   else if (owner && ids.length === 0) mode = 'any';
   else mode = 'all';
 
-  return { ids, owner, mode, timeoutSec, intervalMs, json, help };
+  return { ids, owner, mode, activeOnly, timeoutSec, intervalMs, json, help };
 }
 
-function selectWatchedWorkers(records, { ids = [], owner = null } = {}) {
+function selectWatchedWorkers(records, { ids = [], owner = null, activeOnly = false } = {}) {
   const idSet = new Set(ids);
   const ownerLower = owner ? String(owner).toLowerCase() : null;
 
   return records.filter((w) => {
     if (!w || w.archived === true || w.role === 'orchestrator') return false;
+    if (activeOnly && SETTLED_STATES.has(w.state)) return false;
     const matchId = idSet.size > 0 && idSet.has(w.id);
     const wOwner = (w.owner || w.orchestrator || '').toLowerCase();
     const matchOwner = ownerLower !== null && wOwner === ownerLower;
@@ -108,11 +112,12 @@ async function waitForWorkers(opts = {}, deps = {}) {
   const ids = opts.ids || [];
   const owner = opts.owner || null;
   const mode = opts.mode || (owner && ids.length === 0 ? 'any' : 'all');
+  const activeOnly = Boolean(opts.activeOnly);
   const intervalMs = Math.max(50, opts.intervalMs ?? 2000);
   const timeoutMs = opts.timeoutSec != null ? opts.timeoutSec * 1000 : null;
   const startMs = Date.now();
 
-  const initial = selectWatchedWorkers(listFn(registryOpts), { ids, owner });
+  const initial = selectWatchedWorkers(listFn(registryOpts), { ids, owner, activeOnly });
   if (initial.length === 0) {
     return {
       status: 'no-match',
@@ -124,7 +129,15 @@ async function waitForWorkers(opts = {}, deps = {}) {
     };
   }
 
-  const watchedIds = new Set(initial.map((w) => w.id));
+  // With --owner ... --any, skip already-settled history whenever active
+  // workers exist so stale runs do not short-circuit waiting on active ones.
+  let watchedIds;
+  if (!activeOnly && owner && ids.length === 0 && mode === 'any') {
+    const activeInitial = initial.filter((w) => !SETTLED_STATES.has(w.state));
+    watchedIds = new Set((activeInitial.length > 0 ? activeInitial : initial).map((w) => w.id));
+  } else {
+    watchedIds = new Set(initial.map((w) => w.id));
+  }
 
   while (true) {
     const records = listFn(registryOpts);
@@ -164,7 +177,7 @@ async function waitForWorkers(opts = {}, deps = {}) {
 
 function usageText() {
   return [
-    'Usage: roostr wait [<id>...] [--owner <name>] [--any | --all] [--timeout <sec>] [--interval <ms>] [--json]',
+    'Usage: roostr wait [<id>...] [--owner <name>] [--any | --all] [--active] [--timeout <sec>] [--interval <ms>] [--json]',
     '',
     'Wait for watched workers to reach a settled state (done, failed, waiting-approval).',
     'Exit codes: 0 settled, 2 no matching workers, 124 timeout.',

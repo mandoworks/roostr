@@ -108,6 +108,68 @@ test('waitForWorkers returns exitCode 124 on timeout', async () => {
   assert.deepEqual(res.pending, ['w1']);
 });
 
+test('waitForWorkers --owner --any ignores stale settled workers when active ones exist', async () => {
+  let calls = 0;
+  const listWorkers = () => {
+    calls += 1;
+    return [
+      { id: 'w-old', state: 'done', owner: 'alex' },
+      { id: 'w-live', state: calls >= 2 ? 'done' : 'working', owner: 'alex' },
+    ];
+  };
+
+  const res = await waitForWorkers(
+    { owner: 'alex', mode: 'any', intervalMs: 50 },
+    { listWorkers }
+  );
+  assert.equal(res.exitCode, 0);
+  assert.equal(res.status, 'settled');
+  assert.equal(calls, 2);
+  assert.deepEqual(res.settled.map((w) => w.id), ['w-live']);
+});
+
+test('waitForWorkers --owner --any still settles immediately when all matching workers are settled', async () => {
+  const workers = [
+    { id: 'w-1', state: 'done', owner: 'alex' },
+    { id: 'w-2', state: 'failed', owner: 'alex' },
+  ];
+  const res = await waitForWorkers(
+    { owner: 'alex', mode: 'any', intervalMs: 50 },
+    { listWorkers: () => workers }
+  );
+  assert.equal(res.exitCode, 0);
+  assert.equal(res.status, 'settled');
+  assert.deepEqual(res.settled.map((w) => w.id).sort(), ['w-1', 'w-2']);
+});
+
+test('parseArgs and waitForWorkers --active filters out already-settled workers', async () => {
+  const parsed = parseArgs(['--owner', 'alex', '--active']);
+  assert.equal(parsed.activeOnly, true);
+
+  const onlySettled = await waitForWorkers(
+    { owner: 'alex', activeOnly: true, intervalMs: 50 },
+    { listWorkers: () => [{ id: 'w-old', state: 'done', owner: 'alex' }] }
+  );
+  assert.equal(onlySettled.exitCode, 2);
+  assert.equal(onlySettled.status, 'no-match');
+
+  let calls = 0;
+  const mixed = await waitForWorkers(
+    { owner: 'alex', activeOnly: true, mode: 'any', intervalMs: 50 },
+    {
+      listWorkers: () => {
+        calls += 1;
+        return [
+          { id: 'w-old', state: 'done', owner: 'alex' },
+          { id: 'w-live', state: calls >= 2 ? 'done' : 'working', owner: 'alex' },
+        ];
+      },
+    }
+  );
+  assert.equal(mixed.exitCode, 0);
+  assert.deepEqual(mixed.settled.map((w) => w.id), ['w-live']);
+});
+
 test('skills/roostr/SKILL.md is <= 8192 bytes and has no em-dashes', () => {
   const skillPath = path.join(__dirname, '..', 'skills', 'roostr', 'SKILL.md');
   const buf = fs.readFileSync(skillPath);

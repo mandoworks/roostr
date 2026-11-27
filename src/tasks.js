@@ -29,7 +29,7 @@ const USAGE = [
   'usage: roostr tasks [--file <path>] [--crew <file>] [--json]',
   '       roostr tasks dispatch [--file <path>] [--root <dir>] [--dry-run] [--max <n>] [--keep-going] [--json]',
   '       roostr tasks approve [--file <path>] [--by <name>] [--json]',
-  '       roostr tasks verify <task-id> [--file <path>] [--json]',
+  '       roostr tasks verify <task-id> [--file <path>] [--cwd <dir>] [--json]',
   '       roostr tasks archive [--file <path>] [--json]',
 ].join('\n');
 
@@ -740,6 +740,7 @@ async function dispatch(argv = [], deps = {}) {
       if (rawTask) {
         if (rawTask.runId) rawTask.reworkCount = (rawTask.reworkCount || 0) + 1;
         rawTask.runId = runId;
+        rawTask.worktree = worktree;
         if (baseSha) rawTask.baseSha = baseSha;
       }
       markTaskStatus(raw, t.id, 'working');
@@ -796,6 +797,20 @@ async function dispatch(argv = [], deps = {}) {
   return results.some((r) => r.action === 'failed') ? 1 : 0;
 }
 
+function resolveVerifyCwd(id, rawTask, baseCwd, argv = [], deps = {}) {
+  const explicitCwd = flagValue(argv, '--cwd') || deps.verifyCwd || null;
+  if (explicitCwd) return path.resolve(baseCwd, explicitCwd);
+  const recorded = rawTask && typeof rawTask.worktree === 'string' ? rawTask.worktree.trim() : '';
+  if (recorded) {
+    const resolvedRecorded = path.resolve(baseCwd, recorded);
+    if (fs.existsSync(resolvedRecorded)) return resolvedRecorded;
+  }
+  const wtRoot = flagValue(argv, '--root') || deps.root || path.join(baseCwd, '.worktrees');
+  const candidate = path.join(wtRoot, id);
+  if (fs.existsSync(candidate)) return candidate;
+  return baseCwd;
+}
+
 // Verify one task: its diff must stay inside its owns, then the repo's
 // verify.sh runs with HERDR_ENV unset. The outcome is appended to the ledger.
 async function verifyTask(argv = [], deps = {}) {
@@ -804,7 +819,7 @@ async function verifyTask(argv = [], deps = {}) {
   const json = argv.includes('--json');
   const id = argv.find((a) => !a.startsWith('-'));
   if (!id) {
-    stderr.write('usage: roostr tasks verify <task-id> [--file <path>] [--json]\n');
+    stderr.write('usage: roostr tasks verify <task-id> [--file <path>] [--cwd <dir>] [--json]\n');
     return 2;
   }
   const file = flagValue(argv, '--file') || deps.file || taskFile();
@@ -828,14 +843,15 @@ async function verifyTask(argv = [], deps = {}) {
   const runId = (rawTask && rawTask.runId) || task.runId || null;
   const rework = (rawTask && rawTask.reworkCount) || task.reworkCount || 0;
   const baseSha = (rawTask && rawTask.baseSha) || task.baseSha || null;
+  const verifyCwd = resolveVerifyCwd(id, rawTask, cwd, argv, deps);
 
-  const changed = await changedFiles(cmd, cwd, baseSha);
+  const changed = await changedFiles(cmd, verifyCwd, baseSha);
   const gate = checkOwns(changed, task.owns);
   const at = new Date().toISOString();
 
   if (!gate.ok) {
     if (json) {
-      stdout.write(JSON.stringify({ task: id, result: 'blocked', gate: 'owns', offenders: gate.offenders }, null, 2) + '\n');
+      stdout.write(JSON.stringify({ task: id, result: 'blocked', gate: 'owns', cwd: verifyCwd, offenders: gate.offenders }, null, 2) + '\n');
     } else {
       stdout.write(`owns gate failed for ${id}: ${gate.offenders.length} changed file(s) outside owns\n`);
       for (const f of gate.offenders) stdout.write(`  unowned: ${f}\n`);
@@ -850,7 +866,7 @@ async function verifyTask(argv = [], deps = {}) {
   const verifyArgs = task.verify
     ? ['-u', 'HERDR_ENV', 'sh', '-c', task.verify]
     : ['-u', 'HERDR_ENV', './verify.sh'];
-  const run = await cmd('env', verifyArgs, { cwd, timeout: deps.verifyTimeoutMs || 10 * 60 * 1000 });
+  const run = await cmd('env', verifyArgs, { cwd: verifyCwd, timeout: deps.verifyTimeoutMs || 10 * 60 * 1000 });
   const result = run.code === 0 ? 'pass' : 'fail';
   ledgerAppend({ at, event: 'verify', stage: 'verify', runId, task: id, result, gate: 'ok', changed: changed.length, exitCode: run.code });
   if (runId) {
@@ -858,7 +874,7 @@ async function verifyTask(argv = [], deps = {}) {
   }
 
   if (json) {
-    stdout.write(JSON.stringify({ task: id, result, gate: 'ok', changed: changed.length, exitCode: run.code }, null, 2) + '\n');
+    stdout.write(JSON.stringify({ task: id, result, gate: 'ok', cwd: verifyCwd, changed: changed.length, exitCode: run.code }, null, 2) + '\n');
   } else if (run.code === 0) {
     stdout.write(`verify ${id}: pass (${changed.length} changed file(s), all owned)\n`);
   } else {
@@ -1066,5 +1082,5 @@ function main(argv = []) {
 
 module.exports = {
   TASK_FILE, STATUSES, USAGE, taskFile, load, validate, planHash, approvalStatus, approve, markTaskStatus, applyOverrides, enrich, formatTable, flagValue, main,
-  execFileP, normalizeOwn, checkOwns, changedFiles, dispatch, verifyTask, acceptTask, rejectTask, archiveTasks, resolveAutoAccept, resolveSkills, buildTaskPrompt,
+  execFileP, normalizeOwn, checkOwns, changedFiles, resolveVerifyCwd, dispatch, verifyTask, acceptTask, rejectTask, archiveTasks, resolveAutoAccept, resolveSkills, buildTaskPrompt,
 };

@@ -607,3 +607,93 @@ test('archiveTasks: moves done tasks to dated archive, merges existing archive, 
   }
 });
 
+test('verifyTask: evaluates worktree changes and ignores untracked root files', async () => {
+  const repo = fs.mkdtempSync(path.join(tmpRoot, 'git-wt-verify-'));
+  try {
+    const git = (args, cwd = repo) => tasks.execFileP('git', args, { cwd });
+    await git(['init', '-b', 'main']);
+    await git(['config', 'user.email', 'test@example.com']);
+    await git(['config', 'user.name', 'Test']);
+    fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(repo, 'docs', 'orchestration'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'src', 'a.js'), 'const a = 1;\n');
+    await git(['add', '.']);
+    await git(['commit', '-m', 'init']);
+    const baseSha = (await git(['rev-parse', 'HEAD'])).stdout.trim();
+
+    // Unrelated untracked file in main root must not fail the worktree owns gate.
+    fs.writeFileSync(path.join(repo, 'root-noise.txt'), 'unrelated\n');
+
+    const wtDir = path.join(repo, '.worktrees', 't1');
+    await git(['worktree', 'add', wtDir, '-b', 'crew/t1']);
+    fs.writeFileSync(path.join(wtDir, 'src', 'a.js'), 'const a = 2;\n');
+
+    const taskFile = path.join(repo, 'docs', 'orchestration', 'tasks.json');
+    fs.writeFileSync(taskFile, JSON.stringify({
+      version: 1,
+      plan: 'plan.md',
+      tasks: [{
+        id: 't1',
+        title: 'Edit a.js in worktree',
+        kind: 'feature',
+        brief: 'docs/brief.md',
+        report: 'docs/report.md',
+        status: 'working',
+        owns: ['src/a.js'],
+        baseSha,
+      }],
+    }, null, 2));
+
+    const verifyCalls = [];
+    let out = '';
+    let err = '';
+    const code = await tasks.verifyTask(['t1', '--file', taskFile, '--json'], {
+      file: taskFile,
+      cwd: repo,
+      execFile: async (bin, args, opts) => {
+        if (bin === 'env') {
+          verifyCalls.push({ bin, args, cwd: opts && opts.cwd });
+          return { code: 0, stdout: 'ok\n', stderr: '' };
+        }
+        return tasks.execFileP(bin, args, opts);
+      },
+      ledgerAppend: () => {},
+      stdout: { write: (s) => { out += s; } },
+      stderr: { write: (s) => { err += s; } },
+    });
+    assert.equal(code, 0, `${out}\n${err}`);
+    const parsed = JSON.parse(out);
+    assert.equal(parsed.result, 'pass');
+    assert.equal(parsed.gate, 'ok');
+    assert.equal(parsed.cwd, wtDir);
+    assert.equal(parsed.changed, 1);
+    assert.equal(verifyCalls.length, 1);
+    assert.equal(verifyCalls[0].cwd, wtDir);
+
+    // Explicit --cwd override takes precedence over resolved worktree path.
+    const customDir = path.join(repo, 'custom-wt');
+    await git(['worktree', 'add', customDir, '-b', 'crew/custom']);
+    fs.writeFileSync(path.join(customDir, 'src', 'a.js'), 'const a = 3;\n');
+    let out2 = '';
+    const code2 = await tasks.verifyTask(['t1', '--file', taskFile, '--cwd', customDir, '--json'], {
+      file: taskFile,
+      cwd: repo,
+      execFile: async (bin, args, opts) => {
+        if (bin === 'env') {
+          verifyCalls.push({ bin, args, cwd: opts && opts.cwd });
+          return { code: 0, stdout: 'ok\n', stderr: '' };
+        }
+        return tasks.execFileP(bin, args, opts);
+      },
+      ledgerAppend: () => {},
+      stdout: { write: (s) => { out2 += s; } },
+      stderr: { write: () => {} },
+    });
+    assert.equal(code2, 0);
+    assert.equal(JSON.parse(out2).cwd, customDir);
+    assert.equal(verifyCalls[1].cwd, customDir);
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
