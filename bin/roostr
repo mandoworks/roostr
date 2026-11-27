@@ -1,5 +1,13 @@
 #!/usr/bin/env node
 'use strict';
+
+for (const stream of [process.stdout, process.stderr]) {
+  stream.on('error', (err) => {
+    if (err && err.code === 'EPIPE') process.exit(0);
+    throw err;
+  });
+}
+
 // roostr entry point.
 //   roostr [board options]   the live board (see --help)
 //   roostr report ...        report exact usage for a pane
@@ -17,7 +25,7 @@
 //   roostr onboard [...]     run the orchestrator onboarding bundle
 //   roostr analytics [...]   query continuous usage and cost attribution
 //   roostr arena [...]       the shareable first-try pass leaderboard
-//   roostr share [...]       opt-out signed run sharing for the public board
+//   roostr share [...]       opt-in signed run sharing for the public board
 //   roostr init [...]        prepare a project for roostr in one command
 //   roostr sessions [...]    list the sessions saved before a restart
 //   roostr log [...]         recent agent sessions, reopen one after a closed tab

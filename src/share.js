@@ -1,11 +1,12 @@
 'use strict';
-// Opt-out signed run sharing: contribute sanitized run metrics from the local
+// Opt-in signed run sharing: contribute sanitized run metrics from the local
 // orchestration ledger to the public leaderboard.
 //
 // Privacy line: only metrics leave the machine. The envelope carries the task
 // as a SHA-256 hash, never the task text, prompt, path, repo or transcript.
-// Sharing is on by default, `roostr share disable` (or ROOSTR_SHARE=off) turns
-// it off, and `roostr share private <run-id>` keeps single runs back.
+// Sharing is off by default (`share.mode` defaults to `'off'`); `roostr share enable`
+// (or ROOSTR_SHARE=on) turns it on, and `roostr share private <run-id>` keeps
+// single runs back.
 //
 // Transport is fixed by docs/orchestration/public-routing-contract.md:
 //   POST <url>/api/contribute, JSON, signed with HMAC-SHA256 over
@@ -388,10 +389,16 @@ const USAGE = [
   '       roostr share sync [--dry-run] [--limit N] [--json] [--if-enabled]',
   '       roostr share export [--json]',
   '',
-  'Shared by default, globally opt-outable, one run at a time private.',
+  'Opt-in signed run sharing (off by default); enable with `roostr share enable`',
+  'and keep individual runs back with `roostr share private <run-id>`.',
   'Only metrics leave the machine: the task travels as a SHA-256 hash and an',
   'optional 80 character title prefix that disable-labels turns off.',
 ].join('\n');
+
+function maskSecret(secret) {
+  if (typeof secret !== 'string' || !secret) return null;
+  return secret.length >= 8 ? `••••${secret.slice(-4)}` : '••••';
+}
 
 function flagValue(args, name) {
   const i = args.indexOf(name);
@@ -426,7 +433,8 @@ function statusPayload(opts = {}) {
     labels: effectiveLabelsFor(opts.env || process.env, loaded),
     url: loaded.config.share.url,
     keyId: keyInfo.key ? keyInfo.key.id : null,
-    keySecret: keyInfo.key ? keyInfo.key.secret : null,
+    keySecret: keyInfo.key ? maskSecret(keyInfo.key.secret) : null,
+    hasKeySecret: Boolean(keyInfo.key && keyInfo.key.secret),
     keyFile: keyInfo.file,
     pending: pending.length,
     uploaded: stored.uploaded.length,

@@ -3147,3 +3147,36 @@ test('pkg-tui-real-fix: crewTitle never leaks unrelated crew under --all and lin
   assert.ok(lines[rowIdx].includes('a very long task'), 'task stays on the same line');
   assert.ok(!lines[rowIdx + 1] || !lines[rowIdx + 1].trim().startsWith('a very long task'), 'no wrapped task line below row');
 });
+
+test('pkg-oss-roostr-share-cli: HELP leads with standalone headless orchestration and lists core commands', () => {
+  assert.match(board.HELP, /standalone headless multi-agent orchestration/i);
+  assert.match(board.HELP, /roostr attach --herdr/);
+  for (const cmd of [
+    'run', 'wait', 'daemon', 'registry', 'route', 'recommend',
+    'tasks', 'approval', 'share', 'attach', 't3', 'skills',
+    'summary', 'init', 'board',
+  ]) {
+    assert.match(board.HELP, new RegExp(`\\broostr ${cmd}\\b`), `HELP documents roostr ${cmd}`);
+  }
+});
+
+test('pkg-oss-roostr-share-cli: bin/roostr exits 0 cleanly on EPIPE when piped', async () => {
+  const { spawn } = require('child_process');
+  const binPath = path.join(__dirname, '..', 'bin', 'roostr');
+  const res = await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [binPath, '--help'], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, ROOSTR_NO_UPDATE_CHECK: '1' },
+    });
+    let stderr = '';
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+    child.stdout.once('data', () => {
+      child.stdout.destroy();
+    });
+    child.on('error', reject);
+    child.on('close', (code, signal) => resolve({ code, signal, stderr }));
+  });
+  assert.equal(res.code, 0);
+  assert.equal(res.signal, null);
+  assert.equal(res.stderr, '');
+});

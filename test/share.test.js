@@ -450,3 +450,60 @@ test('share: enable rotates legacy key (secret === id) and prints sample anonymi
   assert.notEqual(updated.secret, legacyId);
   assert.match(updated.secret, /^[0-9a-f]{64}$/);
 });
+
+test('share: status masks keySecret in human and --json output and never leaks plaintext', async () => {
+  const deps = bundle();
+  const key = {
+    id: '22222222-2222-4222-8222-222222222222',
+    secret: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+    createdAt: '2026-01-01T00:00:00.000Z',
+  };
+  fs.mkdirSync(path.dirname(deps.keyFile), { recursive: true });
+  fs.writeFileSync(deps.keyFile, JSON.stringify(key));
+
+  const humanOut = [];
+  const codeHuman = await share.main(['status'], {
+    ...deps,
+    stdout: { write: (s) => humanOut.push(s) },
+    stderr: { write: () => {} },
+  });
+  assert.equal(codeHuman, 0);
+  const humanText = humanOut.join('');
+  assert.equal(humanText.includes(key.secret), false);
+  assert.match(humanText, /key secret: ••••cdef/);
+
+  const jsonOut = [];
+  const codeJson = await share.main(['status', '--json'], {
+    ...deps,
+    stdout: { write: (s) => jsonOut.push(s) },
+    stderr: { write: () => {} },
+  });
+  assert.equal(codeJson, 0);
+  const parsed = JSON.parse(jsonOut.join(''));
+  assert.equal(parsed.keySecret, '••••cdef');
+  assert.equal(parsed.hasKeySecret, true);
+  assert.equal(jsonOut.join('').includes(key.secret), false);
+
+  fs.writeFileSync(deps.keyFile, JSON.stringify({ ...key, secret: 'short' }));
+  const shortOut = [];
+  await share.main(['status'], {
+    ...deps,
+    stdout: { write: (s) => shortOut.push(s) },
+    stderr: { write: () => {} },
+  });
+  assert.equal(shortOut.join('').includes('short'), false);
+  assert.match(shortOut.join(''), /key secret: ••••\n/);
+});
+
+test('share: --help states sharing is opt-in and off by default', async () => {
+  const out = [];
+  const code = await share.main(['--help'], {
+    stdout: { write: (s) => out.push(s) },
+    stderr: { write: () => {} },
+  });
+  assert.equal(code, 0);
+  const text = out.join('');
+  assert.match(text, /opt-in/i);
+  assert.match(text, /off by default/i);
+  assert.doesNotMatch(text, /opt-out/i);
+});
