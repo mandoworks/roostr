@@ -1,6 +1,6 @@
 # Task: pkg-oss-roostr-share-cli — Mask keySecret, sync opt-in share docs, fix EPIPE, and update CLI --help
 
-You are working in an isolated git worktree of `/home/ubuntu/workspace/roostr`. Work ONLY inside this worktree and ONLY modify your owned files.
+You are working in an isolated git worktree of the roostr repo. Work ONLY inside this worktree and ONLY modify your owned files.
 
 ## Owned Files
 - `bin/roostr`

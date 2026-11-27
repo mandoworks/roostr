@@ -1,5 +1,5 @@
 'use strict';
-// T3 Code board source: Armando's interactive T3 threads on the board.
+// T3 Code board source: the operator's interactive T3 threads on the board.
 //
 // src/t3.js is the backend adapter that DRIVES T3 (spawns threads through
 // the `t3` CLI). This module is the opposite direction and read-only: it

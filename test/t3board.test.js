@@ -62,7 +62,7 @@ function makeProcAndCgroup(dir, threadId) {
   fs.mkdirSync(pidDir, { recursive: true });
   fs.writeFileSync(path.join(procBase, 'stat'), 'cpu  1 2 3\nbtime 1700000000\n');
   fs.writeFileSync(path.join(pidDir, 'environ'), Buffer.from(`PATH=/usr/bin\0T3CODE_THREAD_ID=${threadId}\0`));
-  fs.writeFileSync(path.join(pidDir, 'cmdline'), Buffer.from('/usr/bin/node\0/home/ubuntu/.local/bin/dsh\0--profile\0acp\0'));
+  fs.writeFileSync(path.join(pidDir, 'cmdline'), Buffer.from('/usr/bin/node\0/usr/local/bin/dsh\0--profile\0acp\0'));
   // stat: starttime is field 22 = token 19 after the closing paren.
   const after = ['S', ...Array(18).fill('0'), '100000', '0', '0', '0', '0', '0'].join(' ');
   fs.writeFileSync(path.join(pidDir, 'stat'), `${pid} (dsh) ${after}\n`);

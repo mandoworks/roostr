@@ -1,6 +1,6 @@
 # Task: pkg-oss-roostr-docs — Standalone OSS README and SKILL.md alignment
 
-You are working in an isolated git worktree of `/home/ubuntu/workspace/roostr`. Work ONLY inside this worktree and ONLY modify your owned files.
+You are working in an isolated git worktree of the roostr repo. Work ONLY inside this worktree and ONLY modify your owned files.
 
 ## Owned Files
 - `README.md`
