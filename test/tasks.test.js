@@ -345,3 +345,265 @@ test('resolveAutoAccept: auto-accepts docs/tests after 24h when verify passed cl
   }, now), false);
 });
 
+test('validate: accepts optional baseSha and verify strings and rejects non-strings', () => {
+  const ok = tasks.validate({
+    tasks: [{
+      id: 't-opt',
+      title: 'Optional fields',
+      kind: 'feature',
+      brief: 'b.md',
+      report: 'r.md',
+      baseSha: 'abc1234',
+      verify: '  npm test -- --grep foo  ',
+    }],
+  });
+  assert.deepEqual(ok.errors, []);
+  assert.equal(ok.tasks[0].baseSha, 'abc1234');
+  assert.equal(ok.tasks[0].verify, 'npm test -- --grep foo');
+
+  const bad = tasks.validate({
+    tasks: [{
+      id: 't-bad',
+      title: 'Bad optional fields',
+      kind: 'feature',
+      brief: 'b.md',
+      report: 'r.md',
+      baseSha: 123,
+      verify: ['not-a-string'],
+    }],
+  });
+  assert.ok(bad.errors.some((e) => /baseSha must be a string/.test(e)));
+  assert.ok(bad.errors.some((e) => /verify must be a string/.test(e)));
+});
+
+test('checkOwns: supports exact, directory prefix, and glob patterns while rejecting traversal and absolute paths', () => {
+  assert.equal(tasks.normalizeOwn('../secret.js'), '');
+  assert.equal(tasks.normalizeOwn('a/../secret.js'), '');
+  assert.equal(tasks.normalizeOwn('/etc/passwd'), '');
+  assert.equal(tasks.normalizeOwn('./tests/'), 'tests');
+
+  const dirMatch = tasks.checkOwns(
+    ['tests/foo.js', 'tests/sub/bar.js'],
+    ['tests/'],
+  );
+  assert.equal(dirMatch.ok, true);
+
+  const dirNoFalsePrefix = tasks.checkOwns(
+    ['tests/foo.js', 'tests-extra/foo.js'],
+    ['tests'],
+  );
+  assert.equal(dirNoFalsePrefix.ok, false);
+  assert.deepEqual(dirNoFalsePrefix.offenders, ['tests-extra/foo.js']);
+
+  const globMatch = tasks.checkOwns(
+    ['test/a.test.js', 'src/a.js', 'src/nested/b.js'],
+    ['test/*.test.js', 'src/**/*.js'],
+  );
+  assert.equal(globMatch.ok, true);
+
+  const globRejectsDeep = tasks.checkOwns(
+    ['test/sub/a.test.js'],
+    ['test/*.test.js'],
+  );
+  assert.equal(globRejectsDeep.ok, false);
+  assert.deepEqual(globRejectsDeep.offenders, ['test/sub/a.test.js']);
+
+  const traversal = tasks.checkOwns(
+    ['../evil.js', '/etc/passwd'],
+    ['../evil.js', '/etc/passwd', '**'],
+  );
+  assert.equal(traversal.ok, false);
+  assert.deepEqual(traversal.offenders, ['../evil.js', '/etc/passwd']);
+});
+
+test('changedFiles: includes committed changes via baseSha or merge-base, uncommitted, and untracked sorted', async () => {
+  const repo = fs.mkdtempSync(path.join(tmpRoot, 'git-changed-'));
+  try {
+    const git = (args, cwd = repo) => tasks.execFileP('git', args, { cwd });
+    await git(['init', '-b', 'main']);
+    await git(['config', 'user.email', 'test@example.com']);
+    await git(['config', 'user.name', 'Test']);
+    fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'src', 'base.js'), 'const a = 1;\n');
+    await git(['add', '.']);
+    await git(['commit', '-m', 'init']);
+    const baseSha = (await git(['rev-parse', 'HEAD'])).stdout.trim();
+
+    await git(['checkout', '-b', 'crew/t1']);
+    fs.writeFileSync(path.join(repo, 'src', 'committed.js'), 'const b = 2;\n');
+    await git(['add', '.']);
+    await git(['commit', '-m', 'worker commit']);
+
+    fs.writeFileSync(path.join(repo, 'src', 'base.js'), 'const a = 2;\n');
+    fs.writeFileSync(path.join(repo, 'src', 'untracked.js'), 'const c = 3;\n');
+
+    const withBase = await tasks.changedFiles(tasks.execFileP, repo, baseSha);
+    assert.deepEqual(withBase, ['src/base.js', 'src/committed.js', 'src/untracked.js']);
+
+    const withMergeBase = await tasks.changedFiles(tasks.execFileP, repo);
+    assert.deepEqual(withMergeBase, ['src/base.js', 'src/committed.js', 'src/untracked.js']);
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('dispatch: persists baseSha and symlinks [worktree].symlink assets safely', async () => {
+  const fx = dispatchFixture(1);
+  try {
+    fs.writeFileSync(path.join(fx.repoDir, '.roostr.toml'), [
+      '[worktree]',
+      'symlink = [".env", "nested/config.json", "missing-asset", "../escape", "/etc/passwd"]',
+    ].join('\n'));
+    fs.writeFileSync(path.join(fx.repoDir, '.env'), 'SECRET=1\n');
+    fs.mkdirSync(path.join(fx.repoDir, 'nested'), { recursive: true });
+    fs.writeFileSync(path.join(fx.repoDir, 'nested', 'config.json'), '{}');
+
+    const wtDir = path.join(fx.repoDir, '.worktrees', 't1');
+    const h = dispatchDeps(fx, () => 'mateo');
+    h.deps.execFile = async (bin, args) => {
+      if (bin === 'git' && args[0] === 'worktree' && args[1] === 'add') {
+        fs.mkdirSync(wtDir, { recursive: true });
+        return { code: 0, stdout: '', stderr: '' };
+      }
+      if (bin === 'git' && args[0] === 'rev-parse' && args[1] === 'HEAD') {
+        return { code: 0, stdout: 'deadbeef12345678\n', stderr: '' };
+      }
+      return { code: 0, stdout: '', stderr: '' };
+    };
+
+    const code = await tasks.dispatch(['--file', fx.taskFile, '--force'], h.deps);
+    assert.equal(code, 0, h.err());
+
+    const after = JSON.parse(fs.readFileSync(fx.taskFile, 'utf8'));
+    assert.equal(after.tasks[0].baseSha, 'deadbeef12345678');
+
+    assert.equal(fs.lstatSync(path.join(wtDir, '.env')).isSymbolicLink(), true);
+    assert.equal(fs.readFileSync(path.join(wtDir, '.env'), 'utf8'), 'SECRET=1\n');
+    assert.equal(fs.lstatSync(path.join(wtDir, 'nested', 'config.json')).isSymbolicLink(), true);
+    assert.equal(fs.existsSync(path.join(wtDir, 'missing-asset')), false);
+  } finally {
+    fs.rmSync(fx.repoDir, { recursive: true, force: true });
+    fs.rmSync(fx.stateDir, { recursive: true, force: true });
+  }
+});
+
+test('verifyTask: runs custom task.verify via sh -c when set and defaults to ./verify.sh', async () => {
+  const fx = dispatchFixture(2);
+  try {
+    const doc = JSON.parse(fs.readFileSync(fx.taskFile, 'utf8'));
+    doc.tasks[0].owns = ['src/a.js'];
+    doc.tasks[0].verify = 'node --test test/a.test.js';
+    doc.tasks[1].owns = ['src/b.js'];
+    fs.writeFileSync(fx.taskFile, JSON.stringify(doc, null, 2));
+
+    const calls = [];
+    const exec = async (bin, args) => {
+      calls.push([bin, args]);
+      if (bin === 'git') return { code: 0, stdout: '', stderr: '' };
+      return { code: 0, stdout: 'ok\n', stderr: '' };
+    };
+
+    const code1 = await tasks.verifyTask(['t1', '--file', fx.taskFile], {
+      file: fx.taskFile,
+      cwd: fx.repoDir,
+      execFile: exec,
+      ledgerAppend: () => {},
+      stdout: { write: () => {} },
+      stderr: { write: () => {} },
+    });
+    assert.equal(code1, 0);
+    const envCall1 = calls.find(([b]) => b === 'env');
+    assert.deepEqual(envCall1, ['env', ['-u', 'HERDR_ENV', 'sh', '-c', 'node --test test/a.test.js']]);
+
+    calls.length = 0;
+    const code2 = await tasks.verifyTask(['t2', '--file', fx.taskFile], {
+      file: fx.taskFile,
+      cwd: fx.repoDir,
+      execFile: exec,
+      ledgerAppend: () => {},
+      stdout: { write: () => {} },
+      stderr: { write: () => {} },
+    });
+    assert.equal(code2, 0);
+    const envCall2 = calls.find(([b]) => b === 'env');
+    assert.deepEqual(envCall2, ['env', ['-u', 'HERDR_ENV', './verify.sh']]);
+  } finally {
+    fs.rmSync(fx.repoDir, { recursive: true, force: true });
+    fs.rmSync(fx.stateDir, { recursive: true, force: true });
+  }
+});
+
+test('archiveTasks: moves done tasks to dated archive, merges existing archive, and handles zero done tasks', async () => {
+  const dir = fs.mkdtempSync(path.join(tmpRoot, 'archive-'));
+  try {
+    const file = path.join(dir, 'tasks.json');
+    const fixedNow = () => new Date('2026-11-27T10:00:00.000Z');
+
+    fs.writeFileSync(file, JSON.stringify({
+      version: 1,
+      plan: 'plan.md',
+      tasks: [
+        { id: 't1', title: 'Pending', kind: 'docs', brief: 'b', report: 'r', status: 'pending' },
+      ],
+    }, null, 2));
+
+    let out0 = '';
+    const code0 = await tasks.archiveTasks(['--file', file, '--json'], {
+      stdout: { write: (s) => { out0 += s; } },
+      stderr: { write: () => {} },
+      now: fixedNow,
+    });
+    assert.equal(code0, 0);
+    assert.equal(JSON.parse(out0).archived, 0);
+    assert.equal(fs.existsSync(path.join(dir, 'archive', '2026-11-27.json')), false);
+
+    fs.writeFileSync(file, JSON.stringify({
+      version: 1,
+      plan: 'plan.md',
+      tasks: [
+        { id: 't1', title: 'Done 1', kind: 'docs', brief: 'b', report: 'r', status: 'done' },
+        { id: 't2', title: 'Pending 2', kind: 'docs', brief: 'b', report: 'r', status: 'pending' },
+      ],
+    }, null, 2));
+
+    let out1 = '';
+    const code1 = await tasks.archiveTasks(['--file', file, '--json'], {
+      stdout: { write: (s) => { out1 += s; } },
+      stderr: { write: () => {} },
+      now: fixedNow,
+    });
+    assert.equal(code1, 0);
+    const res1 = JSON.parse(out1);
+    assert.equal(res1.archived, 1);
+    assert.equal(res1.remaining, 1);
+
+    const active1 = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.deepEqual(active1.tasks.map((t) => t.id), ['t2']);
+
+    const archiveFile = path.join(dir, 'archive', '2026-11-27.json');
+    const arch1 = JSON.parse(fs.readFileSync(archiveFile, 'utf8'));
+    assert.deepEqual(arch1.tasks.map((t) => t.id), ['t1']);
+
+    // Mark t2 done and archive again on the same day -> should merge/append
+    active1.tasks[0].status = 'done';
+    fs.writeFileSync(file, JSON.stringify(active1, null, 2));
+
+    let out2 = '';
+    const code2 = await tasks.archiveTasks(['--file', file], {
+      stdout: { write: (s) => { out2 += s; } },
+      stderr: { write: () => {} },
+      now: fixedNow,
+    });
+    assert.equal(code2, 0);
+    assert.match(out2, /archived 1 done task/);
+
+    const active2 = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.deepEqual(active2.tasks, []);
+
+    const arch2 = JSON.parse(fs.readFileSync(archiveFile, 'utf8'));
+    assert.deepEqual(arch2.tasks.map((t) => t.id), ['t1', 't2']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+

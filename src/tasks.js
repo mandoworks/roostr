@@ -30,6 +30,7 @@ const USAGE = [
   '       roostr tasks dispatch [--file <path>] [--root <dir>] [--dry-run] [--max <n>] [--keep-going] [--json]',
   '       roostr tasks approve [--file <path>] [--by <name>] [--json]',
   '       roostr tasks verify <task-id> [--file <path>] [--json]',
+  '       roostr tasks archive [--file <path>] [--json]',
 ].join('\n');
 
 function text(v, max = 200) {
@@ -187,6 +188,10 @@ function validate(raw, options = {}) {
     const effort = text(t.effort, 12);
     if (effort && !config.EFFORTS.includes(effort)) errors.push(`${at}.effort must be low, medium, high, xhigh or max`);
     const model = text(t.model, 120);
+    if (t.baseSha !== undefined && typeof t.baseSha !== 'string') errors.push(`${at}.baseSha must be a string`);
+    const baseSha = text(t.baseSha, 80);
+    if (t.verify !== undefined && typeof t.verify !== 'string') errors.push(`${at}.verify must be a string`);
+    const verify = text(t.verify, 500);
     const fallbacks = stringList(t.fallbacks, 5);
     if (t.fallbacks !== undefined && fallbacks === null) errors.push(`${at}.fallbacks must be an array`);
     const ownsRaw = t.owns === undefined ? t.owners : t.owns;
@@ -211,7 +216,12 @@ function validate(raw, options = {}) {
       }
     }
     if (id && title && kind && brief && report) {
-      tasks.push({ id, title, kind, brief, report, status, tool, effort, model, fallbacks: fallbacks || [], owns: owns || [], depends_on: dependsOn || [], skills: skillNames, placement });
+      tasks.push({
+        id, title, kind, brief, report, status, tool, effort, model,
+        fallbacks: fallbacks || [], owns: owns || [], depends_on: dependsOn || [], skills: skillNames, placement,
+        ...(baseSha ? { baseSha } : {}),
+        ...(verify ? { verify } : {}),
+      });
     }
   }
   for (const t of tasks) {
@@ -378,18 +388,41 @@ function splitLines(text) {
 }
 
 function normalizeOwn(p) {
-  return String(p).replace(/^\.\//, '').replace(/\/+$/, '');
+  const s = String(p || '').trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+  if (!s || s.startsWith('/') || /(^|\/)\.\.(\/|$)/.test(s)) return '';
+  return s;
+}
+
+function globToRegex(pattern) {
+  const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
+  const withTokens = escaped
+    .replace(/\*\*\//g, '\0GLOBSTAR_SLASH\0')
+    .replace(/\/\*\*/g, '\0SLASH_GLOBSTAR\0')
+    .replace(/\*\*/g, '\0GLOBSTAR\0')
+    .replace(/\*/g, '[^/]*')
+    .replace(/\0GLOBSTAR_SLASH\0/g, '(?:[^/]+/)*')
+    .replace(/\0SLASH_GLOBSTAR\0/g, '/.*')
+    .replace(/\0GLOBSTAR\0/g, '.*');
+  return new RegExp(`^${withTokens}$`);
+}
+
+function ownMatches(rel, pattern) {
+  if (!pattern) return false;
+  if (pattern.includes('*')) return globToRegex(pattern).test(rel);
+  return rel === pattern || rel.startsWith(`${pattern}/`);
 }
 
 // The owns gate: every changed path must be one the task declared it owns.
+// Supports exact paths, directory prefixes, and simple globs (* and **).
 // A task that edits anything else is blocked before it can be marked done.
 function checkOwns(changed = [], owns = []) {
-  const owned = new Set((owns || []).map(normalizeOwn));
+  const patterns = (owns || []).map(normalizeOwn).filter(Boolean);
   const offenders = [];
   for (const f of changed) {
-    const rel = normalizeOwn(f);
-    if (!rel) continue;
-    if (!owned.has(rel)) offenders.push(rel);
+    const raw = String(f || '').trim();
+    if (!raw) continue;
+    const rel = normalizeOwn(raw);
+    if (!rel || !patterns.some((p) => ownMatches(rel, p))) offenders.push(rel || raw);
   }
   return { ok: offenders.length === 0, offenders };
 }
@@ -408,10 +441,40 @@ function isSymlink(rel, cwd) {
   }
 }
 
-// Every path this worktree touched: tracked changes against HEAD plus untracked
-// files a worker added. `git diff --name-only` alone misses new files.
-async function changedFiles(cmd, cwd) {
+// Every path this worktree touched: committed changes since baseSha (or merge-base
+// against main/master) unioned with uncommitted changes against HEAD and
+// untracked files. `git diff --name-only` alone misses new or committed files.
+async function changedFiles(cmd, cwd, baseSha = null) {
   const out = new Set();
+  let usedBase = false;
+  const base = typeof baseSha === 'string' ? baseSha.trim() : '';
+  if (base) {
+    const baseDiff = await cmd('git', ['diff', '--name-only', `${base}..HEAD`], { cwd });
+    if (baseDiff.code === 0) {
+      for (const f of splitLines(baseDiff.stdout)) out.add(f);
+      usedBase = true;
+    }
+  }
+  if (!usedBase) {
+    const sym = await cmd('git', ['symbolic-ref', '--quiet', 'HEAD'], { cwd });
+    if (sym.code === 0 && sym.stdout.trim()) {
+      const headRev = await cmd('git', ['rev-parse', 'HEAD'], { cwd });
+      const headSha = headRev.code === 0 ? headRev.stdout.trim() : '';
+      for (const branch of ['main', 'master']) {
+        const mb = await cmd('git', ['merge-base', branch, 'HEAD'], { cwd });
+        const mbSha = mb.code === 0 ? mb.stdout.trim() : '';
+        if (mbSha) {
+          if (!headSha || mbSha !== headSha) {
+            const mbDiff = await cmd('git', ['diff', '--name-only', `${mbSha}..HEAD`], { cwd });
+            if (mbDiff.code === 0) {
+              for (const f of splitLines(mbDiff.stdout)) out.add(f);
+            }
+          }
+          break;
+        }
+      }
+    }
+  }
   const head = await cmd('git', ['diff', '--name-only', 'HEAD'], { cwd });
   if (head.code === 0) {
     for (const f of splitLines(head.stdout)) out.add(f);
@@ -421,7 +484,52 @@ async function changedFiles(cmd, cwd) {
   }
   const untracked = await cmd('git', ['ls-files', '--others', '--exclude-standard'], { cwd });
   if (untracked.code === 0) for (const f of splitLines(untracked.stdout)) out.add(f);
-  return [...out].filter((f) => !isVendoredArtifact(f) && !isSymlink(f, cwd));
+  return [...out].filter((f) => !isVendoredArtifact(f) && !isSymlink(f, cwd)).sort();
+}
+
+function readWorktreeSymlinks(repoRoot) {
+  for (const name of ['.roostr.toml', '.crew-board.toml']) {
+    const p = path.join(repoRoot, name);
+    if (!fs.existsSync(p)) continue;
+    try {
+      const data = crewfile.parseToml(fs.readFileSync(p, 'utf8'));
+      const wt = data && data.worktree;
+      if (!wt || typeof wt !== 'object' || Array.isArray(wt)) return [];
+      if (!Array.isArray(wt.symlink)) return [];
+      return wt.symlink.filter((s) => typeof s === 'string').map((s) => s.trim()).filter(Boolean);
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+function pathExists(p) {
+  try {
+    fs.lstatSync(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function symlinkWorktreeAssets(repoRoot, worktreeDir, symlinks) {
+  for (const rawRel of symlinks || []) {
+    if (typeof rawRel !== 'string') continue;
+    const trimmed = rawRel.trim();
+    if (!trimmed || path.isAbsolute(trimmed)) continue;
+    const rel = trimmed.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+    if (!rel || rel.startsWith('/') || rel.split('/').includes('..')) continue;
+    const srcPath = path.join(repoRoot, rel);
+    const dstPath = path.join(worktreeDir, rel);
+    if (!fs.existsSync(srcPath) || pathExists(dstPath)) continue;
+    try {
+      fs.mkdirSync(path.dirname(dstPath), { recursive: true });
+      fs.symlinkSync(srcPath, dstPath);
+    } catch {
+      // Never fail dispatch if a symlink cannot be created.
+    }
+  }
 }
 
 function markTaskStatus(raw, id, status) {
@@ -453,9 +561,9 @@ async function dispatch(argv = [], deps = {}) {
   const stderr = deps.stderr || process.stderr;
   const json = argv.includes('--json');
   const dryRun = argv.includes('--dry-run') || deps.dryRun === true;
-  const file = flagValue(argv, '--file') || deps.file || taskFile();
-  const root = flagValue(argv, '--root') || deps.root || path.join(process.cwd(), '.worktrees');
   const cwd = deps.cwd || process.cwd();
+  const file = flagValue(argv, '--file') || deps.file || taskFile();
+  const root = flagValue(argv, '--root') || deps.root || path.join(cwd, '.worktrees');
   const cmd = deps.execFile || execFileP;
   const spawnHeadless = deps.spawnHeadless || runner.spawnHeadless;
   const remote = deps.t3Remote || require('./t3remote');
@@ -575,11 +683,16 @@ async function dispatch(argv = [], deps = {}) {
     let worker = null;
     let error = null;
     let runId = null;
+    let baseSha = null;
+    const symlinks = deps.worktreeSymlinks || readWorktreeSymlinks(cwd);
     try {
       const wt = await cmd('git', ['worktree', 'add', worktree, '-b', branch], { cwd });
       if (wt.code !== 0) {
         error = (wt.stderr || wt.stdout || 'git worktree add failed').trim();
       } else {
+        const rev = await cmd('git', ['rev-parse', 'HEAD'], { cwd });
+        if (rev.code === 0 && rev.stdout.trim()) baseSha = rev.stdout.trim();
+        symlinkWorktreeAssets(cwd, worktree, symlinks);
         try {
           const spawned = ledger.spawn({
             pane: t.id,
@@ -627,6 +740,7 @@ async function dispatch(argv = [], deps = {}) {
       if (rawTask) {
         if (rawTask.runId) rawTask.reworkCount = (rawTask.reworkCount || 0) + 1;
         rawTask.runId = runId;
+        if (baseSha) rawTask.baseSha = baseSha;
       }
       markTaskStatus(raw, t.id, 'working');
       try {
@@ -713,8 +827,9 @@ async function verifyTask(argv = [], deps = {}) {
   const rawTask = Array.isArray(raw.tasks) ? raw.tasks.find((t) => t && t.id === id) : null;
   const runId = (rawTask && rawTask.runId) || task.runId || null;
   const rework = (rawTask && rawTask.reworkCount) || task.reworkCount || 0;
+  const baseSha = (rawTask && rawTask.baseSha) || task.baseSha || null;
 
-  const changed = await changedFiles(cmd, cwd);
+  const changed = await changedFiles(cmd, cwd, baseSha);
   const gate = checkOwns(changed, task.owns);
   const at = new Date().toISOString();
 
@@ -732,7 +847,10 @@ async function verifyTask(argv = [], deps = {}) {
     return 1;
   }
 
-  const run = await cmd('env', ['-u', 'HERDR_ENV', './verify.sh'], { cwd, timeout: deps.verifyTimeoutMs || 10 * 60 * 1000 });
+  const verifyArgs = task.verify
+    ? ['-u', 'HERDR_ENV', 'sh', '-c', task.verify]
+    : ['-u', 'HERDR_ENV', './verify.sh'];
+  const run = await cmd('env', verifyArgs, { cwd, timeout: deps.verifyTimeoutMs || 10 * 60 * 1000 });
   const result = run.code === 0 ? 'pass' : 'fail';
   ledgerAppend({ at, event: 'verify', stage: 'verify', runId, task: id, result, gate: 'ok', changed: changed.length, exitCode: run.code });
   if (runId) {
@@ -744,7 +862,7 @@ async function verifyTask(argv = [], deps = {}) {
   } else if (run.code === 0) {
     stdout.write(`verify ${id}: pass (${changed.length} changed file(s), all owned)\n`);
   } else {
-    stdout.write(`verify ${id}: fail (verify.sh exit ${run.code})\n`);
+    stdout.write(`verify ${id}: fail (${task.verify ? 'verify command' : 'verify.sh'} exit ${run.code})\n`);
     if (run.stdout) stdout.write(run.stdout.slice(-4000));
   }
   return run.code === 0 ? 0 : 1;
@@ -844,6 +962,71 @@ function rejectTask(argv = [], deps = {}) {
   return reviewTask('fail', argv, deps);
 }
 
+async function archiveTasks(argv = [], deps = {}) {
+  const stdout = deps.stdout || process.stdout;
+  const stderr = deps.stderr || process.stderr;
+  const json = argv.includes('--json');
+  const file = flagValue(argv, '--file') || deps.file || taskFile();
+
+  let raw;
+  try {
+    raw = load(file);
+  } catch (e) {
+    stderr.write(`roostr tasks: ${e.message}\n`);
+    return 1;
+  }
+
+  const allTasks = Array.isArray(raw.tasks) ? raw.tasks : [];
+  const doneTasks = allTasks.filter((t) => t && t.status === 'done');
+  const remaining = allTasks.filter((t) => !t || t.status !== 'done');
+
+  if (doneTasks.length === 0) {
+    if (json) {
+      stdout.write(JSON.stringify({ archived: 0, remaining: remaining.length, archiveFile: null }, null, 2) + '\n');
+    } else {
+      stdout.write('archived 0 done task(s)\n');
+    }
+    return 0;
+  }
+
+  const now = deps.now ? deps.now() : new Date();
+  const dateStr = now.toISOString().slice(0, 10);
+  const archiveDir = deps.archiveDir || path.join(path.dirname(file), 'archive');
+  const archiveFile = path.join(archiveDir, `${dateStr}.json`);
+
+  let archiveDoc = { version: 1, archivedAt: now.toISOString(), tasks: [] };
+  if (fs.existsSync(archiveFile)) {
+    try {
+      const existing = JSON.parse(fs.readFileSync(archiveFile, 'utf8'));
+      if (existing && typeof existing === 'object' && Array.isArray(existing.tasks)) {
+        archiveDoc = existing;
+      }
+    } catch (e) {
+      stderr.write(`roostr tasks: could not read archive ${archiveFile}: ${e.message}\n`);
+      return 1;
+    }
+  }
+  archiveDoc.archivedAt = now.toISOString();
+  archiveDoc.tasks = [...archiveDoc.tasks, ...doneTasks];
+
+  try {
+    fs.mkdirSync(archiveDir, { recursive: true });
+    state.writeJson(archiveFile, archiveDoc);
+    raw.tasks = remaining;
+    state.writeJson(file, raw);
+  } catch (e) {
+    stderr.write(`roostr tasks: could not write archive: ${e.message}\n`);
+    return 1;
+  }
+
+  if (json) {
+    stdout.write(JSON.stringify({ archived: doneTasks.length, remaining: remaining.length, archiveFile }, null, 2) + '\n');
+  } else {
+    stdout.write(`archived ${doneTasks.length} done task(s) to ${archiveFile} (${remaining.length} remaining)\n`);
+  }
+  return 0;
+}
+
 function main(argv = []) {
   const sub = argv[0];
   if (sub === 'dispatch') return dispatch(argv.slice(1));
@@ -851,6 +1034,7 @@ function main(argv = []) {
   if (sub === 'verify') return verifyTask(argv.slice(1));
   if (sub === 'accept') return acceptTask(argv.slice(1));
   if (sub === 'reject') return rejectTask(argv.slice(1));
+  if (sub === 'archive') return archiveTasks(argv.slice(1));
   if (argv.includes('-h') || argv.includes('--help')) {
     process.stdout.write(`${USAGE}\n`);
     return 0;
@@ -882,5 +1066,5 @@ function main(argv = []) {
 
 module.exports = {
   TASK_FILE, STATUSES, USAGE, taskFile, load, validate, planHash, approvalStatus, approve, markTaskStatus, applyOverrides, enrich, formatTable, flagValue, main,
-  execFileP, normalizeOwn, checkOwns, changedFiles, dispatch, verifyTask, acceptTask, rejectTask, resolveAutoAccept, resolveSkills, buildTaskPrompt,
+  execFileP, normalizeOwn, checkOwns, changedFiles, dispatch, verifyTask, acceptTask, rejectTask, archiveTasks, resolveAutoAccept, resolveSkills, buildTaskPrompt,
 };
