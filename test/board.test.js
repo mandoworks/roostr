@@ -2632,6 +2632,8 @@ test('collect: herdr down keeps the board and shows headless registry workers', 
   const savedSnapshot = herdr.snapshot;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'roostr-registry-'));
   const savedRegistry = process.env.ROOSTR_REGISTRY;
+  const savedT3Board = process.env.ROOSTR_T3_BOARD;
+  process.env.ROOSTR_T3_BOARD = '0';
   const savedStateDir = process.env.ROOSTR_STATE_DIR;
   process.env.ROOSTR_REGISTRY = path.join(dir, 'registry.json');
   fs.writeFileSync(process.env.ROOSTR_REGISTRY, JSON.stringify({
@@ -2676,6 +2678,8 @@ test('collect: herdr down keeps the board and shows headless registry workers', 
     herdr.snapshot = savedSnapshot;
     if (savedRegistry === undefined) delete process.env.ROOSTR_REGISTRY;
     else process.env.ROOSTR_REGISTRY = savedRegistry;
+    if (savedT3Board === undefined) delete process.env.ROOSTR_T3_BOARD;
+    else process.env.ROOSTR_T3_BOARD = savedT3Board;
     if (savedStateDir === undefined) delete process.env.ROOSTR_STATE_DIR;
     else process.env.ROOSTR_STATE_DIR = savedStateDir;
     fs.rmSync(dir, { recursive: true, force: true });
@@ -2977,6 +2981,8 @@ test('pkg-tui-minimal: collect wires live child-tree RSS for headless workers', 
   const savedProcessTable = ram.processTable;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'roostr-rss-collect-'));
   const savedRegistry = process.env.ROOSTR_REGISTRY;
+  const savedT3Board = process.env.ROOSTR_T3_BOARD;
+  process.env.ROOSTR_T3_BOARD = '0';
   process.env.ROOSTR_REGISTRY = path.join(dir, 'registry.json');
   fs.writeFileSync(process.env.ROOSTR_REGISTRY, JSON.stringify({
     workers: [
@@ -2998,6 +3004,8 @@ test('pkg-tui-minimal: collect wires live child-tree RSS for headless workers', 
     ram.processTable = savedProcessTable;
     if (savedRegistry === undefined) delete process.env.ROOSTR_REGISTRY;
     else process.env.ROOSTR_REGISTRY = savedRegistry;
+    if (savedT3Board === undefined) delete process.env.ROOSTR_T3_BOARD;
+    else process.env.ROOSTR_T3_BOARD = savedT3Board;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

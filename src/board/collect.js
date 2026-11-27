@@ -8,6 +8,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const herdr = require('../herdr');
+const t3board = require('../t3board');
 const { parseScreen, hasAdapter } = require('../adapters');
 const crewfile = require('../crewfile');
 const ram = require('../ram');
@@ -278,6 +279,10 @@ async function collect(opts, mem) {
   // Registry workers carry no workspace id, so scope them by the directories
   // of the board's own workspace. Orchestrators stay visible in every scope.
   let registryRows = readRegistry();
+  // T3 Code threads join the standalone rows: T3's own state, read-only,
+  // in the same entry shape as the registry. Fail-soft — a missing or
+  // locked T3 database yields no rows and never breaks the board.
+  registryRows = registryRows.concat(t3board.snapshot());
   if (ws) {
     const dirs = [...new Set(snap.panes.filter((p) => p && p.workspace_id === ws && p.cwd).map((p) => p.cwd))];
     registryRows = registryRows.filter((w) => {

@@ -34,6 +34,7 @@ function env() {
     CREW_BOARD_FAKE_CWD: work,
     CREW_BOARD_TAGS: 'off',
     CREW_BOARD_NO_UPDATE_CHECK: '1',
+    ROOSTR_T3_BOARD: '0',
     HERDR_BIN_PATH: fake,
     NO_COLOR: '1',
     COLUMNS: '120',
