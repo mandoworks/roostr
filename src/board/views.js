@@ -444,6 +444,7 @@ function helpLines(menu, sources, width = 100) {
       ['$', 'tokens or cost (in today)'],
       ['v / w', `layout: ${_render.VIEWS.join(' ▸ ')} (${menu.view}) · w cards`],
       ['s', `scope: here ▸ all (${menu.scope})`],
+      ['J', `jefas: auto ▸ t3 ▸ herdr ▸ all (${menu.source || 'auto'})`],
       ['p / [', usage],
       ['P', 'pane mode: the live Herdr pane table'],
     ]],
@@ -975,6 +976,9 @@ function optionsLines(model, menu, width = 100, metric = 'tokens') {
   lines.push(field('tags (t)', C.text(`${tagMode}  ${C.dim('(cycle: label ▸ tokens ▸ metadata ▸ off)')}`)));
   lines.push(field('layout (v)', C.text(`${viewMode}  ${C.dim('(cycle: auto ▸ line ▸ wrap ▸ cards)')}`)));
   lines.push(field('scope (s)', C.text(`${scopeMode}  ${C.dim('(cycle: here ▸ all)')}`)));
+  const sourceMode = menu ? (menu.source || 'auto') : 'auto';
+  const resolvedSource = menu && menu.resolvedSource ? ` -> ${menu.resolvedSource}` : '';
+  lines.push(field('jefas (J)', C.text(`${sourceMode}${resolvedSource}  ${C.dim('(cycle: auto ▸ t3 ▸ herdr ▸ all)')}`)));
   lines.push(field('metric ($)', C.text(`${metric}  ${C.dim('(cycle: tokens ▸ cost)')}`)));
   const paneView = menu && menu.paneMode ? 'panes' : 'workers';
   lines.push(field('pane mode (P)', C.text(`${paneView}  ${C.dim('(P flips worker tree ▸ flat pane table)')}`)));
@@ -3275,6 +3279,7 @@ async function spawnLaunch(st, deps = {}) {
     model: st.model || null,
     effort: st.effort || null,
     owner: st.owner || null,
+    parentId: st.parentId || (!st.owner && process.env.T3CODE_THREAD_ID ? `t3:thread:${process.env.T3CODE_THREAD_ID}` : null),
     host: st.host,
     placement: st.host,
     placementReason: st.host === 'mac' ? (st.macReason || 'operator chose mac in the board TUI') : null,

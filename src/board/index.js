@@ -151,9 +151,11 @@ board options:
                           it (auto, the default); always beside (line); or
                           always under (wrap)
   --all                   show every workspace and archived rows (default)
-  --here                  only show the workspace the board runs in
+  --here                  only show the workspace or T3 conversation the board runs in
+  --thread <id>           scope the board to this T3 conversation thread id (implies --here)
   --archived              also show archived rows (h toggles them in the TUI)
   --panes hide|show       legacy Herdr pane rows, hidden by default (p in options)
+  --source <mode>         which jefas/workers to show: auto, t3, herdr, or all (J in TUI)
   --provider <name|off>   whose usage bars show, or off to hide them
   --subview <name|all>    sub-view inside the active provider, or all
   --interval <seconds>    refresh period, at least 2 (default 3)
@@ -175,6 +177,8 @@ function parseArgs(argv) {
     workspace: null, scope: 'all', crew: null, budget: null, tags: process.env.CREW_BOARD_TAGS || null, tagScope: null, view: 'auto',
     provider: null, subview: null, interval: 3, once: false, json: false, jsonRows: false, set: new Set(process.env.CREW_BOARD_TAGS ? ['tags'] : []),
     sort: null, showArchived: false, panes: process.env.ROOSTR_BOARD_PANES === 'show' ? 'show' : 'hide',
+    source: process.env.ROOSTR_BOARD_SOURCE || 'auto',
+    thread: null,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -185,6 +189,8 @@ function parseArgs(argv) {
     };
     if (a !== '--crew' && a.startsWith('--')) o.set.add(a.slice(2));
     if (a === '--panes') o.panes = val();
+    else if (a === '--source') o.source = val();
+    else if (a === '--thread') { o.thread = val(); o.scope = 'here'; }
     else if (a === '--workspace') o.workspace = val();
     else if (a === '--here') o.scope = 'here';
     else if (a === '--all') { o.scope = 'all'; o.showArchived = true; }
@@ -223,12 +229,16 @@ function parseArgs(argv) {
   }
   if (o.tags && !_render.TAG_MODES.includes(o.tags)) throw new Error('tags must be tokens, label, metadata or off');
   if (o.panes !== 'hide' && o.panes !== 'show') throw new Error('panes must be hide or show');
+  if (!_collect.SOURCES.includes(o.source)) throw new Error('source must be auto, t3, herdr or all');
   return o;
 }
 
 
 function hereOpts(opts) {
-  return opts && opts.scope === 'here' ? { ...opts, hereCwd: path.resolve(process.cwd()) } : opts;
+  if (!opts || opts.scope !== 'here') return opts;
+  const hereThreadId = opts.thread || process.env.T3CODE_THREAD_ID || null;
+  const cwdBase = process.env.T3CODE_WORKTREE_PATH || process.env.T3CODE_PROJECT_ROOT || process.cwd();
+  return { ...opts, hereCwd: path.resolve(cwdBase), hereThreadId };
 }
 
 async function runOnce(opts) {
@@ -359,6 +369,8 @@ function runLive(opts) {
     const sources = [...new Set(provLimits.map((l) => l.source))];
     return {
       tags: opts.tags || 'label', view: opts.view, scope: model ? model.scopeLabel : 'all',
+      source: opts.source || 'auto',
+      resolvedSource: model ? model.source : _collect.resolveSource(opts.source),
       orchestration: orchestrationEnabled(currentConfig(), opts),
       provider: prov,
       subview: prov ? shownSubview(prov) : null,
@@ -984,6 +996,7 @@ function runLive(opts) {
     const row = selectedRow();
     if (action === 'tags') remember('tags', cycle(_render.TAG_MODES, opts.tags || 'label'));
     else if (action === 'panes') remember('panes', cycle(['hide', 'show'], opts.panes || 'hide'));
+    else if (action === 'source') remember('source', cycle(_collect.SOURCES, opts.source || 'auto'));
     else if (action === 'view') remember('view', cycle(_render.VIEWS, opts.view));
     else if (action === 'provider') {
       const all = _views.providers(model && model.limits);
@@ -1392,6 +1405,7 @@ function runLive(opts) {
       else if (k === 's') act('scope');
       else if (k === '$') act('metric');
       else if (k === 'p') act('panes');
+      else if (k === 'J') act('source');
       else if (k === 'r') tick();
       else if (k === '?') act('help');
       draw();
@@ -1414,6 +1428,7 @@ function runLive(opts) {
     else if (k === 'v') act('view');
     else if (k === 'w') act('workspace');
     else if (k === 's') act('scope');
+    else if (k === 'J') act('source');
     else if (k === 'p') act('provider');
     else if (k === '[') act('subview');
     else if (k === 'P') togglePanes();

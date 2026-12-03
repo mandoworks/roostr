@@ -420,12 +420,17 @@ async function spawnHeadless(opts = {}, deps = {}) {
     }
   }
 
+  const envThreadId = process.env.T3CODE_THREAD_ID || null;
+  const parentId = opts.parentId || opts.parent
+    || (!opts.orchestrator && (!opts.owner || opts.owner === 't3') && envThreadId ? `t3:thread:${envThreadId}` : null);
+
   const entry = {
     id,
     runId: opts.runId || null,
     name: typeof opts.name === 'string' && opts.name.trim() ? opts.name.trim() : null,
     owner: opts.owner || null,
     orchestrator: opts.orchestrator || null,
+    parentId,
     host: opts.host || (placement === 'mac' ? 'mac' : 'ovh'),
     task: opts.task || null,
     session: opts.session || threadId || null,
@@ -792,7 +797,7 @@ async function refreshHeadless(options = {}) {
 
 function parseRunArgs(argv) {
   const o = {
-    kind: null, cwd: null, task: null, owner: null, orchestrator: null, host: null,
+    kind: null, cwd: null, task: null, owner: null, orchestrator: null, parentId: null, host: null,
     model: null, effort: null, session: null, placement: null, placementReason: null,
     id: null, logFile: null, json: false, help: false,
     t3Provider: null, t3Options: [], worktree: null, branch: null,
@@ -817,6 +822,9 @@ function parseRunArgs(argv) {
     } else if (a === '--orchestrator') {
       o.orchestrator = next();
       if (!o.orchestrator) return { error: '--orchestrator needs a name' };
+    } else if (a === '--parent') {
+      o.parentId = next();
+      if (!o.parentId) return { error: '--parent needs an id' };
     } else if (a === '--host') {
       o.host = next();
       if (!o.host) return { error: '--host needs a value' };
@@ -1034,6 +1042,7 @@ async function main(argv = [], options = {}) {
 module.exports = {
   KINDS,
   USAGE,
+  parseRunArgs,
   logsDir,
   registryFile,
   logFileFor,

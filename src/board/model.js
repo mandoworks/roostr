@@ -241,6 +241,44 @@ const TASK_LABEL_MAX = 48;
 
 const ORCH_ROLES = new Set(['orchestrator', 'head-honcho']);
 
+// The board reads two feeds: the live Herdr panes plus the standalone
+// registry ("herdr"), and the read-only T3 Code threads ("t3", src/t3board.js,
+// which stamps host 't3'). `--source auto` picks from the runtime we are in;
+// any other value filters the rows the board builds. The cycle order is the
+// order the board documents its toggle in.
+const SOURCES = ['auto', 't3', 'herdr', 'all'];
+
+const T3_SOURCE_HOST = 't3';
+
+// Resolve `auto` to a concrete feed: inside a T3 thread show T3 rows, inside a
+// Herdr pane show Herdr and registry rows, and in a plain shell show everything.
+// `env` is injectable so the rule is testable without touching process.env.
+function resolveSource(source, env = process.env) {
+  const s = typeof source === 'string' ? source.toLowerCase() : 'auto';
+  if (s === 't3' || s === 'herdr' || s === 'all') return s;
+  const e = env || {};
+  if (e.T3CODE_THREAD_ID) return 't3';
+  if (e.HERDR_PANE_ID || e.HERDR_ENV) return 'herdr';
+  return 'all';
+}
+
+// Which feed a row came from. A Herdr pane is always "herdr"; a standalone row
+// is "t3" only when t3board stamped it, so the registry stays with Herdr.
+function rowSource(r) {
+  if (r && r.mode !== 'pane' && r.host === T3_SOURCE_HOST) return 't3';
+  return 'herdr';
+}
+
+// Pure: keep only the rows a resolved source allows. "all" and an unknown value
+// pass every row through untouched.
+function filterBySource(rows, source) {
+  const s = source || 'all';
+  if (s === 'all') return rows;
+  if (s === 't3') return rows.filter((r) => rowSource(r) === 't3');
+  if (s === 'herdr') return rows.filter((r) => rowSource(r) !== 't3');
+  return rows;
+}
+
 function isPathLike(task) {
   return typeof task === 'string' && /[/\\]/.test(task);
 }
@@ -434,8 +472,9 @@ function matchWorkspace(cwd, wsData) {
 function buildModel({
   snap, agents, screens = {}, reports = {}, events = {}, rss = {}, headlessRss = {}, tokscale = null, tokscaleWorkspaces = null, crewFor = () => null, mem, now, budget = null, trust = {}, tagScope = null,
   registry = [], hostMem = null, herdrOnline = true, sort = null, showArchived = false, headName = null, headNames = [], taskTitles = {}, hidePanes = false,
-  hereCwd = null,
+  hereCwd = null, hereThreadId = null, source = 'all',
 }) {
+  const effectiveSource = resolveSource(source);
   const paneById = new Map(snap.panes.map((p) => [p.pane_id, p]));
   const tabById = new Map((snap.tabs || []).map((t) => [t.tab_id, t]));
   const wsTabIds = new Map();
@@ -718,6 +757,15 @@ function buildModel({
     rows.push(row);
   }
 
+  // The source filter drops the feed that does not apply before anything counts
+  // rows: in T3 mode the Herdr panes and the registry go, in Herdr mode the T3
+  // rows go, and `all` keeps everything.
+  if (effectiveSource === 't3' || effectiveSource === 'herdr') {
+    const kept = filterBySource(rows, effectiveSource);
+    rows.length = 0;
+    for (const r of kept) rows.push(r);
+  }
+
   rows.sort((x, y) => wsOrder.get(x.workspace) - wsOrder.get(y.workspace) || (y.status === 'blocked') - (x.status === 'blocked'));
   if (sort === 'ram' || sort === true) sortRowsByRam(rows);
   // Archived ledger rows and terminal headless rows stay out of the default view;
@@ -731,7 +779,16 @@ function buildModel({
   let visibleRows = (showArchived ? rows : rows.filter((r) => r.archived !== true && !isRetiredHeadless(r)))
     .filter((r) => !hidePanes || r.mode !== 'pane' || r.isOrchestrator);
   const headSet = headNameSet(headName, headNames);
-  if (hereCwd) {
+  if (hereThreadId) {
+    const rawId = String(hereThreadId).trim();
+    const targetOrchId = rawId.startsWith('t3:thread:') ? rawId : `t3:thread:${rawId}`;
+    visibleRows = visibleRows.filter((r) => {
+      if (r.paneId === targetOrchId || r.id === targetOrchId) return true;
+      if (r.parentId === targetOrchId || r.orchestrator === targetOrchId) return true;
+      if (r.owner === rawId || r.owner === targetOrchId) return true;
+      return false;
+    });
+  } else if (hereCwd) {
     const root = path.resolve(String(hereCwd));
     const rootPrefix = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
     const matchesHere = (cwd) => {
@@ -808,6 +865,7 @@ function buildModel({
     explabsEnabled: trustedCrews.some((c) => c.explabsEnabled),
     hostMem,
     herdrOnline,
+    source: effectiveSource,
   };
 }
 
@@ -927,4 +985,4 @@ function toJson(model) {
 
 
 
-Object.assign(module.exports, { BUDGET_PAINT, DEFAULT_TITLES, ORCH_ROLES, TASK_LABEL_MAX, blockedChildren, budgetState, buildModel, buildTree, matchWorkspace, fmtCost, fmtCtx, fmtDuration, fmtRam, fmtTokens, headNameSet, headlessRow, isBoardAgent, isOrchestratorRow, isPathLike, loadTaskTitles, needsScreen, orchestratorSummary, selectAgents, shortModel, sortRowsByRam, taskLabelFor, taskTitlesFrom, titleTask, toJson, toJsonRows, treeIsOpen, treeOpenDefault, visibleTree });
+Object.assign(module.exports, { BUDGET_PAINT, DEFAULT_TITLES, ORCH_ROLES, SOURCES, TASK_LABEL_MAX, blockedChildren, budgetState, buildModel, buildTree, matchWorkspace, fmtCost, fmtCtx, fmtDuration, fmtRam, fmtTokens, filterBySource, headNameSet, headlessRow, isBoardAgent, isOrchestratorRow, isPathLike, loadTaskTitles, needsScreen, orchestratorSummary, resolveSource, rowSource, selectAgents, shortModel, sortRowsByRam, taskLabelFor, taskTitlesFrom, titleTask, toJson, toJsonRows, treeIsOpen, treeOpenDefault, visibleTree });

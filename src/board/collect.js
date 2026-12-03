@@ -212,18 +212,34 @@ async function headlessTreeRss(registryRows, now) {
 }
 
 
+const SOURCES = ['auto', 't3', 'herdr', 'all'];
+
+function resolveSource(source, env = process.env) {
+  if (source === 't3' || source === 'herdr' || source === 'all') return source;
+  if (env.ROOSTR_T3_BOARD === '0') return 'herdr';
+  if (env.T3CODE_THREAD_ID && !env.HERDR_PANE_ID) return 't3';
+  if (env.HERDR_PANE_ID || env.HERDR_ENV) return 'herdr';
+  return 'all';
+}
+
 // One full data pass: Herdr snapshot, reports, screens where needed.
 async function collect(opts, mem) {
   const now = Date.now();
+  const source = resolveSource(opts && opts.source);
   let snap;
   let herdrOnline = true;
-  try {
-    snap = await herdr.snapshot();
-  } catch (e) {
-    // Herdr stopped or unreachable: lose the panes, keep the board. The
-    // standalone headless workers below still show from ~/.roostr/registry.json.
+  if (source === 't3') {
     herdrOnline = false;
     snap = { agents: [], panes: [], workspaces: [], tabs: [], layouts: [] };
+  } else {
+    try {
+      snap = await herdr.snapshot();
+    } catch (e) {
+      // Herdr stopped or unreachable: lose the panes, keep the board. The
+      // standalone headless workers below still show from ~/.roostr/registry.json.
+      herdrOnline = false;
+      snap = { agents: [], panes: [], workspaces: [], tabs: [], layouts: [] };
+    }
   }
   // Save the agent's real session id on the pane before anything reads the
   // snapshot, so backups and sessions.json can resume it later. Only a live
@@ -279,10 +295,15 @@ async function collect(opts, mem) {
   // Registry workers carry no workspace id, so scope them by the directories
   // of the board's own workspace. Orchestrators stay visible in every scope.
   let registryRows = readRegistry();
+  if (source === 't3') {
+    registryRows = registryRows.filter((w) => w && (w.owner === 't3' || (typeof w.parentId === 'string' && w.parentId.startsWith('t3:'))));
+  }
   // T3 Code threads join the standalone rows: T3's own state, read-only,
   // in the same entry shape as the registry. Fail-soft — a missing or
   // locked T3 database yields no rows and never breaks the board.
-  registryRows = registryRows.concat(t3board.snapshot());
+  if (source !== 'herdr') {
+    registryRows = registryRows.concat(t3board.snapshot());
+  }
   if (ws) {
     const dirs = [...new Set(snap.panes.filter((p) => p && p.workspace_id === ws && p.cwd).map((p) => p.cwd))];
     registryRows = registryRows.filter((w) => {
@@ -306,6 +327,9 @@ async function collect(opts, mem) {
     registry: registryRows, hostMem: readHostMem(), herdrOnline, sort: opts.sort, showArchived: Boolean(opts.showArchived), hidePanes: opts.panes !== 'show',
     headName: loadedConfig.config.headName, headNames: config.HEAD_NAMES.map((h) => h.name),
     taskTitles: _model.loadTaskTitles([process.cwd(), opts.planDir]),
+    hereCwd: opts.hereCwd || null,
+    hereThreadId: opts.hereThreadId || null,
+    source,
   });
   if (opts.live) {
     for (const a of agents) {
@@ -338,7 +362,12 @@ async function collect(opts, mem) {
   }
   model.snapshot = snap;
   model.home = home;
-  model.scopeLabel = ws ? model.workspaces.get(ws) || ws : 'all';
+  model.source = source;
+  model.scopeLabel = ws
+    ? model.workspaces.get(ws) || ws
+    : (opts && opts.scope === 'here'
+      ? (opts.hereThreadId ? `t3:${String(opts.hereThreadId).slice(0, 8)}` : 'here')
+      : 'all');
   model.config = loadedConfig.config;
   model.configWarnings = loadedConfig.warnings;
   // Codex has no statusline: its limits come from its newest session file.
@@ -452,4 +481,4 @@ async function applyTags(model, opts, memo) {
 
 
 
-Object.assign(module.exports, { RAM_TTL_MS, RENAME_COOLDOWN_MS, SCREEN_TTL_MS, TOKEN_NAMES, TOKEN_REFRESH_MS, TOKEN_TTL_MS, applyTags, censusFile, collect, crewResolver, lastScreenSample, newestLimits, paneRss, parseMeminfo, ramCache, readHostMem, readRegistry, registryFile, screenCache, shellPids, sidebarTokens, trustCrews, trustFile });
+Object.assign(module.exports, { RAM_TTL_MS, RENAME_COOLDOWN_MS, SCREEN_TTL_MS, SOURCES, TOKEN_NAMES, TOKEN_REFRESH_MS, TOKEN_TTL_MS, applyTags, censusFile, collect, crewResolver, lastScreenSample, newestLimits, paneRss, parseMeminfo, ramCache, readHostMem, readRegistry, registryFile, resolveSource, screenCache, shellPids, sidebarTokens, trustCrews, trustFile });

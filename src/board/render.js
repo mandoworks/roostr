@@ -412,6 +412,10 @@ function menuBar(arg1, arg2, arg3, arg4, arg5, arg6) {
     ['view', `view: ${menu.view}`],
     ['scope', `scope: ${menu.scope}`],
   ];
+  if (menu.source) {
+    const srcLabel = menu.source === 'auto' && menu.resolvedSource ? `auto(${menu.resolvedSource})` : menu.source;
+    items.push(['source', `J jefas: ${srcLabel}`]);
+  }
   if (menu.approvals) {
     items.push(['approvals', 'A approvals']);
   }

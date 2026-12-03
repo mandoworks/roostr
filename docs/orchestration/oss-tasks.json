@@ -8,7 +8,7 @@
       "kind": "tooling",
       "brief": "docs/orchestration/tasks/pkg-oss-roostr-tasks.md",
       "report": "docs/orchestration/reports/pkg-oss-roostr-tasks.md",
-      "status": "pending",
+      "status": "done",
       "tool": "agy",
       "effort": "medium",
       "model": "gemini-4-hydrogen-medium",
@@ -18,7 +18,8 @@
         "test/tasks.test.js",
         "docs/orchestration/reports/pkg-oss-roostr-tasks.md"
       ],
-      "depends_on": []
+      "depends_on": [],
+      "runId": "8de9158e-f04a-4e72-999d-faad20dfd647"
     },
     {
       "id": "pkg-oss-roostr-share-cli",
@@ -26,7 +27,7 @@
       "kind": "tooling",
       "brief": "docs/orchestration/tasks/pkg-oss-roostr-share-cli.md",
       "report": "docs/orchestration/reports/pkg-oss-roostr-share-cli.md",
-      "status": "pending",
+      "status": "done",
       "tool": "agy",
       "effort": "medium",
       "model": "gemini-4-hydrogen-medium",
@@ -38,7 +39,8 @@
         "test/board.test.js",
         "docs/orchestration/reports/pkg-oss-roostr-share-cli.md"
       ],
-      "depends_on": []
+      "depends_on": [],
+      "runId": "08743298-6081-45af-9f0c-912f504b3f1a"
     },
     {
       "id": "pkg-oss-roostr-docs",
@@ -46,7 +48,7 @@
       "kind": "docs",
       "brief": "docs/orchestration/tasks/pkg-oss-roostr-docs.md",
       "report": "docs/orchestration/reports/pkg-oss-roostr-docs.md",
-      "status": "pending",
+      "status": "done",
       "tool": "agy",
       "effort": "low",
       "model": "gemini-4-hydrogen-low",
@@ -55,7 +57,14 @@
         "skills/roostr/SKILL.md",
         "docs/orchestration/reports/pkg-oss-roostr-docs.md"
       ],
-      "depends_on": []
+      "depends_on": [],
+      "runId": "ea9f7a26-5ca5-4e6a-b6ec-a184c419372f"
     }
-  ]
+  ],
+  "approval": {
+    "approved": true,
+    "by": "neon",
+    "at": "2026-11-27T05:10:26.873Z",
+    "hash": "15407e52497aca10cffc114fd89cd690b6b04ac4c5246fa2b9a73ebb62c8ca53"
+  }
 }

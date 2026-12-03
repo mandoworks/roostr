@@ -171,3 +171,54 @@ test('buildModel: t3 entries render as a t3 group with workers parented', () => 
   assert.equal(acpRow.ram.v, 102400);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('board source filter: resolveSource and parseArgs --source', () => {
+  const { resolveSource } = require('../src/board/collect');
+  assert.equal(board.parseArgs([]).source, 'auto');
+  assert.equal(board.parseArgs(['--source', 't3']).source, 't3');
+  assert.equal(board.parseArgs(['--source', 'herdr']).source, 'herdr');
+  assert.equal(board.parseArgs(['--source', 'all']).source, 'all');
+  assert.throws(() => board.parseArgs(['--source', 'bogus']), /source must be/);
+
+  assert.equal(resolveSource('auto', { T3CODE_THREAD_ID: 'thr-1' }), 't3');
+  assert.equal(resolveSource('auto', { HERDR_PANE_ID: 'w1:p1' }), 'herdr');
+  assert.equal(resolveSource('auto', { T3CODE_THREAD_ID: 'thr-1', HERDR_PANE_ID: 'w1:p1' }), 'herdr');
+  assert.equal(resolveSource('auto', {}), 'all');
+  assert.equal(resolveSource('auto', { T3CODE_THREAD_ID: 'thr-1', ROOSTR_T3_BOARD: '0' }), 'herdr');
+  assert.equal(resolveSource('all', { T3CODE_THREAD_ID: 'thr-1' }), 'all');
+});
+
+test('board thread scoping: parseArgs --thread and buildModel hereThreadId', () => {
+  const runner = require('../src/runner');
+  const parsed = board.parseArgs(['--thread', 'thr-abc']);
+  assert.equal(parsed.thread, 'thr-abc');
+  assert.equal(parsed.scope, 'here');
+
+  const runParsed = runner.parseRunArgs(['--kind', 'opencode', '--task', 'hi', '--parent', 't3:thread:thr-abc']);
+  assert.equal(runParsed.parentId, 't3:thread:thr-abc');
+
+  const { dir, dbPath, procBase, cgroupBase } = fixture();
+  const registry = t3board.snapshot({ dbPath, procBase, cgroupBase });
+  const snap = { agents: [], panes: [], workspaces: [], tabs: [], layouts: [] };
+  const model = board.buildModel({
+    snap,
+    agents: [],
+    screens: {},
+    reports: {},
+    rss: {},
+    crewFor: () => null,
+    trust: {},
+    mem: { tags: {}, status: {} },
+    now: Date.parse('2026-11-27T05:30:00.000Z'),
+    registry,
+    hostMem: null,
+    hereThreadId: 'thread-live',
+  });
+  assert.equal(model.orchestrators.length, 1);
+  assert.equal(model.orchestrators[0].id, 't3:thread:thread-live');
+  assert.deepEqual(
+    model.orchestrators[0].children.map((r) => r.paneId).sort(),
+    ['t3:acp:deadbeef', 't3:sub:sub-1'],
+  );
+  fs.rmSync(dir, { recursive: true, force: true });
+});

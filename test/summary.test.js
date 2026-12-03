@@ -8,7 +8,7 @@ const summary = require('../src/summary');
 const advisor = require('../src/advisor');
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-board-summary-'));
-const now = Date.parse('2026-11-03T12:00:00.000Z');
+const now = Date.now();
 
 process.env.ROOSTR_CONFIG = path.join(tmpRoot, 'missing-config.json');
 delete process.env.CREW_BOARD_CONFIG;
@@ -170,7 +170,7 @@ test('summary: the written summary drives the advisor tier and effort', () => {
 });
 
 const globalRow = (over) => ({
-  date: '2026-11-03', project: 'example-app', task: 'task', model: 'sonnet',
+  date: new Date(now).toISOString().slice(0, 10), project: 'example-app', task: 'task', model: 'sonnet',
   effort: 'high', kind: 'code', outcome: 'pass', rework: 0, cost_usd: null, notes: null,
   ...over,
 });
@@ -275,7 +275,7 @@ test('summary: --from writes the summary with mode 0600 unless --no-write', () =
 test('summary: --days filters a global row by date when present', () => {
   const entries = [
     globalRow({ date: '2026-01-01', kind: 'old' }),
-    globalRow({ date: '2026-11-02', kind: 'new' }),
+    globalRow({ date: new Date(now - 86400000).toISOString().slice(0, 10), kind: 'new' }),
     globalRow({ date: null, kind: 'undated' }),
   ];
   const data = summary.summarize({ entries, now, days: 30 });
