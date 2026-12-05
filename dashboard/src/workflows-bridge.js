@@ -8,6 +8,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const workflowLibrary = require('../../src/workflow-library');
+const skillChecker = require('../../scripts/skill-checker');
 
 const BASE = '/agents/api/workflows';
 const CATALOG_PATH = '/agents/api/catalog';
@@ -157,6 +158,38 @@ function createWorkflowsBridge(deps = {}) {
           ? lib.untrust(body && body.source)
           : lib.trust(body && body.source);
         return ok(out);
+      }
+
+      if (urlPath === '/sync-index') {
+        const synced = skillChecker.syncContextIndex({ dir: roostrStateDir || undefined });
+        return ok({ file: synced.file, counts: synced.catalog.counts });
+      }
+
+      if (urlPath === '/intake') {
+        if (!steppedUp) return { status: 403, body: { error: 'passkey verification required' } };
+        const input = String((body && (body.url || body.path)) || '').trim();
+        if (!input) return { status: 400, body: { error: 'repo path or https URL is required' } };
+        const spec = lib.parseImportSpec(input);
+        let evalDir = spec.root;
+        let cleanup = null;
+        if (spec.type === 'url') {
+          const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'roostr-intake-'));
+          cleanup = () => { try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {} };
+          const runGit = deps.execFile || require('child_process').execFile;
+          await new Promise((resolve, reject) => {
+            runGit('git', ['clone', '--depth=1', spec.url, tmp], { timeout: 60000 }, (err, _out, errOut) => {
+              if (err) return reject(new Error(`git clone failed: ${String(errOut || err.message).slice(0, 300)}`));
+              resolve();
+            });
+          });
+          evalDir = spec.subdir ? path.join(tmp, spec.subdir) : tmp;
+        }
+        try {
+          const evaluation = skillChecker.evaluateCandidateDir(evalDir, { dir: roostrStateDir || undefined });
+          return ok({ source: spec.source, evaluation });
+        } finally {
+          if (cleanup) cleanup();
+        }
       }
 
       if (urlPath === '/launch') {

@@ -20,17 +20,17 @@ test('workflow-library: imports, verifies, diffs, and grants launch for SOP and 
   const sopSrc = path.join(tmpRoot, 'sop-src');
   fs.mkdirSync(sopSrc, { recursive: true });
   fs.writeFileSync(path.join(sopSrc, 'WORKFLOW.md'), '---\nname: deploy-check\ndescription: Run pre-deploy checks\n---\n\n1. Run verify\n');
-  const sopRes = await lib.importWorkflow(sopSrc, { actor: 'armando' });
+  const sopRes = await lib.importWorkflow(sopSrc, { actor: 'alice' });
   assert.equal(sopRes.workflow.name, 'deploy-check');
   assert.equal(sopRes.workflow.kind, 'sop');
   assert.equal(sopRes.revision.state, 'unverified');
 
   // Verify SOP
-  const ver = lib.verify('deploy-check', sopRes.revision.hash, { actor: 'armando', note: 'looks good' });
+  const ver = lib.verify('deploy-check', sopRes.revision.hash, { actor: 'alice', note: 'looks good' });
   assert.equal(ver.revision.state, 'verified');
 
   // Launch grant lifecycle: grant -> check -> re-verify/disable revokes
-  lib.grantLaunch('deploy-check', sopRes.revision.hash, 'armando');
+  lib.grantLaunch('deploy-check', sopRes.revision.hash, 'alice');
   assert.equal(lib.hasLaunchGrant('deploy-check', sopRes.revision.hash), true);
   lib.disable('deploy-check');
   assert.equal(lib.hasLaunchGrant('deploy-check', sopRes.revision.hash), false);
@@ -45,7 +45,7 @@ test('workflow-library: imports, verifies, diffs, and grants launch for SOP and 
       { id: 't2', title: 'Tag', depends_on: ['t1'] },
     ],
   }));
-  const dagRes = await lib.importWorkflow(dagFile, { actor: 'armando' });
+  const dagRes = await lib.importWorkflow(dagFile, { actor: 'alice' });
   assert.equal(dagRes.workflow.name, 'release-dag');
   assert.equal(dagRes.workflow.kind, 'dag');
   assert.equal(dagRes.revision.state, 'unverified');
@@ -55,11 +55,11 @@ test('workflow-library: imports, verifies, diffs, and grants launch for SOP and 
 
   // 3. Execution log
   const execRow = lib.recordExecution({
-    actor: 'armando',
+    actor: 'alice',
     workflow: 'release-dag',
     hash: dagRes.revision.hash,
     target_host: 'ovh',
-    cwd: '/home/ubuntu/workspace/roostr',
+    cwd: tmpRoot,
     argv: ['roostr', 'tasks'],
     exit_status: 0,
     duration_ms: 120,
@@ -117,7 +117,7 @@ test('workflow CLI: import, queue, verify, diff, disable/enable, trust/untrust a
   fs.mkdirSync(sopSrc, { recursive: true });
   fs.writeFileSync(path.join(sopSrc, 'WORKFLOW.md'), '---\nname: cli-sop\ndescription: CLI SOP\n---\n\nbody one\n');
   io.out = '';
-  const code = await workflowLibrary.main(['import', sopSrc, '--actor', 'armando', '--json'], deps);
+  const code = await workflowLibrary.main(['import', sopSrc, '--actor', 'alice', '--json'], deps);
   assert.equal(code, 0, io.err);
   const imported = JSON.parse(io.out);
   assert.equal(imported.name, 'cli-sop');
@@ -134,14 +134,14 @@ test('workflow CLI: import, queue, verify, diff, disable/enable, trust/untrust a
 
   // verify by hash
   io.out = '';
-  assert.equal(workflowLibrary.main(['verify', 'cli-sop', firstHash, '--actor', 'armando', '--note', 'ok'], deps), 0);
-  assert.match(io.out, /^verified cli-sop [0-9a-f]{64} by armando$/m);
+  assert.equal(workflowLibrary.main(['verify', 'cli-sop', firstHash, '--actor', 'alice', '--note', 'ok'], deps), 0);
+  assert.match(io.out, /^verified cli-sop [0-9a-f]{64} by alice$/m);
   assert.equal(lib.queue().length, 0);
 
   // a changed SOP becomes a second unverified revision; diff reports the change
   fs.writeFileSync(path.join(sopSrc, 'WORKFLOW.md'), '---\nname: cli-sop\ndescription: CLI SOP\n---\n\nbody two\n');
   io.out = '';
-  await workflowLibrary.main(['import', sopSrc, '--actor', 'armando', '--json'], deps);
+  await workflowLibrary.main(['import', sopSrc, '--actor', 'alice', '--json'], deps);
   const secondHash = JSON.parse(io.out).hash;
   assert.notEqual(secondHash, firstHash);
 
@@ -154,7 +154,7 @@ test('workflow CLI: import, queue, verify, diff, disable/enable, trust/untrust a
   // verify --all clears the pending revision
   io.out = '';
   io.err = '';
-  assert.equal(workflowLibrary.main(['verify', '--all', 'cli-sop', '--actor', 'armando'], deps), 0, io.err);
+  assert.equal(workflowLibrary.main(['verify', '--all', 'cli-sop', '--actor', 'alice'], deps), 0, io.err);
   assert.match(io.out, /^verified cli-sop [0-9a-f]{64}$/m);
 
   // disable then enable
@@ -192,7 +192,7 @@ test('workflow CLI: import reports a DAG kind and a bad path exits non-zero', as
 
   const dagFile = path.join(tmpRoot, 'cli-dag.json');
   fs.writeFileSync(dagFile, JSON.stringify({ name: 'cli-dag', tasks: [{ id: 't1', depends_on: [] }] }));
-  const code = await workflowLibrary.main(['import', dagFile, '--actor', 'armando'], deps);
+  const code = await workflowLibrary.main(['import', dagFile, '--actor', 'alice'], deps);
   assert.equal(code, 0, io.err);
   assert.match(io.out, /^cli-dag [0-9a-f]{64} dag unverified$/m);
 

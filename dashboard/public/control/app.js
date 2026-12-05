@@ -4315,6 +4315,67 @@
     }
     const workflowsRefreshBtn = document.getElementById('workflows-refresh-btn');
     if (workflowsRefreshBtn) workflowsRefreshBtn.addEventListener('click', refreshWorkflows);
+    const workflowsSyncIndexBtn = document.getElementById('workflows-sync-index-btn');
+    if (workflowsSyncIndexBtn) {
+      workflowsSyncIndexBtn.addEventListener('click', async () => {
+        workflowsStatus('syncing context index...');
+        try {
+          const out = await apiFetch('/agents/api/workflows/sync-index', { method: 'POST', body: '{}' });
+          workflowsStatus(`indexed ${out.counts.skills} skills, ${out.counts.workflows} workflows`);
+        } catch (e) {
+          workflowsStatus((e && e.message) || 'sync index failed');
+        }
+      });
+    }
+    const workflowsIntakeForm = document.getElementById('workflows-intake-form');
+    if (workflowsIntakeForm) {
+      workflowsIntakeForm.addEventListener('submit', async (evt) => {
+        evt.preventDefault();
+        const inputEl = document.getElementById('workflows-intake-input');
+        const resultsEl = document.getElementById('workflows-intake-results');
+        const target = inputEl ? inputEl.value.trim() : '';
+        if (!target) return;
+        workflowsStatus('evaluating repo...');
+        try {
+          const stepUpToken = await requestStepUp();
+          const out = await apiFetch('/agents/api/workflows/intake', {
+            method: 'POST',
+            body: JSON.stringify({ path: target, stepUpToken }),
+          });
+          const ev = out.evaluation || { summary: {}, items: [] };
+          workflowsStatus(`evaluated ${ev.summary.total || 0}: ${ev.summary.keep || 0} keep, ${ev.summary.overlap || 0} overlap, ${ev.summary.skip || 0} skip`);
+          if (resultsEl) {
+            resultsEl.hidden = false;
+            resultsEl.textContent = '';
+            for (const item of ev.items || []) {
+              const card = document.createElement('div');
+              card.className = 'skill-card';
+              const label = document.createElement('span');
+              label.textContent = `[${item.verdict}] ${item.name} (${item.kind}, ${item.bytes}B) — ${item.reason}`;
+              card.appendChild(label);
+              if (item.verdict !== 'skip') {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'small primary';
+                btn.textContent = 'Import';
+                btn.addEventListener('click', async () => {
+                  const endpoint = item.kind === 'skill' ? '/agents/api/skills/import' : '/agents/api/workflows/import';
+                  const tok = item.kind === 'skill' ? undefined : await requestStepUp();
+                  await apiFetch(endpoint, { method: 'POST', body: JSON.stringify({ path: item.path, stepUpToken: tok }) });
+                  workflowsStatus(`imported ${item.name}`);
+                  refreshWorkflows();
+                  refreshSkills();
+                });
+                card.appendChild(btn);
+              }
+              resultsEl.appendChild(card);
+            }
+          }
+        } catch (e) {
+          workflowsStatus((e && e.message) || 'evaluation failed');
+        }
+      });
+    }
     const workflowsImportForm = document.getElementById('workflows-import-form');
     if (workflowsImportForm) {
       workflowsImportForm.addEventListener('submit', async (evt) => {

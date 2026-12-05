@@ -24,7 +24,7 @@ describe('workflows bridge', () => {
       roostrStateDir: stateDir,
       allowedRoots: [allowedDir],
     });
-    const session = { sub: 'pio', label: 'Armando' };
+    const session = { sub: 'pio', label: 'Alice' };
 
     const wfFile = path.join(allowedDir, 'deploy.json');
     fs.writeFileSync(wfFile, JSON.stringify({
@@ -112,5 +112,28 @@ describe('workflows bridge', () => {
       steppedUp: false,
     });
     assert.equal(secondLaunch.status, 200);
+
+    // Repo intake evaluates candidate folder & sync-index writes skills-context.json
+    const candDir = path.join(allowedDir, 'candidate-skill');
+    fs.mkdirSync(candDir, { recursive: true });
+    fs.writeFileSync(path.join(candDir, 'SKILL.md'), '---\nname: new-helper\ndescription: Helps run roostr checks\ntags: [testing]\n---\nUse roostr.\n');
+    const intake = await bridge.handle({
+      method: 'POST',
+      pathname: '/agents/api/workflows/intake',
+      body: { path: allowedDir },
+      session,
+      steppedUp: true,
+    });
+    assert.equal(intake.status, 200);
+    assert.equal(intake.body.evaluation.summary.keep, 1);
+
+    const synced = await bridge.handle({
+      method: 'POST',
+      pathname: '/agents/api/workflows/sync-index',
+      body: {},
+      session,
+    });
+    assert.equal(synced.status, 200);
+    assert.equal(synced.body.counts.workflows, 1);
   });
 });

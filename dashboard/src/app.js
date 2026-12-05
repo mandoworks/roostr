@@ -930,6 +930,7 @@ function createApp({ config, store, auth, herdr, rateLimiter, audit, names, fetc
       if (method === 'POST' && (pathname === '/agents/api/workflows/import'
         || pathname === '/agents/api/workflows/verify'
         || pathname === '/agents/api/workflows/trust'
+        || pathname === '/agents/api/workflows/intake'
         || pathname === '/agents/api/workflows/launch')) {
         const claims = verifySession(body.stepUpToken, store.getSessionSecret());
         steppedUp = Boolean(claims && claims.stepUp === true && claims.credId === session.credId);

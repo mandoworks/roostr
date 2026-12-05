@@ -376,8 +376,14 @@
       <input id="workflows-import-subdir" type="text" maxlength="400" placeholder="Subdirectory (optional)" aria-label="Repository subdirectory">
       <button id="workflows-import-btn" type="submit" class="small primary">Import</button>
       <button id="workflows-refresh-btn" type="button" class="small">Refresh</button>
+      <button id="workflows-sync-index-btn" type="button" class="small">Sync Index</button>
       <span id="workflows-status" class="muted" role="status" aria-live="polite"></span>
     </form>
+    <form id="workflows-intake-form" class="orch-toolbar skills-toolbar">
+      <input id="workflows-intake-input" type="text" maxlength="2000" placeholder="Evaluate repo URL or folder for worthwhile skills/workflows" aria-label="Repo URL or folder to evaluate">
+      <button id="workflows-intake-btn" type="submit" class="small">Evaluate Repo</button>
+    </form>
+    <div id="workflows-intake-results" class="orchestration-content" hidden></div>
     <div id="workflows-content" class="orchestration-content">
       <span class="muted">Expand to load the workflow library.</span>
     </div>
