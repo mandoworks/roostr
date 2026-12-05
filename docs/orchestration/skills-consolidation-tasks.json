@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "plan": "docs/workflow-upgrade-design.md",
+  "tasks": [
+    {
+      "id": "sk-ssot",
+      "title": "Make the skills repo the single source of truth and archive the other copies",
+      "kind": "tooling",
+      "status": "pending",
+      "effort": "high",
+      "brief": "docs/orchestration/tasks/sk-ssot.md",
+      "report": "docs/orchestration/reports/sk-ssot.md",
+      "owns": [
+        "REGISTRY.yaml",
+        "README.md",
+        "skills_manager.py"
+      ],
+      "depends_on": []
+    },
+    {
+      "id": "sk-t3-default",
+      "title": "Rewrite Herdr-default skills for T3 and headless roostr",
+      "kind": "docs",
+      "status": "pending",
+      "effort": "medium",
+      "brief": "docs/orchestration/tasks/sk-t3-default.md",
+      "report": "docs/orchestration/reports/sk-t3-default.md",
+      "owns": [
+        "model-routing/",
+        "ram-cleanup/",
+        "agent-crew/",
+        "piorelay-send/",
+        "grill-with-ui/",
+        "herdr/"
+      ],
+      "depends_on": [
+        "sk-ssot"
+      ]
+    },
+    {
+      "id": "sk-adapt-mp",
+      "title": "Adapt writing-for-agents, two-axis code-review, retro, wiki-keeper and domain-modeling as roostr-native skills",
+      "kind": "docs",
+      "status": "pending",
+      "effort": "high",
+      "brief": "docs/orchestration/tasks/sk-adapt-mp.md",
+      "report": "docs/orchestration/reports/sk-adapt-mp.md",
+      "owns": [
+        "writing-for-agents/",
+        "code-review/",
+        "retro/",
+        "wiki-keeper/",
+        "domain-modeling/",
+        "skill-authoring/"
+      ],
+      "depends_on": [
+        "sk-ssot"
+      ]
+    }
+  ]
+}

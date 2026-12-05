@@ -1,0 +1,123 @@
+{
+  "version": 1,
+  "plan": "docs/workflow-upgrade-design.md",
+  "tasks": [
+    {
+      "id": "wu-wiki-cli",
+      "title": "Add roostr wiki init and wiki lint, wire lint into verify.sh",
+      "kind": "feature",
+      "status": "pending",
+      "effort": "medium",
+      "brief": "docs/orchestration/tasks/wu-wiki-cli.md",
+      "report": "docs/orchestration/reports/wu-wiki-cli.md",
+      "owns": [
+        "src/wiki.js",
+        "test/wiki.test.js",
+        "bin/roostr",
+        "verify.sh",
+        "docs/reference.md"
+      ],
+      "depends_on": []
+    },
+    {
+      "id": "wu-wiki-keeper",
+      "title": "Dispatch a wiki keeper worker after a task batch merges",
+      "kind": "feature",
+      "status": "pending",
+      "effort": "high",
+      "brief": "docs/orchestration/tasks/wu-wiki-keeper.md",
+      "report": "docs/orchestration/reports/wu-wiki-keeper.md",
+      "owns": [
+        "src/wiki.js",
+        "src/tasks.js",
+        "src/config.js",
+        "test/wiki-keeper.test.js",
+        "skills/roostr/SKILL.md"
+      ],
+      "depends_on": [
+        "wu-wiki-cli"
+      ]
+    },
+    {
+      "id": "wu-memory-wiring",
+      "title": "Recall MuseSight memories into worker briefs and retain outcomes at completion",
+      "kind": "feature",
+      "status": "pending",
+      "effort": "high",
+      "brief": "docs/orchestration/tasks/wu-memory-wiring.md",
+      "report": "docs/orchestration/reports/wu-memory-wiring.md",
+      "owns": [
+        "src/memory.js",
+        "src/tasks.js",
+        "src/config.js",
+        "test/memory.test.js",
+        "docs/reference.md"
+      ],
+      "depends_on": [
+        "wu-wiki-keeper"
+      ]
+    },
+    {
+      "id": "wu-skill-budget",
+      "title": "Add description-length and total-budget gates to skill-checker",
+      "kind": "tooling",
+      "status": "pending",
+      "effort": "medium",
+      "brief": "docs/orchestration/tasks/wu-skill-budget.md",
+      "report": "docs/orchestration/reports/wu-skill-budget.md",
+      "owns": [
+        "scripts/skill-checker.js",
+        "test/skill-checker.test.js"
+      ],
+      "depends_on": []
+    },
+    {
+      "id": "wu-flaky-approval",
+      "title": "Fix flaky waitForApprovalFile cross-process test",
+      "kind": "tests",
+      "status": "pending",
+      "effort": "medium",
+      "brief": "docs/orchestration/tasks/wu-flaky-approval.md",
+      "report": "docs/orchestration/reports/wu-flaky-approval.md",
+      "owns": [
+        "test/approvals.test.js",
+        "src/approvals.js"
+      ],
+      "depends_on": []
+    },
+    {
+      "id": "wu-test-gaps",
+      "title": "Direct tests for managed-library and supervise",
+      "kind": "tests",
+      "status": "pending",
+      "effort": "medium",
+      "brief": "docs/orchestration/tasks/wu-test-gaps.md",
+      "report": "docs/orchestration/reports/wu-test-gaps.md",
+      "owns": [
+        "test/managed-library.test.js",
+        "test/supervise.test.js"
+      ],
+      "depends_on": []
+    },
+    {
+      "id": "wu-docs-fold",
+      "title": "Fold existing docs into the wiki and fix the stale roadmap",
+      "kind": "docs",
+      "status": "pending",
+      "effort": "medium",
+      "brief": "docs/orchestration/tasks/wu-docs-fold.md",
+      "report": "docs/orchestration/reports/wu-docs-fold.md",
+      "owns": [
+        "docs/wiki/",
+        "docs/roadmap.md",
+        "PLAN.md",
+        "FABLE.md",
+        "OPUS-SAYS.md",
+        "README.md"
+      ],
+      "depends_on": [
+        "wu-wiki-cli"
+      ]
+    }
+  ]
+}
