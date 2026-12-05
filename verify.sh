@@ -42,7 +42,10 @@ else
   ok "web tests skipped (no web/node_modules)"
 fi
 
-hr "3. manifest"
+hr "3. wiki lint"
+if node bin/roostr wiki lint; then ok "docs/wiki lints clean"; else bad "wiki lint failed"; fi
+
+hr "4. manifest"
 MANIFEST=""
 if [ -f herdr-plugin.toml ]; then
   MANIFEST="herdr-plugin.toml"
@@ -79,7 +82,7 @@ else
   ok "no herdr-plugin.toml manifest to check (optional integration)"
 fi
 
-hr "4. zero dependency audit"
+hr "5. zero dependency audit"
 if [ -e package.json ] || [ -d node_modules ]; then bad "package.json or node_modules exists"; else ok "no package.json, no node_modules"; fi
 if grep -rhoE "require\(['\"][^'\"]+['\"]\)" src scripts bin test | grep -vE "require\(['\"](\.|node:|fs|os|path|child_process)" ; then
   bad "a require that is not a Node builtin or a local file"
@@ -87,7 +90,7 @@ else
   ok "every require is a Node builtin or a local file"
 fi
 
-hr "5. public repo hygiene"
+hr "6. public repo hygiene"
 FORBIDDEN_PATTERN='armando|puntopio|contabo|tailnet|\.secrets/|memory/global|jefota|spuela|herdr-ps5|ue-core|/Users/|/home/[a-z]+/'
 
 SHIPPED_FILES=()
@@ -158,7 +161,7 @@ else
   ok "no shell execution: every command runs through execFile with an argv array"
 fi
 
-hr "6. smoke (live inside Herdr, standalone otherwise)"
+hr "7. smoke (live inside Herdr, standalone otherwise)"
 BIN="bin/crew-board"
 [ -f bin/roostr ] && BIN="bin/roostr"
 if [ "${HERDR_ENV:-}" = "1" ]; then

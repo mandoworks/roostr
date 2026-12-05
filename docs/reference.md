@@ -195,6 +195,8 @@ roostr log [--all] [--dir <path>] [--kind opencode|kilo|claude|agy|dsh|all] [--j
 roostr restore [--workspace <id|label|here|all>] [--yes] [--dry-run]
 roostr respawn [--workspace <id|label|here>] [--yes] [--force] [--keep-old] [--layout even|saved|columns|rows]
 roostr backups [show|restore <label|id>] [--version N] [--yes]
+roostr wiki init [--dir <path>] [--json]
+roostr wiki lint [--dir <path>] [--json]
 ```
 
 `crew-board` remains supported as a legacy alias for these commands.
@@ -266,6 +268,18 @@ Every pane keeps `paneId`, `name`, `agentName`, `displayName`, `role`, `about`, 
 The setup screen writes it. `headLanguage` defaults to `en` and accepts `en`, `es`, `pt` and `fr`. `roostr recommend` (or `crew-board recommend`) reads `models` as the tier map unless `ROOSTR_MODELS` or `CREW_BOARD_MODELS` is set. A model in `disabledModels` is never recommended. A task kind may pin `tool`, `model`, `fallbacks` and `effort`; an empty value means auto. The board never silently substitutes a disabled preferred model: it returns the ordered fallbacks and asks for a choice.
 
 The OpenCode TUI on the tested version rejects `--variant`. The role `args` are the escape hatch, and the board never passes `--variant` to OpenCode. The effort is recorded in the report, not claimed as an internal variant.
+
+## Wiki
+
+`roostr wiki init [--dir <path>]` scaffolds `docs/wiki/index.md` and
+`docs/wiki/conventions.md`, appends a two-line pointer to `docs/wiki/index.md` in
+`AGENTS.md`, and writes `CLAUDE.md` with `@AGENTS.md` when it is absent. Existing files are
+kept, so a second run changes nothing. `--json` prints the created and kept files.
+
+`roostr wiki lint [--dir <path>]` is the deterministic gate. It exits non-zero when a
+relative markdown link in `docs/wiki/` does not resolve, when a backticked repo path such as
+`src/tasks.js:320` no longer exists, or when a page is not linked from `index.md`. A page
+with no `YYYY-MM-DD` date warns but still exits 0. `--json` prints the findings.
 
 ## Backups
 
