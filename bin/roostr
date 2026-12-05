@@ -44,6 +44,7 @@ for (const stream of [process.stdout, process.stderr]) {
 //   roostr webhook [...]     emit a signed test event or report webhook status
 //   roostr attach [...]      print a resume command or t3 link, or open an optional Herdr viewer pane
 //   roostr skills [...]      managed skill library, review queue, index and recommend
+//   roostr workflows [...]   managed workflow library (SOPs and task DAGs)
 
 const path = require('path');
 
@@ -103,6 +104,16 @@ if (argv[0] === 'report') {
   if (p && typeof p.then === 'function') {
     p.then((code) => { process.exitCode = code || 0; }, (e) => {
       process.stderr.write(`roostr skills: ${e.message}\n`);
+      process.exitCode = 1;
+    });
+  } else {
+    process.exitCode = p || 0;
+  }
+} else if (argv[0] === 'workflows') {
+  const p = require(path.join(src, 'workflow-library.js')).main(argv.slice(1));
+  if (p && typeof p.then === 'function') {
+    p.then((code) => { process.exitCode = code || 0; }, (e) => {
+      process.stderr.write(`roostr workflows: ${e.message}\n`);
       process.exitCode = 1;
     });
   } else {

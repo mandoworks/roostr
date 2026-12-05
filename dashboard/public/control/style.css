@@ -1212,12 +1212,25 @@ body.page-skills #approvals-details,
 body.page-skills #sessions-details,
 body.page-skills #models-details,
 body.page-skills #audit-details,
+body.page-skills #workflows-details,
+body.page-workflows #main-layout,
+body.page-workflows #orchestration-details,
+body.page-workflows #registry-details,
+body.page-workflows #approvals-details,
+body.page-workflows #sessions-details,
+body.page-workflows #models-details,
+body.page-workflows #audit-details,
+body.page-workflows #skills-details,
 body.page-monitor #models-details,
 body.page-monitor #sessions-details,
 body.page-monitor #skills-details,
+body.page-monitor #workflows-details,
 body.page-approvals #skills-details,
+body.page-approvals #workflows-details,
 body.page-models #skills-details,
-body.page-sessions #skills-details {
+body.page-models #workflows-details,
+body.page-sessions #skills-details,
+body.page-sessions #workflows-details {
   display: none;
 }
 

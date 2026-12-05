@@ -133,6 +133,6 @@ describe('control index.html wiring', () => {
 
   it('keeps every page pill with a data-page value', () => {
     const pages = [...html.matchAll(/data-page="([a-z]+)"/g)].map((m) => m[1]);
-    assert.deepEqual(pages.sort(), ['approvals', 'models', 'monitor', 'sessions', 'skills']);
+    assert.deepEqual(pages.sort(), ['approvals', 'models', 'monitor', 'sessions', 'skills', 'workflows']);
   });
 });

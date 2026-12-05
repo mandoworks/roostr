@@ -44,6 +44,7 @@ const { createApprovalsBridge } = require('./approvals-bridge');
 const { createModelsBridge } = require('./models-bridge');
 const { createActiveSessionsBridge } = require('./active-sessions-bridge');
 const { createSkillsBridge } = require('./skills-bridge');
+const { createWorkflowsBridge } = require('./workflows-bridge');
 
 const MAX_JSON_BYTES = 64 * 1024;
 // A cooked callback can carry the whole spec record, not just the path.
@@ -281,6 +282,13 @@ function createApp({ config, store, auth, herdr, rateLimiter, audit, names, fetc
   const skillsBridge = createSkillsBridge({
     roostrStateDir: config.roostrStateDir,
     execFile: execFileImpl,
+  });
+
+  const workflowsBridge = createWorkflowsBridge({
+    roostrStateDir: config.roostrStateDir,
+    execFile: execFileImpl,
+    allowedRoots: config.allowedRoots,
+    launchFn: config.workflowLaunchFn,
   });
 
   function getSession(req) {
@@ -903,6 +911,38 @@ function createApp({ config, store, auth, herdr, rateLimiter, audit, names, fetc
         const hashes = Array.isArray(out.body && out.body.hashes) ? out.body.hashes : [];
         summary = `actor=${actor} hashes=${hashes.join(',') || '-'}`;
       }
+      audit.log({ ip: clientIp, action, summary, ok: out.status === 200 });
+      return sendJson(res, out.status, out.body);
+    }
+
+    if (pathname === workflowsBridge.catalogPath || pathname === `${workflowsBridge.catalogPath}/`
+      || pathname === workflowsBridge.base || pathname.startsWith(`${workflowsBridge.base}/`)) {
+      let body = null;
+      if (method === 'POST') {
+        try {
+          body = await readJsonBody(req);
+        } catch (err) {
+          return sendJson(res, err.statusCode || 400, { error: err.message });
+        }
+      }
+      if (body === null) body = {};
+      let steppedUp = false;
+      if (method === 'POST' && (pathname === '/agents/api/workflows/import'
+        || pathname === '/agents/api/workflows/verify'
+        || pathname === '/agents/api/workflows/trust'
+        || pathname === '/agents/api/workflows/launch')) {
+        const claims = verifySession(body.stepUpToken, store.getSessionSecret());
+        steppedUp = Boolean(claims && claims.stepUp === true && claims.credId === session.credId);
+      }
+      const skillsOut = pathname.startsWith(workflowsBridge.catalogPath)
+        ? await skillsBridge.handle({ method: 'GET', pathname: skillsBridge.base, session, steppedUp: false })
+        : null;
+      const skillsList = skillsOut && skillsOut.body && Array.isArray(skillsOut.body.skills) ? skillsOut.body.skills : [];
+      const out = await workflowsBridge.handle({ method, pathname, body, session, steppedUp, skillsList });
+      const action = pathname.startsWith(workflowsBridge.catalogPath)
+        ? 'catalog.list'
+        : `workflows.${pathname.slice(workflowsBridge.base.length + 1) || 'list'}`;
+      const summary = out.status === 200 ? `ok=${pathname}` : `err=${(out.body && out.body.error) || 'failed'}`;
       audit.log({ ip: clientIp, action, summary, ok: out.status === 200 });
       return sendJson(res, out.status, out.body);
     }

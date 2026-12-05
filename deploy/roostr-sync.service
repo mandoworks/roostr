@@ -1,0 +1,7 @@
+[Unit]
+Description=Roostr git pull sync
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/workspace/roostr/scripts/auto-pull.sh

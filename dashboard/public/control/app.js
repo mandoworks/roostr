@@ -4,7 +4,7 @@
   const STATE_POLL_MS = 5000;
   const PANE_POLL_MS = 1500;
   const COLLAPSED_STORAGE_KEY = 'roostr_collapsed_ws';
-  const PAGE_VIEWS = ['monitor', 'approvals', 'sessions', 'models', 'skills'];
+  const PAGE_VIEWS = ['monitor', 'approvals', 'sessions', 'models', 'skills', 'workflows'];
 
   function loadCollapsedState() {
     try {
@@ -2523,6 +2523,10 @@
       const card = document.getElementById('skills-details');
       if (card) card.open = true;
       refreshSkills();
+    } else if (state.pageView === 'workflows') {
+      const card = document.getElementById('workflows-details');
+      if (card) card.open = true;
+      refreshWorkflows();
     }
   }
 
@@ -3139,6 +3143,130 @@
       body: JSON.stringify({ challengeId: start.challengeId, response }),
     });
     return verified.stepUpToken;
+  }
+
+  function workflowsStatus(text) {
+    const el = document.getElementById('workflows-status');
+    if (el) el.textContent = text;
+  }
+
+  function renderWorkflows(payload) {
+    const container = document.getElementById('workflows-content');
+    const countEl = document.getElementById('workflows-count');
+    const syncEl = document.getElementById('workflows-sync-status');
+    if (!container) return;
+    const workflows = Array.isArray(payload && payload.workflows) ? payload.workflows : [];
+    if (countEl) countEl.textContent = String(workflows.length);
+    if (syncEl) {
+      const s = payload && payload.syncStatus;
+      syncEl.textContent = s && s.at ? `Last sync: ${s.at} (${s.ok ? 'ok' : s.message || 'error'})` : '';
+    }
+    container.textContent = '';
+    if (!workflows.length) {
+      const empty = document.createElement('span');
+      empty.className = 'muted';
+      empty.textContent = 'No workflows imported yet.';
+      container.appendChild(empty);
+      return;
+    }
+    for (const wf of workflows) {
+      const row = document.createElement('div');
+      row.className = 'skill-card';
+      const head = document.createElement('div');
+      head.className = 'skill-head';
+      const title = document.createElement('strong');
+      title.textContent = `${wf.name} `;
+      const kindBadge = document.createElement('span');
+      kindBadge.className = 'badge';
+      kindBadge.textContent = String(wf.kind || 'sop').toUpperCase();
+      const stateBadge = document.createElement('span');
+      stateBadge.className = 'badge';
+      stateBadge.textContent = wf.state;
+      head.append(title, kindBadge, document.createTextNode(' '), stateBadge);
+
+      const actions = document.createElement('div');
+      actions.className = 'skill-actions';
+      const rev = wf.latest || wf.active;
+      if (rev) {
+        const diffBtn = document.createElement('button');
+        diffBtn.type = 'button';
+        diffBtn.className = 'small';
+        diffBtn.textContent = 'Diff';
+        diffBtn.addEventListener('click', async () => {
+          const out = await apiFetch(`/agents/api/workflows/diff?name=${encodeURIComponent(wf.name)}&hash=${encodeURIComponent(rev.hash)}`);
+          const pre = document.getElementById('workflows-output');
+          if (pre) pre.textContent = out.diff || '(no diff)';
+        });
+        actions.appendChild(diffBtn);
+      }
+      if (wf.latest && wf.latest.state === 'unverified') {
+        const verBtn = document.createElement('button');
+        verBtn.type = 'button';
+        verBtn.className = 'small primary';
+        verBtn.textContent = 'Verify';
+        verBtn.addEventListener('click', async () => {
+          try {
+            const stepUpToken = await requestStepUp();
+            await apiFetch('/agents/api/workflows/verify', {
+              method: 'POST',
+              body: JSON.stringify({ name: wf.name, hash: wf.latest.hash, stepUpToken }),
+            });
+            workflowsStatus(`verified ${wf.name}`);
+            refreshWorkflows();
+          } catch (e) {
+            workflowsStatus(e.message || 'verify failed');
+          }
+        });
+        actions.appendChild(verBtn);
+      }
+      if (wf.active) {
+        const launchBtn = document.createElement('button');
+        launchBtn.type = 'button';
+        launchBtn.className = 'small primary';
+        launchBtn.textContent = wf.grantActive ? 'Launch' : 'Launch (passkey)';
+        launchBtn.addEventListener('click', async () => {
+          const cwd = window.prompt(`Target cwd for ${wf.name}:`, '');
+          if (!cwd) return;
+          try {
+            const stepUpToken = wf.grantActive ? undefined : await requestStepUp();
+            const out = await apiFetch('/agents/api/workflows/launch', {
+              method: 'POST',
+              body: JSON.stringify({ workflow: wf.name, hash: wf.active.hash, cwd, stepUpToken }),
+            });
+            const pre = document.getElementById('workflows-output');
+            if (pre) pre.textContent = JSON.stringify(out, null, 2);
+            workflowsStatus(`launched ${wf.name}`);
+            refreshWorkflows();
+          } catch (e) {
+            workflowsStatus(e.message || 'launch failed');
+          }
+        });
+        actions.appendChild(launchBtn);
+      }
+      const toggleBtn = document.createElement('button');
+      toggleBtn.type = 'button';
+      toggleBtn.className = 'small';
+      toggleBtn.textContent = wf.state === 'disabled' ? 'Enable' : 'Disable';
+      toggleBtn.addEventListener('click', async () => {
+        await apiFetch(`/agents/api/workflows/${wf.state === 'disabled' ? 'enable' : 'disable'}`, {
+          method: 'POST',
+          body: JSON.stringify({ name: wf.name }),
+        });
+        refreshWorkflows();
+      });
+      actions.appendChild(toggleBtn);
+      row.append(head, actions);
+      container.appendChild(row);
+    }
+  }
+
+  async function refreshWorkflows() {
+    try {
+      const data = await apiFetch('/agents/api/workflows');
+      renderWorkflows(data);
+    } catch (e) {
+      workflowsStatus((e && e.message) || 'failed to load workflows');
+    }
   }
 
   function skillsStatus(text) {
@@ -4179,6 +4307,37 @@
         if (skillsDetails.open) refreshSkills();
       });
     }
+    const workflowsDetails = document.getElementById('workflows-details');
+    if (workflowsDetails) {
+      workflowsDetails.addEventListener('toggle', () => {
+        if (workflowsDetails.open) refreshWorkflows();
+      });
+    }
+    const workflowsRefreshBtn = document.getElementById('workflows-refresh-btn');
+    if (workflowsRefreshBtn) workflowsRefreshBtn.addEventListener('click', refreshWorkflows);
+    const workflowsImportForm = document.getElementById('workflows-import-form');
+    if (workflowsImportForm) {
+      workflowsImportForm.addEventListener('submit', async (evt) => {
+        evt.preventDefault();
+        const pathEl = document.getElementById('workflows-import-path');
+        const subdirEl = document.getElementById('workflows-import-subdir');
+        const p = pathEl ? pathEl.value.trim() : '';
+        if (!p) return;
+        workflowsStatus('importing...');
+        try {
+          const stepUpToken = await requestStepUp();
+          const out = await apiFetch('/agents/api/workflows/import', {
+            method: 'POST',
+            body: JSON.stringify({ path: p, subdir: subdirEl ? subdirEl.value.trim() : '', stepUpToken }),
+          });
+          workflowsStatus(`imported ${out.name} (${out.kind}) ${out.hash.slice(0, 10)}`);
+          if (pathEl) pathEl.value = '';
+          refreshWorkflows();
+        } catch (e) {
+          workflowsStatus((e && e.message) || 'import failed');
+        }
+      });
+    }
     const skillsRefreshBtn = document.getElementById('skills-refresh-btn');
     if (skillsRefreshBtn) skillsRefreshBtn.addEventListener('click', refreshSkills);
     const skillsBulkBtn = document.getElementById('skills-bulk-btn');
@@ -4331,6 +4490,7 @@
       refreshApprovals();
       if (state.pageView === 'sessions') refreshActiveSessions();
       if (state.pageView === 'skills') refreshSkills();
+      if (state.pageView === 'workflows') refreshWorkflows();
     }, STATE_POLL_MS);
   });
 
