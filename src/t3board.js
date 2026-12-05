@@ -4,7 +4,7 @@
 // src/t3.js is the backend adapter that DRIVES T3 (spawns threads through
 // the `t3` CLI). This module is the opposite direction and read-only: it
 // reads T3's own state database (~/.t3/userdata/statev2.sqlite) plus the
-// live ACP worker scopes, and returns registry-shaped entries — the exact
+// live ACP worker scopes, and returns registry-shaped entries: the exact
 // shape src/board/collect.js already merges from ~/.roostr/registry.json
 // and src/board/model.js turns into rows through headlessRow(). T3
 // orchestrators therefore render as permanent orchestrator rows in a "t3"
@@ -12,7 +12,7 @@
 //
 // Fail-soft by contract: a missing, locked or malformed database, a missing
 // cgroup tree, or a runtime without node:sqlite yields fewer (or zero)
-// entries and never throws — the Herdr board must not break because T3 is
+// entries and never throws: the Herdr board must not break because T3 is
 // stopped. Set ROOSTR_T3_BOARD=0 to disable the source entirely.
 
 const fs = require('node:fs');
@@ -257,7 +257,7 @@ function findScopes(root) {
 }
 
 // One entry per live t3code-acp scope. The scope's agent process carries
-// T3CODE_THREAD_ID in its environment — that is the thread<->worker link,
+// T3CODE_THREAD_ID in its environment: that is the thread<->worker link,
 // read from /proc, never guessed. A scope whose thread is unknown (or no
 // longer on the board) still lists, unparented.
 function acpEntries(options, ctx) {

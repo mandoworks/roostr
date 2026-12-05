@@ -299,7 +299,7 @@ async function collect(opts, mem) {
     registryRows = registryRows.filter((w) => w && (w.owner === 't3' || (typeof w.parentId === 'string' && w.parentId.startsWith('t3:'))));
   }
   // T3 Code threads join the standalone rows: T3's own state, read-only,
-  // in the same entry shape as the registry. Fail-soft — a missing or
+  // in the same entry shape as the registry. Fail-soft: a missing or
   // locked T3 database yields no rows and never breaks the board.
   if (source !== 'herdr') {
     registryRows = registryRows.concat(t3board.snapshot());
