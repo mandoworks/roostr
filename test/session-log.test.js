@@ -10,13 +10,20 @@ const log = require('../src/session-log');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'roostr-log-'));
 const prevAgyDir = process.env.ROOSTR_AGY_BRAIN_DIR;
 const prevClaudeDir = process.env.ROOSTR_CLAUDE_PROJECTS_DIR;
+const prevOpencodeDb = process.env.ROOSTR_OPENCODE_DB;
 process.env.ROOSTR_AGY_BRAIN_DIR = path.join(dir, 'empty-agy');
 process.env.ROOSTR_CLAUDE_PROJECTS_DIR = path.join(dir, 'empty-claude');
+// The stub opencode bin stands in for the CLI, but sessionList also folds in
+// the real opencode.db when one exists. Point it at a path that never does, or
+// a machine with history gets those rows mixed into every expectation here.
+process.env.ROOSTR_OPENCODE_DB = path.join(dir, 'no-opencode.db');
 test.after(() => {
   if (prevAgyDir === undefined) delete process.env.ROOSTR_AGY_BRAIN_DIR;
   else process.env.ROOSTR_AGY_BRAIN_DIR = prevAgyDir;
   if (prevClaudeDir === undefined) delete process.env.ROOSTR_CLAUDE_PROJECTS_DIR;
   else process.env.ROOSTR_CLAUDE_PROJECTS_DIR = prevClaudeDir;
+  if (prevOpencodeDb === undefined) delete process.env.ROOSTR_OPENCODE_DB;
+  else process.env.ROOSTR_OPENCODE_DB = prevOpencodeDb;
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
