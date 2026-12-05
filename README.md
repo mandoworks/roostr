@@ -8,7 +8,7 @@
 
 **Headless multi-agent coding orchestration with git-worktree isolation and empirical model routing.**
 
-Zero-dependency Node >= 22 control plane that works standalone with `claude`, `opencode`, `kilo`, `agy`, `codex`, and `t3`. [Herdr](https://herdr.dev) is strictly an optional terminal viewer via `roostr attach --herdr`; the daemon, registry, worktree dispatch, approvals, and board all run headless without it.
+Zero-dependency Node >= 22 control plane that works standalone with `claude`, `opencode`, `kilo`, `agy`, `codex`, `dsh`, and `t3`. [Herdr](https://herdr.dev) is strictly an optional terminal viewer via `roostr attach --herdr`; the daemon, registry, worktree dispatch, approvals, and board all run headless without it.
 
 ```
 🐓ROOSTR🐓  example crew                                                  14:30  load 1.50 1.25 1.00
@@ -150,7 +150,7 @@ Roostr saves workspace layouts (panes, working directories, active models, split
 * **Inspect and preview**: Use arrow keys to cycle through saved workspaces and versions.
 * **Restore safely**: Press `r` to restore the selected snapshot. Roostr builds a fresh workspace (`*restored`) without altering or touching your active panes.
 * **Respawn a workspace**: press `X` in the board to rebuild the current workspace and reopen the board in it, resuming every agent's conversation, so new agents pick up plugin or config changes. From the CLI use `roostr respawn --workspace <id|label> --yes`. It refuses while an agent is working or when a session cannot be found; `--force` overrides both.
-* **Session log**: press `L` (or run `roostr log`) to see recent opencode and kilo conversations. `enter` reopens one in the current workspace, so a closed tab is not a lost conversation.
+* **Session log**: press `L` (or run `roostr log`) to see recent opencode, kilo and dsh conversations. `enter` reopens one in the current workspace, so a closed tab is not a lost conversation.
 * **CLI usage**:
   ```sh
   roostr backups

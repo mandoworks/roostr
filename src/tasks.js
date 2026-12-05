@@ -16,6 +16,7 @@ const config = require('./config');
 const crewfile = require('./crewfile');
 const state = require('./state');
 const runner = require('./runner');
+const capabilities = require('./tools/capabilities');
 const registry = require('./registry');
 const t3remote = require('./t3remote');
 const ledger = require('./ledger');
@@ -188,6 +189,13 @@ function validate(raw, options = {}) {
     const effort = text(t.effort, 12);
     if (effort && !config.EFFORTS.includes(effort)) errors.push(`${at}.effort must be low, medium, high, xhigh or max`);
     const model = text(t.model, 120);
+    // Refuse an effort the model cannot honour; warn (and later record null) when
+    // the tool cannot pass one. An auto tool defaults to the dsh harness for
+    // DeepSeek models; an explicit tool is respected.
+    const evalTool = tool || capabilities.preferToolForModel('opencode', model);
+    const effortDecision = capabilities.validateEffort(evalTool, model, effort);
+    if (effortDecision.status === 'unsupported') errors.push(`${at}.${effortDecision.error}`);
+    else if (effortDecision.warning) warnings.push(`${at}: ${effortDecision.warning}`);
     if (t.baseSha !== undefined && typeof t.baseSha !== 'string') errors.push(`${at}.baseSha must be a string`);
     const baseSha = text(t.baseSha, 80);
     if (t.verify !== undefined && typeof t.verify !== 'string') errors.push(`${at}.verify must be a string`);
@@ -619,6 +627,12 @@ async function dispatch(argv = [], deps = {}) {
     const branch = `crew/${t.id}`;
     const placement = t.placement || 'ovh';
     const attached = resolveSkills(t, cfg, skillIdx);
+    // DeepSeek models run through dsh when the tool is not pinned; a tool that
+    // cannot pass an effort records null in the ledger, registry and webhook.
+    const taskTool = t.tool || capabilities.preferToolForModel('opencode', t.model);
+    const effortDecision = capabilities.validateEffort(taskTool, t.model, t.effort);
+    const runEffort = effortDecision.effort;
+    if (effortDecision.warning) stderr.write(`roostr tasks: warning: task ${t.id}: ${effortDecision.warning}\n`);
     // A mac prompt must carry Mac paths, so the would-be target is shown too.
     const dryRemote = placement === 'mac' ? t3remote.mapPath(worktree, remoteSettings) : null;
     if (dryRun) {
@@ -700,7 +714,7 @@ async function dispatch(argv = [], deps = {}) {
             role: 'worker',
             kind: t.kind || 'feature',
             model: t.model || null,
-            effort: t.effort || null,
+            effort: runEffort,
             skills: attached.map((s) => ({ name: s.name, hash: s.hash, bytes: s.bytes })),
           }, deps.ledgerFile);
           runId = spawned.entry.runId;
@@ -711,12 +725,12 @@ async function dispatch(argv = [], deps = {}) {
           id: t.id,
           runId,
           name: workerName || undefined,
-          kind: t.tool || 'opencode',
+          kind: taskTool,
           task: buildTaskPrompt(t, worktree, attached, mapPath ? { mapPath } : {}),
           skills: promptSkills,
           cwd: worktree,
           model: t.model || null,
-          effort: t.effort || null,
+          effort: runEffort,
           placement,
           placementReason: placement === 'mac' ? 'task is mac-marked' : null,
           owner: owner || null,
@@ -749,9 +763,9 @@ async function dispatch(argv = [], deps = {}) {
           worker_id: t.id,
           pane_id: t.id,
           task: t.id,
-          agent: t.tool || 'opencode',
+          agent: taskTool,
           model: t.model || null,
-          effort: t.effort || null,
+          effort: runEffort,
           run_id: runId,
           status: 'working',
           severity: 'info',
@@ -1069,6 +1083,7 @@ function main(argv = []) {
     for (const e of checked.errors) process.stderr.write(`roostr tasks: ${e}\n`);
     return 2;
   }
+  for (const wmsg of checked.warnings) process.stderr.write(`roostr tasks: warning: ${wmsg}\n`);
   const crewPath = flagValue(argv, '--crew') || crewfile.findCrewFile(process.cwd());
   const crew = crewPath ? crewfile.loadCrew(crewPath) : null;
   const rows = enrich(checked, { crew });

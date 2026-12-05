@@ -58,6 +58,28 @@ test('router: capability filtering excludes disabledModels and respects tool eff
   }
 });
 
+test('router: a DeepSeek model adds the dsh harness to the arm space', () => {
+  const cfg = makeConfig({
+    tools: ['opencode'],
+    defaultTool: 'opencode',
+    models: { fast: 'x', balanced: 'explabs/deepseek-v4.1-flash', reasoning: 'x' },
+  });
+  const dec = router.route('implement user profile modal', { config: cfg, rows: [], rng: makeRng([0.5]) });
+  const tools = new Set(dec.candidates.map((c) => c.tool));
+  assert.ok(tools.has('dsh'), 'dsh joins the candidate space');
+  assert.ok(tools.has('opencode'), 'opencode stays available');
+  assert.deepEqual(
+    dec.candidates
+      .filter((c) => c.tool === 'dsh' && c.model === 'explabs/deepseek-v4.1-flash')
+      .map((c) => c.effort).sort(),
+    ['high', 'low'],
+  );
+  // A non-DeepSeek model leaves the arm space unchanged.
+  const plain = makeConfig({ tools: ['opencode'], defaultTool: 'opencode', models: { balanced: 'gpt-5' } });
+  const pdec = router.route('implement user profile modal', { config: plain, rows: [], rng: makeRng([0.5]) });
+  assert.ok(!pdec.candidates.some((c) => c.tool === 'dsh'));
+});
+
 test('router: explicit pins and config kind pins win and set overridden', () => {
   const cfg = makeConfig({
     tools: ['claude', 'codex'],

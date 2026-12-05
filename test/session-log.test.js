@@ -91,8 +91,8 @@ test('log: resume rejects an invalid id without touching herdr', async () => {
 });
 
 test('log: --kind all includes agy and claude alongside opencode and kilo', async () => {
-  assert.deepEqual(log.KINDS, ['opencode', 'kilo', 'claude', 'agy']);
-  assert.match(log.USAGE, /opencode\|kilo\|claude\|agy\|all/);
+  assert.deepEqual(log.KINDS, ['opencode', 'kilo', 'claude', 'agy', 'dsh']);
+  assert.match(log.USAGE, /opencode\|kilo\|claude\|agy\|dsh\|all/);
 
   const agyDir = fs.mkdtempSync(path.join(dir, 'agy-'));
   const agyId = '11111111-1111-1111-1111-111111111111';

@@ -10,8 +10,9 @@
 
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 const crypto = require('node:crypto');
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 
 const stateDir = require('./state-dir');
 const fileState = require('./state');
@@ -23,15 +24,24 @@ const skillLibrary = require('./skill-library');
 const capabilities = require('./tools/capabilities');
 const ledger = require('./ledger');
 
-const KINDS = ['opencode', 'kilo', 'claude', 'agy', 'codex', 't3', 'custom'];
+const KINDS = ['opencode', 'kilo', 'claude', 'agy', 'codex', 'dsh', 't3', 'custom'];
 const LOG_DIR_ENV = ['ROOSTR_STATE_DIR', 'CREW_BOARD_STATE_DIR'];
 const REGISTRY_ENV = ['ROOSTR_REGISTRY', 'CREW_BOARD_REGISTRY'];
 const ID_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
 const TERMINAL_STATES = new Set(['done', 'failed']);
 const SKILLS_WINDOW_MS = 2 * 60 * 1000;
 
+// dsh (DeepSeek Harness) keeps its provider overlay and per-run selection
+// overlays under ~/.roostr/dsh. The provider list carries no secret; the API
+// key is read from the secrets dir at spawn time and passed only in the child
+// environment.
+const DSH_DIR_ENV = ['ROOSTR_DSH_DIR'];
+const DSH_DEFAULT_MODEL = 'explabs/deepseek-v4.1-flash';
+const DSH_SECRETS_DIR_ENV = ['ROOSTR_SECRETS_DIR'];
+const DSH_KEY_FILE = 'explabs_api_key';
+
 const USAGE = [
-  'usage: roostr run --kind <opencode|kilo|claude|agy|codex|t3|custom> --task <text> [--cwd <dir>] [--owner <name>] [--model <m>] [--effort <e>] [--session <id>] [--placement ovh|mac] [--mac-reason <why>] [--json]',
+  'usage: roostr run --kind <opencode|kilo|claude|agy|codex|dsh|t3|custom> --task <text> [--cwd <dir>] [--owner <name>] [--model <m>] [--effort <e>] [--session <id>] [--placement ovh|mac] [--mac-reason <why>] [--json]',
   '       roostr run --kind t3 --t3-provider <id> --t3-option <id=value> [--t3-option <id=value>] ...',
   '       roostr run logs <id> [--lines 40]',
   '       roostr run refresh [--json]',
@@ -47,6 +57,167 @@ function logsDir(options = {}) {
 function registryFile(options = {}) {
   if (options.registryFile) return options.registryFile;
   return stateDir.resolvePath('registry.json', REGISTRY_ENV, { dirEnvNames: LOG_DIR_ENV });
+}
+
+// ---- dsh (DeepSeek Harness) -----------------------------------------------
+// dsh has no --model/--effort flag. A provider overlay declares the pi-ai
+// route; a second per-run overlay picks the provider, model and reasoning
+// effort. The API key is read from disk at spawn time and handed to the child
+// only through its environment.
+
+function dshDir(options = {}) {
+  if (options.dshDir) return options.dshDir;
+  for (const name of DSH_DIR_ENV) {
+    if (process.env[name]) return process.env[name];
+  }
+  return path.join(os.homedir(), '.roostr', 'dsh');
+}
+
+function dshProvidersPatch(options = {}) {
+  return options.dshProviders || path.join(dshDir(options), 'providers.yml');
+}
+
+function dshOverlayPath(id, options = {}) {
+  return options.dshOverlay || path.join(dshDir(options), 'runs', `${id}.yml`);
+}
+
+// `explabs/deepseek-v4.1-flash` -> { provider, model }; a bare id keeps the
+// explabs route, which is the only DeepSeek route roostr ships.
+function splitDshModel(model) {
+  const raw = typeof model === 'string' && model.trim() ? model.trim() : DSH_DEFAULT_MODEL;
+  const slash = raw.indexOf('/');
+  if (slash > 0) return { provider: raw.slice(0, slash), model: raw.slice(slash + 1) };
+  return { provider: 'explabs', model: raw };
+}
+
+function dshOverlayYaml(model, effort) {
+  const { provider, model: name } = splitDshModel(model);
+  const lines = [
+    '- id: agent-default-model',
+    '  config:',
+    `    provider: ${provider}`,
+    `    model: ${name}`,
+  ];
+  if (effort) lines.push(`    reasoningEffort: ${effort}`);
+  return `${lines.join('\n')}\n`;
+}
+
+// Write the per-run selection overlay (provider, model and effort only). The
+// file is 0600; the provider overlay and the secret never live here.
+function writeDshOverlay(id, model, effort, options = {}) {
+  const file = dshOverlayPath(id, options);
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(file, dshOverlayYaml(model, effort), { mode: 0o600 });
+  try {
+    fs.chmodSync(file, 0o600);
+  } catch {
+    // Non-POSIX filesystems have no chmod.
+  }
+  return file;
+}
+
+function dshKeyFile(options = {}) {
+  if (options.dshKeyFile) return options.dshKeyFile;
+  for (const name of DSH_SECRETS_DIR_ENV) {
+    if (process.env[name]) return path.join(process.env[name], DSH_KEY_FILE);
+  }
+  return path.join(os.homedir(), '.secrets', DSH_KEY_FILE);
+}
+
+// The key lives in a 0600 secrets file, never in argv, a log or the ledger. An
+// injected options.dshKey lets tests avoid the real file entirely.
+function readDshKey(options = {}) {
+  if (typeof options.dshKey === 'string' && options.dshKey.trim()) return options.dshKey.trim();
+  const file = dshKeyFile(options);
+  const raw = fs.readFileSync(file, 'utf8').trim();
+  return raw || null;
+}
+
+// A git worktree's commits need the shared git dir, which dsh is allowed to
+// reach with --add-dir. Resolves `<cwd>/.git` file / relative common dir.
+function resolveGitCommonDir(cwd, options = {}) {
+  if (options.gitCommonDir) return options.gitCommonDir;
+  const run = options.execFileSync || execFileSync;
+  try {
+    const out = run('git', ['rev-parse', '--git-common-dir'], {
+      cwd: cwd || process.cwd(),
+      encoding: 'utf8',
+      timeout: 4000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const value = String(out || '').trim();
+    if (!value) return null;
+    return path.isAbsolute(value) ? value : path.resolve(cwd || process.cwd(), value);
+  } catch {
+    return null;
+  }
+}
+
+// dsh --json prints NDJSON. Fold the events into the session id, the usage the
+// run reported, and the final text. Anything unparseable is skipped.
+function parseDshEvents(text) {
+  const out = { sessionId: null, usage: null, finalText: null, reason: null };
+  let promptTokens = 0;
+  let completionTokens = 0;
+  let totalTokens = 0;
+  let sawUsage = false;
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const raw = line.trim();
+    if (!raw || raw[0] !== '{') continue;
+    let ev;
+    try {
+      ev = JSON.parse(raw);
+    } catch {
+      continue;
+    }
+    if (!ev || typeof ev !== 'object') continue;
+    if (ev.sessionId != null && out.sessionId == null) out.sessionId = String(ev.sessionId);
+    const usage = ev.usage && typeof ev.usage === 'object' ? ev.usage : null;
+    if (usage) {
+      const input = Number(usage.inputTokens ?? usage.promptTokens ?? usage.input_tokens);
+      const output = Number(usage.outputTokens ?? usage.completionTokens ?? usage.output_tokens);
+      const total = Number(usage.totalTokens ?? usage.total_tokens);
+      if (Number.isFinite(input)) { promptTokens += input; sawUsage = true; }
+      if (Number.isFinite(output)) { completionTokens += output; sawUsage = true; }
+      if (Number.isFinite(total)) totalTokens += total;
+    }
+    if (ev.type === 'final') {
+      if (ev.text != null) out.finalText = String(ev.text);
+      if (ev.reason && ev.reason.kind) out.reason = String(ev.reason.kind);
+    }
+  }
+  if (sawUsage) {
+    out.usage = {
+      promptTokens: Number.isFinite(promptTokens) ? promptTokens : null,
+      completionTokens: Number.isFinite(completionTokens) ? completionTokens : null,
+      totalTokens: totalTokens > 0 ? totalTokens : (promptTokens + completionTokens || null),
+    };
+  }
+  return out;
+}
+
+// Read a bounded slice of a run's log and fold it with parseDshEvents.
+function readDshEvents(id, options = {}) {
+  if (!id || !ID_RE.test(String(id))) return parseDshEvents('');
+  const file = options.logFile || path.join(logsDir(options), `${id}.log`);
+  let text = '';
+  try {
+    const fd = fs.openSync(file, 'r');
+    try {
+      const size = fs.fstatSync(fd).size;
+      const max = Number(options.maxBytes) > 0 ? Number(options.maxBytes) : 2 * 1024 * 1024;
+      const start = Math.max(0, size - max);
+      const len = size - start;
+      const buf = Buffer.alloc(len);
+      if (len > 0) fs.readSync(fd, buf, 0, len, start);
+      text = buf.toString('utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return parseDshEvents('');
+  }
+  return parseDshEvents(text);
 }
 
 // Build the argv a headless kind runs under. OpenCode and Kilo use `run` and
@@ -95,6 +266,24 @@ function buildRunnerCommand(kind, opts = {}) {
       if (model) args.push('--model', model);
       const eff = capabilities.effectiveEffort('codex', effort);
       if (eff) args.push('-c', `model_reasoning_effort=${eff}`);
+      break;
+    }
+    case 'dsh': {
+      // dsh owns model + effort selection through patch overlays. The provider
+      // overlay declares the route; the per-run overlay (written by the caller)
+      // picks the model and effort. Commits from a worktree also need the shared
+      // git dir, so --add-dir points at the git common dir.
+      //
+      // The launcher flags (--profile, --patch) must come before the headless
+      // app's own args: once an app arg is seen, everything after is app-args.
+      bin = 'dsh';
+      args.push('--profile', 'headless');
+      args.push('--patch', dshProvidersPatch(opts));
+      args.push('--patch', dshOverlayPath(opts.id, opts));
+      args.push('--json', '--permission-mode', 'workspace-write', '--approval-policy', 'never');
+      if (opts.gitCommonDir) args.push('--add-dir', opts.gitCommonDir);
+      if (session) args.push('--session-id', session);
+      args.push(task);
       break;
     }
     case 't3': {
@@ -321,6 +510,38 @@ async function spawnHeadless(opts = {}, deps = {}) {
   }
   if (transport === 'mcp') opts = { ...opts, mcpThread, mcpOptions };
 
+  // dsh needs a model + effort overlay and the API key in the child env only.
+  // The other CLIs validate their effort here too: a tool that cannot pass one
+  // (opencode, kilo) records null, never the requested value.
+  let spawnEnv = null;
+  if (kind === 'dsh') {
+    const model = opts.model || DSH_DEFAULT_MODEL;
+    const decision = capabilities.validateEffort('dsh', model, opts.effort);
+    if (decision.error) return { error: decision.error };
+    writeDshOverlay(id, model, decision.effort, opts);
+    let key;
+    try {
+      key = readDshKey(opts);
+    } catch (e) {
+      return { error: `dsh cannot read ${dshKeyFile(opts)}: ${e.message}` };
+    }
+    if (!key) return { error: `dsh needs an API key in ${dshKeyFile(opts)}` };
+    spawnEnv = { ...process.env, EXPLABS_API_KEY: key };
+    opts = {
+      ...opts,
+      id,
+      model,
+      effort: decision.effort,
+      gitCommonDir: resolveGitCommonDir(spawnCwd, opts),
+    };
+  } else if (kind !== 't3' && kind !== 'custom') {
+    const decision = capabilities.validateEffort(kind, opts.model, opts.effort);
+    if (decision.status === 'unsupported' || decision.status === 'invalid') {
+      return { error: decision.error };
+    }
+    opts = { ...opts, effort: decision.effort };
+  }
+
   let built;
   try {
     built = buildRunnerCommand(kind, opts);
@@ -362,14 +583,16 @@ async function spawnHeadless(opts = {}, deps = {}) {
   const spawnArgs = [path.join(__dirname, 'supervise.js'), '--exit', exitFile, '--', bin, ...args];
 
   const spawnFn = deps.spawn || spawn;
+  const spawnOpts = {
+    cwd: spawnCwd,
+    detached: true,
+    stdio: ['ignore', logFd, logFd],
+    shell: false,
+  };
+  if (spawnEnv) spawnOpts.env = spawnEnv;
   let child;
   try {
-    child = spawnFn(spawnBin, spawnArgs, {
-      cwd: spawnCwd,
-      detached: true,
-      stdio: ['ignore', logFd, logFd],
-      shell: false,
-    });
+    child = spawnFn(spawnBin, spawnArgs, spawnOpts);
   } catch (e) {
     try {
       fs.closeSync(logFd);
@@ -454,7 +677,7 @@ async function spawnHeadless(opts = {}, deps = {}) {
     localCwd: remote ? spawnCwd : null,
     model: opts.model || null,
     effort: opts.effort || null,
-    effortSupported: Boolean(capabilities.getCapability(kind) && capabilities.getCapability(kind).effortFlag),
+    effortSupported: capabilities.capabilityPassesEffort(capabilities.getCapability(kind)),
     t3Provider: opts.t3Provider || null,
     t3Options: opts.kind === 't3' && opts.t3Options ? [...opts.t3Options] : null,
     skills: Array.isArray(opts.skills)
@@ -607,6 +830,20 @@ async function refreshHeadless(options = {}) {
   let changed = false;
   for (const w of workers) {
     if (!w || w.mode !== 'headless') continue;
+
+    // dsh reports its session id and token usage as NDJSON. Fold both back onto
+    // the row so resume works and reportsTokens has data behind it.
+    if (w.kind === 'dsh') {
+      const parsed = readDshEvents(w.id, options);
+      if (parsed.sessionId && w.session !== parsed.sessionId) {
+        w.session = parsed.sessionId;
+        changed = true;
+      }
+      if (parsed.usage && (!w.usage || w.usage.totalTokens !== parsed.usage.totalTokens)) {
+        w.usage = parsed.usage;
+        changed = true;
+      }
+    }
 
     // Attachment compliance: within two minutes of spawn, look for each
     // attached `<name>/SKILL.md` in the log. A skill still unread stays false.
@@ -955,6 +1192,19 @@ async function main(argv = [], options = {}) {
     err.write(`roostr run: --kind must be one of: ${KINDS.join(', ')}\n`);
     return 2;
   }
+  // Refuse an effort the model cannot honour, and never silently drop one the
+  // tool cannot pass: opencode/kilo record null with a warning.
+  if (o.kind !== 't3' && o.kind !== 'custom') {
+    const model = o.model || (o.kind === 'dsh' ? DSH_DEFAULT_MODEL : null);
+    const decision = capabilities.validateEffort(o.kind, model, o.effort);
+    if (decision.status === 'unsupported' || decision.status === 'invalid') {
+      err.write(`roostr run: ${decision.error}\n`);
+      return 2;
+    }
+    if (decision.warning) err.write(`roostr run: warning: ${decision.warning}\n`);
+    o.effort = decision.effort;
+    if (o.kind === 'dsh' && !o.model) o.model = model;
+  }
   if (o.kind !== 'custom' && !o.task) {
     err.write(`roostr run: --task is required for ${o.kind}\n`);
     return 2;
@@ -1042,11 +1292,22 @@ async function main(argv = [], options = {}) {
 module.exports = {
   KINDS,
   USAGE,
+  DSH_DEFAULT_MODEL,
   parseRunArgs,
   logsDir,
   registryFile,
   logFileFor,
   buildRunnerCommand,
+  dshDir,
+  dshProvidersPatch,
+  dshOverlayPath,
+  dshOverlayYaml,
+  writeDshOverlay,
+  dshKeyFile,
+  readDshKey,
+  resolveGitCommonDir,
+  parseDshEvents,
+  readDshEvents,
   parseVmRss,
   samplePidRssKb,
   readRegistry,

@@ -47,13 +47,13 @@ roostr board                  # or Web dashboard at /agents/control/
 
 1. Write `docs/orchestration/tasks.json` plus one brief per package under `docs/orchestration/tasks/<id>.md`. See `references/schemas-and-config.md`.
 2. Every task declares `id`, `title`, `kind`, `status`, `brief`, `report`, `owns`, `depends_on`, and optionally `tool`, `effort`, `model`, `fallbacks`.
-3. Validate and enrich:
+3. Validate:
    ```bash
    roostr tasks
    roostr tasks --json
    ```
 4. Choose `tool` deliberately:
-   - `opencode`, `agy`, `claude`, `kilo` are direct kinds and work without T3.
+   - `opencode`, `agy`, `claude`, `kilo`, `dsh` are direct kinds and work without T3.
    - `t3` requires a provider and model: `opencode` through the explabs key, `antigravity` after a Google sign-in, `claudeAgent` after `claude auth login`.
    - Mac work needs `host: "mac"`, a reason, a configured `t3Remote.sshHost`, and a supervised link. A sleeping Mac queues; it never reruns on OVH.
 5. Present the table and get sign-off. TUI `[O orchestrate]` and the Web Models screen can override tool, model and effort.

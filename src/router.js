@@ -249,17 +249,27 @@ function resolveCandidateModels(cfg, kindSettings, rows, options) {
   return out.length ? out : [null];
 }
 
-function validEffortsForTool(tool) {
+function validEffortsForTool(tool, model) {
   const cap = capabilities.getCapability(tool);
-  if (!cap || !cap.effortFlag || !Array.isArray(cap.effortValues) || cap.effortValues.length === 0) {
+  if (!cap || !capabilities.capabilityPassesEffort(cap)) {
     return [null];
   }
   const out = [];
   for (const eff of EFFORT_ORDER) {
-    const mapped = capabilities.effectiveEffort(tool, eff);
+    const mapped = capabilities.effectiveEffort(tool, eff, model);
     if (mapped && !out.includes(mapped)) out.push(mapped);
   }
   return out.length ? out : [null];
+}
+
+// DeepSeek models route to dsh by default: it knows each model's thinking
+// levels. opencode stays in the arm space so evidence can still pick it.
+function withDeepSeekHarness(tools, models) {
+  const list = Array.isArray(models) ? models : [];
+  if (!list.some((m) => capabilities.isDeepSeekModel(m))) return tools;
+  if (!capabilities.getCapability('dsh')) return tools;
+  if (tools.includes('dsh')) return tools;
+  return [...tools, 'dsh'];
 }
 
 function resolvePins(inputObj, kindSettings, options) {
@@ -388,23 +398,24 @@ function route(input, options = {}) {
 
   const tools = pins.tool ? [String(pins.tool).trim().toLowerCase()] : resolveAvailableTools(cfg, options);
   const models = pins.model ? [pins.model] : resolveCandidateModels(cfg, kindSettings, rows, options);
+  const armTools = pins.tool ? tools : withDeepSeekHarness(tools, models);
 
-  const defaultTool = (cfg.roles && cfg.roles.worker && cfg.roles.worker.tool) || cfg.defaultTool || tools[0];
-  const defaultEffort = archetype.effort;
   const defaultModel = (cfg.models && cfg.models[archetype.tier]) || models[0] || null;
+  let defaultTool = (cfg.roles && cfg.roles.worker && cfg.roles.worker.tool) || cfg.defaultTool || armTools[0];
+  if (!pins.tool) defaultTool = capabilities.preferToolForModel(defaultTool, defaultModel);
+  const defaultEffort = archetype.effort;
   const defaultArm = { tool: defaultTool, model: defaultModel, effort: defaultEffort };
 
   // Build capability-valid candidate arms.
   const rawArms = [];
-  for (const tool of tools) {
-    let efforts;
-    if (pins.effort) {
-      const mapped = capabilities.effectiveEffort(tool, pins.effort);
-      efforts = [mapped];
-    } else {
-      efforts = validEffortsForTool(tool);
-    }
+  for (const tool of armTools) {
     for (const model of models) {
+      let efforts;
+      if (pins.effort) {
+        efforts = [capabilities.effectiveEffort(tool, pins.effort, model)];
+      } else {
+        efforts = validEffortsForTool(tool, model);
+      }
       for (const effort of efforts) {
         rawArms.push({ tool, model, effort });
       }

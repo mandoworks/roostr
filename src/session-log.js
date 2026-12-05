@@ -11,8 +11,8 @@ const herdr = require('./herdr');
 const sessions = require('./sessions');
 const ui = require('./ui');
 
-const KINDS = ['opencode', 'kilo', 'claude', 'agy'];
-const USAGE = 'usage: roostr log [--all] [--dir <path>] [--kind opencode|kilo|claude|agy|all] [--json] | log --resume <id> [--workspace <id|label>] [--pane <id>]';
+const KINDS = ['opencode', 'kilo', 'claude', 'agy', 'dsh'];
+const USAGE = 'usage: roostr log [--all] [--dir <path>] [--kind opencode|kilo|claude|agy|dsh|all] [--json] | log --resume <id> [--workspace <id|label>] [--pane <id>]';
 
 function parseArgs(argv) {
   const o = { all: false, dir: null, kind: 'all', json: false, resume: null, workspace: null, pane: null, help: false };
