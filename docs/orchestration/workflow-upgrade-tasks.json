@@ -6,7 +6,7 @@
       "id": "wu-wiki-cli",
       "title": "Add roostr wiki init and wiki lint, wire lint into verify.sh",
       "kind": "feature",
-      "status": "pending",
+      "status": "done",
       "effort": "medium",
       "brief": "docs/orchestration/tasks/wu-wiki-cli.md",
       "report": "docs/orchestration/reports/wu-wiki-cli.md",
@@ -17,7 +17,8 @@
         "verify.sh",
         "docs/reference.md"
       ],
-      "depends_on": []
+      "depends_on": [],
+      "commit": "29b061e"
     },
     {
       "id": "wu-wiki-keeper",
@@ -61,7 +62,7 @@
       "id": "wu-skill-budget",
       "title": "Add description-length and total-budget gates to skill-checker",
       "kind": "tooling",
-      "status": "pending",
+      "status": "working",
       "effort": "medium",
       "brief": "docs/orchestration/tasks/wu-skill-budget.md",
       "report": "docs/orchestration/reports/wu-skill-budget.md",
@@ -69,13 +70,16 @@
         "scripts/skill-checker.js",
         "test/skill-checker.test.js"
       ],
-      "depends_on": []
+      "depends_on": [],
+      "runId": "f30fda13-d68c-4727-b72c-71183e5cc680",
+      "worktree": "/home/ubuntu/workspace/roostr/.worktrees/wu-skill-budget",
+      "baseSha": "ae7e11f30adbb8cf83f174e8157da8396b650cb1"
     },
     {
       "id": "wu-flaky-approval",
       "title": "Fix flaky waitForApprovalFile cross-process test",
       "kind": "tests",
-      "status": "pending",
+      "status": "working",
       "effort": "medium",
       "brief": "docs/orchestration/tasks/wu-flaky-approval.md",
       "report": "docs/orchestration/reports/wu-flaky-approval.md",
@@ -83,13 +87,16 @@
         "test/approvals.test.js",
         "src/approvals.js"
       ],
-      "depends_on": []
+      "depends_on": [],
+      "runId": "68983fdf-36fe-471b-ad1f-a9c3db75b6ef",
+      "worktree": "/home/ubuntu/workspace/roostr/.worktrees/wu-flaky-approval",
+      "baseSha": "ae7e11f30adbb8cf83f174e8157da8396b650cb1"
     },
     {
       "id": "wu-test-gaps",
       "title": "Direct tests for managed-library and supervise",
       "kind": "tests",
-      "status": "pending",
+      "status": "working",
       "effort": "medium",
       "brief": "docs/orchestration/tasks/wu-test-gaps.md",
       "report": "docs/orchestration/reports/wu-test-gaps.md",
@@ -97,7 +104,10 @@
         "test/managed-library.test.js",
         "test/supervise.test.js"
       ],
-      "depends_on": []
+      "depends_on": [],
+      "runId": "df1cafec-f580-42d0-bf9d-d027daaac045",
+      "worktree": "/home/ubuntu/workspace/roostr/.worktrees/wu-test-gaps",
+      "baseSha": "ae7e11f30adbb8cf83f174e8157da8396b650cb1"
     },
     {
       "id": "wu-docs-fold",
@@ -119,5 +129,11 @@
         "wu-wiki-cli"
       ]
     }
-  ]
+  ],
+  "approval": {
+    "approved": true,
+    "by": "head-honcho",
+    "at": "2026-12-05T11:44:18.602Z",
+    "hash": "3001a00bb460704a8b8df96b89df147e2ad56c221ce4672e763eda213573aefc"
+  }
 }
