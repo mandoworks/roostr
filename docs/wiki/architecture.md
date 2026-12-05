@@ -26,6 +26,12 @@ Read this before touching a module for the first time. Each line says what the m
   everything. `supervise.js`: exit-code supervisor. `wait.js`, `wakeup.js`: 0-token waiting.
 - `adapters/` (`claude`, `opencode`, `kilo`, `agy`): per-CLI launch and parse.
   `codex.js`, `experiential.js`, `tokscale.js`: usage-limit readers.
+- Worker kinds are `opencode`, `kilo`, `claude`, `agy`, `codex`, `dsh`, `t3`, `custom`
+  (`runner.js:27`). `dsh` (DeepSeek Harness) launches inside `runner.js` rather than
+  `adapters/`: it takes model and effort from `--patch` overlays, not flags, so the
+  per-run YAML is written to `~/.roostr/dsh/runs/<id>.yml` and `EXPLABS_API_KEY` is read
+  from `~/.secrets/explabs_api_key` at spawn and passed by env only. Settled
+  `c0e4110`; see [decisions.md](decisions.md).
 - `orchestrator.js`, `onboard.js`, `templates.js`, `handoff.js`: starting and onboarding
   the head orchestrator, role templates, session handoff notes.
 - `grill.js`: pre-plan grilling interview.
@@ -33,6 +39,12 @@ Read this before touching a module for the first time. Each line says what the m
 ## Routing and model choice
 
 - `router.js`: unified empirical router (kind detection, capability-filtered arms).
+  DeepSeek models add `dsh` to the arm space by default; opencode stays in it.
+- `tools/capabilities.js`: what each tool can pass, plus a per-model effort table
+  (`deepseek-v4.1-flash` low/high/max, `deepseek-v4-pro` high/max, claude sonnet
+  low/medium/high/max). `validateEffort` rejects an unsupported level by name and warns
+  when a tool cannot pass effort at all, which is what stops opencode/kilo silently
+  dropping the flag.
 - `model-stats.js`: routing evidence read/write. `advisor.js`: `roostr recommend`.
 - `summary.js`, `analytics.js`: pass-rate summaries and analytics.
 - `arena.js`, `share.js`: sanitized export/import and opt-in signed sharing for the public

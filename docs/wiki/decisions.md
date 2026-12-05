@@ -4,6 +4,11 @@ Newest first. Each entry: date, what was settled, where the full record lives. C
 before proposing a change of direction; if you reopen something, add a new entry rather
 than editing an old one.
 
+- **2026-12-05: dsh worker kind** (`c0e4110`, task `rs-dsh-kind`). DeepSeek models run
+  through DeepSeek Harness instead of opencode, because dsh takes model and effort from
+  `--patch` overlays and so honours a reasoning level per model, where opencode dropped the
+  flag without saying so. The older tools stay; this adds an arm and makes effort
+  validation loud. Not yet a claim that dsh is better: no job has been run through both.
 - **2026-12-05: Workflow upgrade** (grill `grl_063e517edb55`). Every repo gets a
   `docs/wiki/` kept by `roostr wiki lint` and a post-merge keeper; `mandoworks/skills` is the
   skills source of truth with roostr as the trust layer; 4–5 mattpocock skills adapted as
