@@ -898,18 +898,36 @@ function waitForApproval(id, timeoutMs = DEFAULT_WAIT_MS, options = {}) {
 // Cross-process wait (used by the CLI): poll the approvals file so a decision
 // made by the dashboard or another CLI is observed. Returns the approval once
 // it is no longer pending, or the still-pending approval at the deadline.
-function waitForApprovalFile(id, { timeoutMs = DEFAULT_WAIT_MS, pollMs = 1000, options = {} } = {}) {
+//
+// The budget is measured on the monotonic clock, so a wall-clock step (an NTP
+// correction, a container clock jump) can neither end the wait early and report
+// a pending approval as final nor stretch a 60s poll into minutes. `onPoll` is
+// called with the approval after every read (null when the id is gone), which
+// lets a caller act only once the cross-process wait is actually live instead
+// of racing it with a sleep.
+function waitForApprovalFile(id, {
+  timeoutMs = DEFAULT_WAIT_MS,
+  pollMs = 1000,
+  options = {},
+  onPoll,
+} = {}) {
   return new Promise((resolve) => {
-    const deadline = Date.now() + Math.max(0, timeoutMs);
+    const budgetMs = Number.isFinite(Number(timeoutMs)) ? Math.max(0, Number(timeoutMs)) : DEFAULT_WAIT_MS;
+    const deadline = process.hrtime.bigint() + BigInt(Math.round(budgetMs * 1e6));
     const interval = Math.max(20, Number(pollMs) || 1000);
+    const report = typeof onPoll === 'function' ? onPoll : null;
 
     const check = () => {
       const current = expireStaleApprovals(Date.now(), options).find((a) => a.id === id);
+      if (report) {
+        // A caller's watcher is observability only; it must never break the wait.
+        try { report(current); } catch { /* ignore */ }
+      }
       if (!current) {
         clearInterval(timer);
         return resolve(null);
       }
-      if (current.status !== 'pending' || Date.now() >= deadline) {
+      if (current.status !== 'pending' || process.hrtime.bigint() >= deadline) {
         clearInterval(timer);
         return resolve(current);
       }
