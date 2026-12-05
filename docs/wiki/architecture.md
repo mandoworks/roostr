@@ -40,7 +40,7 @@ Read this before touching a module for the first time. Each line says what the m
 
 - `router.js`: unified empirical router (kind detection, capability-filtered arms).
   DeepSeek models add `dsh` to the arm space by default; opencode stays in it.
-- `tools/capabilities.js`: what each tool can pass, plus a per-model effort table
+- `src/tools/capabilities.js`: what each tool can pass, plus a per-model effort table
   (`deepseek-v4.1-flash` low/high/max, `deepseek-v4-pro` high/max, claude sonnet
   low/medium/high/max). `validateEffort` rejects an unsupported level by name and warns
   when a tool cannot pass effort at all, which is what stops opencode/kilo silently
