@@ -1,6 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { execFile } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -33,6 +34,37 @@ function createRoutine(overrides = {}, options = {}) {
     cwd: '/work/roostr',
     ...overrides,
   }, { dir, now: NOW, ...options });
+}
+
+// Decide an approval from a real second process. The child runs the approvals
+// CLI against the same state dir the waiter polls, and exits only after the
+// decision is durable on disk, so awaiting it is the writer's completion
+// handshake. A file-level env override would outrank the state dir, so those
+// are dropped: the child and the waiter must resolve the same files.
+function decideInAnotherProcess(id, decision = 'denied') {
+  const script = [
+    'const approvals = require(process.argv[1]);',
+    `approvals.main(['decide', process.argv[2], '--decision', '${decision}', '--auth', 'passkey', '--actor', 'pio'])`,
+    '  .then((code) => process.exit(code), () => process.exit(1));',
+  ].join('\n');
+  const env = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (!/^(ROOSTR|CREW_BOARD)_(APPROVALS|DECISIONS|REGISTRY|TOKENS|STATE_DIR)$/.test(key)) {
+      env[key] = value;
+    }
+  }
+  env.ROOSTR_STATE_DIR = dir;
+  return new Promise((resolve, reject) => {
+    execFile(
+      process.execPath,
+      ['-e', script, path.join(__dirname, '..', 'src', 'approvals.js'), id],
+      { env, timeout: 20000 },
+      (err, stdout, stderr) => {
+        if (err) reject(new Error(`child decision failed: ${err.message}\n${stderr}`));
+        else resolve(stdout);
+      }
+    );
+  });
 }
 
 test('defaults: TTL is 24h and created approvals persist 0600 with the full schema', () => {
@@ -198,12 +230,33 @@ test('waitForApproval resolves on an in-process decision and on timeout returns 
 
 test('waitForApprovalFile observes a decision written by another process', async () => {
   const a = createRoutine({ agentId: 'wait-file' });
-  const pending = approvals.waitForApprovalFile(a.id, { timeoutMs: 2000, pollMs: 20, options: { dir } });
-  setTimeout(() => {
-    approvals.decideApproval({ id: a.id, decision: 'denied', authType: 'passkey', actor: 'pio', options: { dir } });
-  }, 40);
+
+  // Readiness handshake: do not write the decision until the cross-process
+  // wait has read the approvals file at least once. That keeps the decision
+  // in flight instead of already on disk, and no sleep decides the outcome.
+  // The budget only bounds a broken wait; a healthy one returns on the first
+  // poll after the write, normally in a few dozen milliseconds.
+  let watch;
+  const firstPoll = new Promise((resolve) => { watch = resolve; });
+  const pending = approvals.waitForApprovalFile(a.id, {
+    timeoutMs: 15000,
+    pollMs: 20,
+    options: { dir },
+    onPoll: watch,
+  });
+
+  const seen = await firstPoll;
+  assert.ok(seen, 'the wait read the approvals file');
+  assert.equal(seen.id, a.id);
+  assert.equal(seen.status, 'pending');
+
+  // The decision is written by a separate node process through the real CLI.
+  const childOut = await decideInAnotherProcess(a.id);
+  assert.match(childOut, /denied by pio/);
+
   const decided = await pending;
   assert.equal(decided.status, 'denied');
+  assert.equal(decided.decidedBy, 'pio');
 
   const b = createRoutine({ agentId: 'wait-file-timeout' });
   const res = await approvals.waitForApprovalFile(b.id, { timeoutMs: 60, pollMs: 20, options: { dir } });
