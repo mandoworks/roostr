@@ -12,6 +12,7 @@ const config = require('./config');
 const crewfile = require('./crewfile');
 const evidence = require('./evidence');
 const router = require('./router');
+const capabilities = require('./tools/capabilities');
 const stateDir = require('./state-dir');
 
 const EFFORT_RANK = { low: 1, medium: 2, high: 3, xhigh: 4, max: 4 };
@@ -278,8 +279,12 @@ function recommend(task, currentEffort = null, currentModel = null, options = {}
     modelWarning = 'configure an available model';
     requiresModelChoice = true;
   }
-  const recommendedTool = settings.tool || (cfg.roles && cfg.roles.worker && cfg.roles.worker.tool) || cfg.defaultTool || null;
-  const toolSource = settings.tool ? 'task-kind' : (cfg.roles && cfg.roles.worker && cfg.roles.worker.tool ? 'role' : 'global');
+  const recommendedToolResolved = settings.tool || (cfg.roles && cfg.roles.worker && cfg.roles.worker.tool) || cfg.defaultTool || null;
+  const harnessTool = capabilities.preferToolForModel(recommendedToolResolved, recommendedModel);
+  const recommendedTool = harnessTool;
+  const toolSource = harnessTool !== recommendedToolResolved
+    ? 'deepseek-harness'
+    : (settings.tool ? 'task-kind' : (cfg.roles && cfg.roles.worker && cfg.roles.worker.tool ? 'role' : 'global'));
   const modelSource = settings.model ? 'task-kind' : (preferredModel ? 'tier' : null);
   const confidence = confidenceFor(samples);
 

@@ -61,6 +61,7 @@ describe('resume commands', () => {
     assert.equal(active.resumeCommand('antigravity', '3f4b7f38-1111-2222-3333-444455556666'), 'agy --conversation 3f4b7f38-1111-2222-3333-444455556666');
     assert.equal(active.resumeCommand('kilo', 'kilo-session-1'), 'kilo --session kilo-session-1');
     assert.equal(active.resumeCommand('t3', 'thread-1'), 't3 thread send thread-1');
+    assert.equal(active.resumeCommand('dsh', 'sess-abc'), 'dsh --profile headless --session-id sess-abc');
   });
 
   it('has no command without a session', () => {

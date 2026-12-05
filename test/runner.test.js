@@ -295,6 +295,218 @@ test('main: help, usage errors, logs, and refresh --json', async () => {
   }
 });
 
+test('buildRunnerCommand(dsh): patch order, add-dir, session resume, no flags', () => {
+  assert.deepEqual(
+    runner.buildRunnerCommand('dsh', { task: 'do it', id: 'w1' }),
+    {
+      bin: 'dsh',
+      args: [
+        '--profile', 'headless',
+        '--patch', runner.dshProvidersPatch({}),
+        '--patch', runner.dshOverlayPath('w1', {}),
+        '--json', '--permission-mode', 'workspace-write', '--approval-policy', 'never',
+        'do it',
+      ],
+    },
+  );
+  // A git common dir is added so commits from a worktree work.
+  assert.deepEqual(
+    runner.buildRunnerCommand('dsh', { task: 't', id: 'w2', gitCommonDir: '/repo/.git' }),
+    {
+      bin: 'dsh',
+      args: [
+        '--profile', 'headless',
+        '--patch', runner.dshProvidersPatch({}),
+        '--patch', runner.dshOverlayPath('w2', {}),
+        '--json', '--permission-mode', 'workspace-write', '--approval-policy', 'never',
+        '--add-dir', '/repo/.git',
+        't',
+      ],
+    },
+  );
+  // Resume adds --session-id just before the task.
+  const resumed = runner.buildRunnerCommand('dsh', { task: 'again', id: 'w3', session: 'sess-9' });
+  assert.deepEqual(resumed.args.slice(-3), ['--session-id', 'sess-9', 'again']);
+  // dsh has no --model/--effort flag even when both are set.
+  const withModel = runner.buildRunnerCommand('dsh', { task: 't', id: 'w4', model: 'explabs/deepseek-v4-pro', effort: 'max' });
+  assert.ok(!withModel.args.includes('--model'));
+  assert.ok(!withModel.args.includes('--effort'));
+});
+
+test('dsh overlay: yaml carries provider, model and effort only', () => {
+  assert.equal(
+    runner.dshOverlayYaml('explabs/deepseek-v4.1-flash', 'high'),
+    '- id: agent-default-model\n  config:\n    provider: explabs\n    model: deepseek-v4.1-flash\n    reasoningEffort: high\n',
+  );
+  // A bare model id keeps the explabs route.
+  assert.match(runner.dshOverlayYaml('deepseek-v4-pro', null), /provider: explabs\n    model: deepseek-v4-pro\n/);
+  assert.ok(!runner.dshOverlayYaml('deepseek-v4-pro', null).includes('reasoningEffort'));
+  // The written file is 0600 and lands under the runs dir.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'roostr-dsh-'));
+  try {
+    const file = runner.writeDshOverlay('w9', 'explabs/deepseek-v4.1-flash', 'low', { dshDir: root });
+    assert.equal(file, path.join(root, 'runs', 'w9.yml'));
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    assert.match(fs.readFileSync(file, 'utf8'), /reasoningEffort: low/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('readDshKey: uses the injected key and never needs the real secrets file', () => {
+  assert.equal(runner.readDshKey({ dshKey: 'sk-test-123' }), 'sk-test-123');
+  assert.equal(runner.dshKeyFile({ dshKeyFile: '/tmp/x/explabs_api_key' }), '/tmp/x/explabs_api_key');
+});
+
+test('parseDshEvents: folds session, usage and final text from NDJSON', () => {
+  const text = [
+    '{"type":"session","sessionId":"sess-abc"}',
+    '{"type":"status","phase":"step_end","usage":{"inputTokens":120,"outputTokens":30,"totalTokens":150}}',
+    '{"type":"tool_call","name":"read"}',
+    '{"type":"status","phase":"step_end","usage":{"inputTokens":10,"outputTokens":5,"totalTokens":15}}',
+    '{"type":"final","sessionId":"sess-abc","reason":{"kind":"completed"},"text":"PONG"}',
+  ].join('\n');
+  const parsed = runner.parseDshEvents(text);
+  assert.equal(parsed.sessionId, 'sess-abc');
+  assert.deepEqual(parsed.usage, { promptTokens: 130, completionTokens: 35, totalTokens: 165 });
+  assert.equal(parsed.finalText, 'PONG');
+  assert.equal(parsed.reason, 'completed');
+  // Noise and partial lines are skipped, and no usage means no usage object.
+  assert.deepEqual(runner.parseDshEvents('not json\n{"type":"final","text":"ok"}\n{'), {
+    sessionId: null, usage: null, finalText: 'ok', reason: null,
+  });
+});
+
+test('spawnHeadless(dsh): writes the overlay, key only in the child env', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'roostr-runner-dsh-'));
+  const state = path.join(root, 'state');
+  fs.mkdirSync(state, { recursive: true });
+  const prev = process.env.ROOSTR_STATE_DIR;
+  process.env.ROOSTR_STATE_DIR = state;
+  let captured = null;
+  try {
+    const fakeSpawn = (bin, args, opts) => {
+      captured = { bin, args, opts };
+      return { pid: 4321, on: () => {}, unref: () => {} };
+    };
+    const r = await runner.spawnHeadless({
+      kind: 'dsh',
+      task: 'Reply PONG',
+      id: 'dsh-run-1',
+      model: 'explabs/deepseek-v4.1-flash',
+      effort: 'low',
+      cwd: root,
+      dshDir: path.join(root, 'dsh'),
+      dshKey: 'sk-injected',
+      gitCommonDir: '/repo/.git',
+      placement: 'ovh',
+    }, { spawn: fakeSpawn, samplePidRssKb: async () => null, execFileSync: () => '/repo/.git\n' });
+    assert.equal(r.error, undefined, r.error);
+    assert.equal(r.id, 'dsh-run-1');
+    // The overlay was written with model + effort and is not in argv.
+    const overlay = fs.readFileSync(path.join(root, 'dsh', 'runs', 'dsh-run-1.yml'), 'utf8');
+    assert.match(overlay, /provider: explabs/);
+    assert.match(overlay, /model: deepseek-v4.1-flash/);
+    assert.match(overlay, /reasoningEffort: low/);
+    // The key is in the child environment only, never in the argv or the log.
+    assert.equal(captured.opts.env.EXPLABS_API_KEY, 'sk-injected');
+    assert.ok(!captured.args.join(' ').includes('sk-injected'));
+    const registryText = fs.readFileSync(path.join(state, 'registry.json'), 'utf8');
+    assert.ok(!registryText.includes('sk-injected'));
+    // The registry row records dsh with the resolved effort.
+    const entry = JSON.parse(registryText).workers.find((w) => w.id === 'dsh-run-1');
+    assert.equal(entry.kind, 'dsh');
+    assert.equal(entry.effort, 'low');
+    assert.equal(entry.effortSupported, true);
+    assert.equal(entry.model, 'explabs/deepseek-v4.1-flash');
+  } finally {
+    if (prev === undefined) delete process.env.ROOSTR_STATE_DIR;
+    else process.env.ROOSTR_STATE_DIR = prev;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('spawnHeadless: opencode effort is recorded null, never the request', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'roostr-runner-oc-'));
+  const state = path.join(root, 'state');
+  fs.mkdirSync(state, { recursive: true });
+  const prev = process.env.ROOSTR_STATE_DIR;
+  process.env.ROOSTR_STATE_DIR = state;
+  try {
+    const fakeSpawn = () => ({ pid: 5555, on: () => {}, unref: () => {} });
+    const r = await runner.spawnHeadless({
+      kind: 'opencode',
+      task: 't',
+      id: 'oc-run-1',
+      model: 'explabs/deepseek-v4.1-flash',
+      effort: 'high',
+      cwd: root,
+      placement: 'ovh',
+    }, { spawn: fakeSpawn, samplePidRssKb: async () => null });
+    assert.equal(r.error, undefined, r.error);
+    const entry = JSON.parse(fs.readFileSync(path.join(state, 'registry.json'), 'utf8'))
+      .workers.find((w) => w.id === 'oc-run-1');
+    assert.equal(entry.effort, null);
+    assert.equal(entry.effortSupported, false);
+  } finally {
+    if (prev === undefined) delete process.env.ROOSTR_STATE_DIR;
+    else process.env.ROOSTR_STATE_DIR = prev;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('spawnHeadless(dsh): refuses an effort the model does not support', async () => {
+  const r = await runner.spawnHeadless({
+    kind: 'dsh',
+    task: 't',
+    id: 'dsh-bad',
+    model: 'explabs/deepseek-v4.1-flash',
+    effort: 'medium',
+    cwd: '/tmp',
+    dshKey: 'sk-x',
+  }, { samplePidRssKb: async () => null });
+  assert.match(r.error, /does not support effort "medium"/);
+});
+
+test('main(dsh): refuses an unsupported effort before spawning', async () => {
+  let err = '';
+  const io = {
+    stdout: { write: () => true },
+    stderr: { write: (s) => { err += s; } },
+  };
+  assert.equal(await runner.main([
+    '--kind', 'dsh', '--model', 'explabs/deepseek-v4.1-flash', '--effort', 'medium', '--task', 't', '--cwd', '/tmp',
+  ], io), 2);
+  assert.match(err, /does not support effort "medium"/);
+});
+
+test('refreshHeadless: folds dsh session and usage from the log onto the row', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'roostr-runner-dsh-refresh-'));
+  const prev = process.env.ROOSTR_STATE_DIR;
+  process.env.ROOSTR_STATE_DIR = root;
+  try {
+    fs.mkdirSync(path.join(root, 'logs'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'logs', 'dsh-1.log'), [
+      '{"type":"session","sessionId":"sess-xyz"}',
+      '{"type":"status","phase":"step_end","usage":{"inputTokens":100,"outputTokens":20,"totalTokens":120}}',
+      '{"type":"final","sessionId":"sess-xyz","reason":{"kind":"completed"},"text":"PONG"}',
+    ].join('\n') + '\n');
+    fs.writeFileSync(path.join(root, 'registry.json'), `${JSON.stringify({
+      workers: [{ id: 'dsh-1', kind: 'dsh', mode: 'headless', state: 'working', pid: 2147483600, rssKb: null }],
+    })}\n`);
+    const result = await runner.refreshHeadless({ processTable: async () => new Map() });
+    assert.equal(result.done, 1);
+    const entry = JSON.parse(fs.readFileSync(path.join(root, 'registry.json'), 'utf8'))
+      .workers.find((w) => w.id === 'dsh-1');
+    assert.equal(entry.session, 'sess-xyz');
+    assert.deepEqual(entry.usage, { promptTokens: 100, completionTokens: 20, totalTokens: 120 });
+  } finally {
+    if (prev === undefined) delete process.env.ROOSTR_STATE_DIR;
+    else process.env.ROOSTR_STATE_DIR = prev;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('refreshHeadless: records stage exit outcome once when worker with runId terminates', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'roostr-runner-exit-'));
   const prev = process.env.ROOSTR_STATE_DIR;

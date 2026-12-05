@@ -45,6 +45,36 @@ test('tasks: a valid list validates and keeps optional fields', () => {
   assert.deepEqual(out.tasks[0].fallbacks, ['model-b']);
 });
 
+test('tasks validate: rejects an effort the model does not support', () => {
+  const bad = tasks.validate({
+    tasks: [{
+      id: 'ds-medium', title: 'x', kind: 'feature', brief: 'b', report: 'r',
+      model: 'explabs/deepseek-v4.1-flash', effort: 'medium',
+    }],
+  });
+  assert.ok(bad.errors.some((e) => /does not support effort "medium"/.test(e)));
+
+  const ok = tasks.validate({
+    tasks: [{
+      id: 'ds-high', title: 'x', kind: 'feature', brief: 'b', report: 'r',
+      model: 'explabs/deepseek-v4.1-flash', effort: 'high',
+    }],
+  });
+  assert.deepEqual(ok.errors, []);
+});
+
+test('tasks validate: a tool that cannot pass effort warns without failing', () => {
+  const out = tasks.validate({
+    tasks: [{
+      id: 'oc-high', title: 'x', kind: 'feature', brief: 'b', report: 'r',
+      tool: 'opencode', model: 'explabs/deepseek-v4.1-flash', effort: 'high',
+    }],
+  });
+  assert.deepEqual(out.errors, []);
+  assert.ok(out.warnings.some((w) => /cannot pass effort/.test(w)));
+});
+
+
 test('tasks: schema, owners and dependsOn aliases are accepted', () => {
   const out = tasks.validate({
     schema: 1,
@@ -237,6 +267,27 @@ test('tasks dispatch survives a naming draw that returns nothing and the board f
     const row = built.rows.find((r) => r.paneId === 't1');
     assert.equal(row.name, 't1');
     assert.equal(row.displayName, 't1');
+  } finally {
+    fs.rmSync(fx.repoDir, { recursive: true, force: true });
+    fs.rmSync(fx.stateDir, { recursive: true, force: true });
+  }
+});
+
+test('tasks dispatch: a pinned opencode records effort null, never the request', async () => {
+  const fx = dispatchFixture(1);
+  try {
+    const h = dispatchDeps(fx, () => 'mateo');
+    const doc = JSON.parse(fs.readFileSync(fx.taskFile, 'utf8'));
+    doc.tasks[0].tool = 'opencode';
+    doc.tasks[0].effort = 'high';
+    doc.tasks[0].model = 'explabs/deepseek-v4.1-flash';
+    delete doc.approval;
+    fs.writeFileSync(fx.taskFile, JSON.stringify(doc, null, 2));
+    const code = await tasks.dispatch(['--file', fx.taskFile, '--owner', 'jefa-c', '--force'], h.deps);
+    assert.equal(code, 0, h.err());
+    assert.equal(h.captured[0].kind, 'opencode');
+    assert.equal(h.captured[0].effort, null);
+    assert.match(h.err(), /cannot pass effort/);
   } finally {
     fs.rmSync(fx.repoDir, { recursive: true, force: true });
     fs.rmSync(fx.stateDir, { recursive: true, force: true });

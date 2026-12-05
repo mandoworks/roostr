@@ -16,7 +16,7 @@ const backup = require('./backup');
 const sessions = require('./sessions');
 
 const USAGE = 'usage: roostr respawn [--workspace <id|label|here>] [--yes] [--json] [--force] [--keep-old] [--reopen-board] [--layout even|saved|columns|rows]';
-const HAS_RESUME = new Set(['claude', 'opencode', 'kilo', 'agy', 'antigravity']);
+const HAS_RESUME = new Set(['claude', 'opencode', 'kilo', 'agy', 'antigravity', 'dsh']);
 
 function parseArgs(argv) {
   const o = { workspace: null, yes: false, json: false, force: false, keepOld: false, reopenBoard: false, layout: 'saved', help: false };
