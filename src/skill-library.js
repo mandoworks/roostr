@@ -16,6 +16,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
 const stateDirHelper = require('./state-dir');
+const state = require('./state');
 const log = require('./log');
 const managed = require('./managed-library');
 
@@ -39,6 +40,8 @@ const TASK_FILE = path.join('docs', 'orchestration', 'tasks.json');
 
 const USAGE = [
   'usage: roostr skills import <path|https-url> [subdir] [--actor <name>] [--max-bytes <n>] [--replace] [--json]',
+  '       roostr skills sync <dir> [--trust] [--replace] [--actor <name>] [--json]',
+  '       roostr skills sync --from-repo <dir> [--actor <name>] [--json]',
   '       roostr skills queue [--json]',
   '       roostr skills verify <name> <hash> [--note <text>] [--actor <name>] [--json]',
   '       roostr skills verify --all <name...> [--note <text>] [--actor <name>] [--json]',
@@ -68,7 +71,7 @@ function createLibrary(options = {}) {
       : stateDirHelper.resolvePath(COMPLIANCE_FILE, ['ROOSTR_SKILLS_COMPLIANCE']);
   }
 
-  function refreshChecks(name, bytes, front, source, maxBytes = MAX_BYTES) {
+  function refreshChecks(name, bytes, front, source, maxBytes = HARD_MAX_BYTES) {
     return [
       { id: 'front-matter', ok: Boolean(front && front.name && front.description), detail: front ? 'name and description parsed' : 'missing or incomplete front matter' },
       { id: 'name', ok: Boolean(name && NAME_RE.test(name)), detail: name || 'name missing' },
@@ -98,6 +101,7 @@ function createLibrary(options = {}) {
     rootDirName: SKILLS_DIR,
     rootEnv: ['ROOSTR_SKILLS_DIR'],
     itemsKey: 'skills',
+    defaultMaxBytes: HARD_MAX_BYTES,
     noun: 'skill',
     entryFile: 'SKILL.md',
     tmpPrefix: 'roostr-skill-',
@@ -106,7 +110,7 @@ function createLibrary(options = {}) {
       const { bytes, front } = readFront(tree.root);
       if (!front) throw fail('SKILL.md must start with a --- front matter block with name and description');
       const name = text(front.name, 80);
-      const checks = refreshChecks(name, bytes.length, front, meta.source, meta.maxBytes || MAX_BYTES);
+      const checks = refreshChecks(name, bytes.length, front, meta.source, meta.maxBytes || HARD_MAX_BYTES);
       return { name, bytes, checks, entryFile: 'SKILL.md' };
     },
     seed(doc, { stageImport, applyImport }) {
@@ -360,17 +364,20 @@ function createLibrary(options = {}) {
     if (latest && latest.state === 'unverified' && !opts.allowUnverified) {
       throw fail(`skill ${name} has an unverified revision; verify it or attach with the unverified override`);
     }
-    const { file, raw } = readTasks();
-    const task = raw.tasks.find((t) => t && t.id === text(taskId, 120));
-    if (!task) throw fail(`unknown task: ${taskId}`, 404);
-    const skills = Array.isArray(task.skills) ? task.skills.slice() : [];
-    if (!skills.includes(skill.name)) {
-      if (skills.length >= 3) throw fail('a task accepts at most 3 skills');
-      skills.push(skill.name);
-    }
-    task.skills = skills;
-    fs.writeFileSync(file, JSON.stringify(raw, null, 2) + '\n', 'utf8');
-    return { taskId: task.id, skills, state: skill.state };
+    const { file } = readTasks();
+    let result = null;
+    state.updateTaskFile(file, (raw) => {
+      const task = (raw.tasks || []).find((t) => t && t.id === text(taskId, 120));
+      if (!task) throw fail(`unknown task: ${taskId}`, 404);
+      const skills = Array.isArray(task.skills) ? task.skills.slice() : [];
+      if (!skills.includes(skill.name)) {
+        if (skills.length >= 3) throw fail('a task accepts at most 3 skills');
+        skills.push(skill.name);
+      }
+      task.skills = skills;
+      result = { taskId: task.id, skills, state: skill.state };
+    });
+    return result;
   }
 
   function dryRun(taskId) {
@@ -431,13 +438,15 @@ function pair(args) {
   const positional = [];
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
-    if (arg === '--note' || arg === '--actor' || arg === '--subdir' || arg === '--max-bytes') {
+    if (arg === '--note' || arg === '--actor' || arg === '--subdir' || arg === '--max-bytes' || arg === '--from-repo') {
       flags[arg.slice(2)] = args[i + 1] === undefined ? '' : args[i + 1];
       i += 1;
     } else if (arg === '--json') {
       flags.json = true;
     } else if (arg === '--replace') {
       flags.replace = true;
+    } else if (arg === '--trust') {
+      flags.trust = true;
     } else if (!arg.startsWith('-')) {
       positional.push(arg);
     }
@@ -466,6 +475,160 @@ function printQueue(items, stdout) {
   }
 }
 
+// Import every skill under one directory, the single-source-of-truth flow: the
+// skills repo is edited, and this copies each changed skill into the library.
+// A skill whose bytes did not change is left alone; one that fails a check (too
+// big, a broken link) is reported and the rest still import. With --trust each
+// skill's own path is a trusted source, so its revisions start verified.
+async function importDir(root, flags, { lib, actor }) {
+  const entries = fs.readdirSync(root, { withFileTypes: true });
+  const out = { imported: [], unchanged: [], skipped: [], failed: [] };
+  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    if (entry.name.startsWith('.')) continue;
+    const skillDir = path.join(root, entry.name);
+    let isDir = false;
+    try {
+      isDir = fs.statSync(skillDir).isDirectory();
+    } catch {
+      out.skipped.push({ name: entry.name, reason: 'broken link' });
+      continue;
+    }
+    if (!isDir) continue;
+    if (!fs.existsSync(path.join(skillDir, 'SKILL.md'))) {
+      out.skipped.push({ name: entry.name, reason: 'no SKILL.md' });
+      continue;
+    }
+    try {
+      if (flags.trust) lib.trust(skillDir);
+      const res = await lib.importSkill(skillDir, { actor, replace: Boolean(flags.replace) });
+      const row = {
+        name: res.skill.name, hash: res.revision.hash.slice(0, 10), state: res.revision.state || res.skill.state,
+      };
+      if (!res.existing && typeof lib.diff === 'function') {
+        try { Object.assign(row, diffStat(lib.diff(res.skill.name, res.revision.hash))); } catch {}
+      }
+      (res.existing ? out.unchanged : out.imported).push(row);
+    } catch (e) {
+      out.failed.push({ name: entry.name, error: e.message });
+    }
+  }
+  return out;
+}
+
+// A unified diff is enough for a per-skill stat: the header lines are skipped
+// and the remaining +/- lines are counted.
+function diffStat(diffText) {
+  let added = 0;
+  let removed = 0;
+  for (const line of String(diffText || '').split('\n')) {
+    if (!line || line.startsWith('+++') || line.startsWith('---')) continue;
+    if (line.startsWith('+')) added += 1;
+    else if (line.startsWith('-')) removed += 1;
+  }
+  return { added, removed };
+}
+
+async function syncDir(dir, flags, { stdout, stderr, lib }) {
+  if (!dir) {
+    stderr.write('roostr skills sync: needs a directory\n');
+    return 2;
+  }
+  const root = path.resolve(dir);
+  let out;
+  try {
+    out = await importDir(root, flags, { lib, actor: flags.actor || 'cli' });
+  } catch (e) {
+    stderr.write(`roostr skills sync: ${e.message}\n`);
+    return 1;
+  }
+  if (flags.json) {
+    stdout.write(JSON.stringify(out, null, 2) + '\n');
+  } else {
+    for (const r of out.imported) stdout.write(`imported ${r.name} ${r.hash} ${r.state}\n`);
+    for (const r of out.failed) stderr.write(`failed ${r.name}: ${r.error}\n`);
+    for (const r of out.skipped) stderr.write(`skipped ${r.name}: ${r.reason}\n`);
+    stdout.write(`${out.imported.length} imported, ${out.unchanged.length} unchanged, ${out.failed.length} failed, ${out.skipped.length} skipped\n`);
+  }
+  return out.failed.length ? 1 : 0;
+}
+
+// The one command: sync the skills repo into the library with trust, refresh
+// the shipped copies, rebuild the index, and report the per-skill diff stat
+// plus who reviewed each new revision. A failure in one step still runs the
+// rest so a broken skill never hides the shipped-copy or index state.
+async function syncFromRepo(dir, flags, { stdout, stderr, lib, shippedDir }) {
+  if (!dir) {
+    stderr.write('roostr skills sync --from-repo: needs the skills repo path\n');
+    return 2;
+  }
+  const root = path.resolve(dir);
+  const actor = flags.actor || 'cli';
+  let out;
+  try {
+    out = await importDir(root, { ...flags, trust: true }, { lib, actor });
+  } catch (e) {
+    stderr.write(`roostr skills sync: ${e.message}\n`);
+    return 1;
+  }
+
+  const shipped = syncShippedCopies(root, shippedDir);
+
+  let index = { skills: 0, generatedAt: '' };
+  try {
+    const skillsIndex = require('./skills-index');
+    const built = skillsIndex.buildIndex();
+    const doc = skillsIndex.writeIndex(built);
+    index = { skills: doc.skills.length, generatedAt: doc.generatedAt, roots: built.roots };
+  } catch (e) {
+    stderr.write(`roostr skills sync: could not write index: ${e.message}\n`);
+  }
+
+  const report = {
+    mode: 'from-repo',
+    repo: root,
+    actor,
+    imported: out.imported,
+    unchanged: out.unchanged.map((r) => r.name),
+    skipped: out.skipped,
+    failed: out.failed,
+    shipped,
+    index,
+  };
+  if (flags.json) {
+    stdout.write(JSON.stringify(report, null, 2) + '\n');
+  } else {
+    stdout.write(`synced from ${root} as ${actor}\n`);
+    for (const r of out.imported) {
+      stdout.write(`  + ${r.name} ${r.hash} +${r.added || 0} -${r.removed || 0}\n`);
+    }
+    for (const r of out.unchanged) stdout.write(`  = ${r.name}\n`);
+    for (const r of out.failed) stderr.write(`failed ${r.name}: ${r.error}\n`);
+    for (const r of out.skipped) stderr.write(`skipped ${r.name}: ${r.reason}\n`);
+    stdout.write(`shipped: ${shipped.synced.length ? `synced ${shipped.synced.join(', ')}` : 'in sync'}\n`);
+    if (shipped.missing.length) stderr.write(`not in the skills repo: ${shipped.missing.join(', ')}\n`);
+    stdout.write(`indexed ${index.skills} skill(s)\n`);
+    stdout.write(`${out.imported.length} imported, ${out.unchanged.length} unchanged, ${out.failed.length} failed, ${out.skipped.length} skipped\n`);
+  }
+  return out.failed.length || shipped.missing.length || !shipped.inSync ? 1 : 0;
+}
+
+// Copy the repo text into ./skills, then read it back so the report says what
+// really changed. The check never writes, so a repo-less machine is untouched.
+function syncShippedCopies(repo, shippedDir) {
+  const sync = require('../scripts/sync-shipped-skills');
+  const shipped = shippedDir || sync.defaultShipped();
+  const before = sync.inspect(repo, { shipped });
+  const sink = { write: () => {} };
+  sync.run(repo, { shipped, out: sink });
+  const after = sync.inspect(repo, { shipped });
+  return {
+    synced: before.differing,
+    drift: after.differing,
+    missing: after.missing,
+    inSync: after.differing.length === 0,
+  };
+}
+
 function main(argv = [], deps = {}) {
   const stdout = deps.stdout || process.stdout;
   const stderr = deps.stderr || process.stderr;
@@ -476,9 +639,21 @@ function main(argv = [], deps = {}) {
     return 0;
   }
   const { flags, positional } = pair(argv.slice(1));
+  // Marking content as reviewed or trusted is a human act. A guardrail, not a
+  // sandbox: see docs/wiki/approvals.md.
+  if ((sub === 'verify' || sub === 'trust' || (sub === 'sync' && (flags.trust || flags['from-repo'] !== undefined))) && (deps.env || process.env).ROOSTR_WORKER) {
+    stderr.write(`roostr skills ${sub}: refused inside a worker (ROOSTR_WORKER is set); a person must run it\n`);
+    return 4;
+  }
   if (sub === 'index') return require('./skills-index').main(argv, deps);
   if (sub === 'recommend') return require('./skills-index').main(argv, deps);
   if (sub === 'lint') return require('./skills-index').main(argv, deps);
+  if (sub === 'sync') {
+    if (flags['from-repo'] !== undefined) {
+      return syncFromRepo(flags['from-repo'] || positional[0], flags, { stdout, stderr, lib, shippedDir: deps.shippedDir });
+    }
+    return syncDir(positional[0], flags, { stdout, stderr, lib });
+  }
   try {
     if (sub === 'import') {
       const value = lib.importSkill(positional[0], {

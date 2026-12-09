@@ -1,17 +1,20 @@
 'use strict';
 // Deterministic skill recommendation. Tag hits outrank description hits, a
 // matching task kind counts like a tag, and a skill over its allowed byte
-// budget is penalised by 1 point per extra 2 KB. The budget defaults to 8 KB
-// and can be raised at import time with --max-bytes. No model call, so the
-// same input always ranks the same way.
+// budget is penalised by 1 point per extra 2 KB. The per-skill budget is the
+// 64 KB hard cap unless an import set a lower one. No skill is dropped for its
+// size: a total byte cap applies only when the caller or config sets one. No
+// model call, so the same input always ranks the same way.
 
 const skillsIndex = require('./skills-index');
 const config = require('./config');
 const evidence = require('./evidence');
+const memory = require('./memory');
 const skillLibrary = require('./skill-library');
 
 const SKILLS_MAX = 5;
-const DEFAULT_BYTE_BUDGET = 16384;
+const MIN_SCORE = 3;
+const DEFAULT_BYTE_BUDGET = Infinity; // no total cap unless one is configured
 const LIFT_MIN_RUNS = 5;
 const LIFT_WEIGHT = 10;
 
@@ -21,15 +24,23 @@ const STOPWORDS = new Set([
   'has', 'have', 'will', 'when', 'then', 'than', 'over', 'under', 'also', 'one', 'two', 'per',
   'task', 'tasks', 'work', 'worktree', 'repo', 'report', 'brief', 'path', 'paths', 'file', 'files',
 ]);
-const BYTE_LIMIT = 8 * 1024;
-const USAGE = 'usage: roostr skills recommend --task "<text>" --kind <kind> [--json]';
+const BYTE_LIMIT = 64 * 1024;
+const USAGE = 'usage: roostr skills recommend --task "<text>" --kind <kind> [--project <name>] [--owns <p1,p2>] [--json]';
+
+// A word and its plain inflections match each other: deploy, deploys, deployed
+// and deploying share one stem. Only long words are cut, so short ones such as
+// "css" or "bus" stay whole.
+function stem(word) {
+  if (word.length < 6) return word;
+  return word.replace(/(ing|ed|es|s)$/, '');
+}
 
 function tokens(value) {
   const out = new Set();
   for (const m of String(value || '').toLowerCase().matchAll(/[a-z0-9][a-z0-9+#.-]{1,}/g)) {
     const word = m[0].replace(/[.]+$/, '');
     if (word.length < 3 || STOPWORDS.has(word)) continue;
-    out.add(word);
+    out.add(stem(word));
   }
   return out;
 }
@@ -57,6 +68,33 @@ function matchesPath(filePath, pattern) {
   }
   if (p.endsWith('/')) return f.startsWith(p);
   return f === p || f.startsWith(`${p}/`);
+}
+
+function resolveProject(options = {}) {
+  if (typeof options.project === 'string') return options.project.trim();
+  if (options.project === null) return '';
+  if (typeof options.repo === 'string') return options.repo.trim();
+  if (options.repo === null) return '';
+  const dir = options.cwd || process.cwd();
+  try {
+    return memory.repoName(dir) || '';
+  } catch {
+    return '';
+  }
+}
+
+// Unscoped skills (no projects and no paths) stay global. A scoped skill is
+// eligible only when the repo name matches `projects` or an `owns` path matches
+// `paths`.
+function skillMatchesScope(skill, { project = '', owns = [] } = {}) {
+  const skillProjects = Array.isArray(skill.projects) ? skill.projects.filter(Boolean) : [];
+  const skillPaths = Array.isArray(skill.paths) ? skill.paths.filter(Boolean) : [];
+  if (skillProjects.length === 0 && skillPaths.length === 0) return true;
+  const targetProject = String(project || '').trim().toLowerCase();
+  const projectMatch = Boolean(targetProject)
+    && skillProjects.some((p) => String(p).trim().toLowerCase() === targetProject);
+  const pathMatch = owns.some((own) => skillPaths.some((pat) => matchesPath(own, pat)));
+  return projectMatch || pathMatch;
 }
 
 function scoreSkill(skill, taskTokens, kindToken, owns = []) {
@@ -121,7 +159,7 @@ function computeSkillLift(skillName, kind, evidenceRows, runSkillMap) {
     const rowSkills = Array.isArray(row.skills)
       ? row.skills
       : (row.runId && runSkillMap.has(row.runId) ? [...runSkillMap.get(row.runId)] : []);
-    const hasSkill = rowSkills.includes(skillName);
+    const hasSkill = rowSkills.some((s) => (typeof s === 'string' ? s === skillName : Boolean(s && s.name === skillName)));
     const passed = evidence.isFirstTryPass(row);
     if (hasSkill) {
       loadedTotal += 1;
@@ -151,6 +189,9 @@ function recommend(task, kind, options = {}) {
       ? cfg.skills.maxBytes
       : DEFAULT_BYTE_BUDGET);
   const owns = Array.isArray(options.owns) ? options.owns : (options.owns ? [options.owns] : []);
+  const project = resolveProject(options);
+  const minScore = Number.isFinite(options.minScore) && options.minScore >= 0 ? options.minScore : MIN_SCORE;
+  const explicit = new Set(Array.isArray(options.explicit) ? options.explicit : []);
   const kindToken = tokens(kind).values().next().value || '';
   const taskTokens = tokens(task);
   let evidenceRows = options.evidenceRows;
@@ -172,8 +213,10 @@ function recommend(task, kind, options = {}) {
   const runSkillMap = buildRunSkillMap(complianceEntries);
   const scored = [];
   for (const skill of index.skills) {
+    const isExplicit = explicit.has(skill.name);
+    if (!isExplicit && !skillMatchesScope(skill, { project, owns })) continue;
     const { score: baseScore, reasons } = scoreSkill(skill, taskTokens, kindToken, owns);
-    if (baseScore <= 0) continue;
+    if (!isExplicit && baseScore < minScore) continue;
     let score = baseScore;
     const liftInfo = computeSkillLift(skill.name, kind, evidenceRows, runSkillMap);
     if (liftInfo) {
@@ -181,6 +224,8 @@ function recommend(task, kind, options = {}) {
       const pct = Math.round(liftInfo.lift * 100);
       reasons.push(`lift:${pct >= 0 ? '+' : ''}${pct}%(n=${liftInfo.n})`);
     }
+    if (!isExplicit && score < minScore) continue;
+    if (isExplicit && !reasons.length) reasons.push('explicit');
     scored.push({
       name: skill.name,
       hash: skill.hash || null,
@@ -216,6 +261,9 @@ function main(argv = [], deps = {}) {
   }
   const task = flagValue(argv, '--task');
   const kind = flagValue(argv, '--kind');
+  const project = flagValue(argv, '--project') ?? flagValue(argv, '--repo');
+  const ownsRaw = flagValue(argv, '--owns');
+  const owns = ownsRaw ? ownsRaw.split(',').map((s) => s.trim()).filter(Boolean) : [];
   if (!task) {
     stderr.write(`roostr skills recommend: --task is required\n${USAGE}\n`);
     return 2;
@@ -224,7 +272,10 @@ function main(argv = [], deps = {}) {
     stderr.write(`roostr skills recommend: --kind is required\n${USAGE}\n`);
     return 2;
   }
-  const picks = recommend(task, kind);
+  const recOpts = {};
+  if (project !== null) recOpts.project = project;
+  if (owns.length) recOpts.owns = owns;
+  const picks = recommend(task, kind, recOpts);
   if (argv.includes('--json')) {
     stdout.write(JSON.stringify({ task, kind, skills: picks }, null, 2) + '\n');
   } else if (!picks.length) {
@@ -235,4 +286,4 @@ function main(argv = [], deps = {}) {
   return 0;
 }
 
-module.exports = { STOPWORDS, BYTE_LIMIT, SKILLS_MAX, DEFAULT_BYTE_BUDGET, USAGE, tokens, recommend, main };
+module.exports = { STOPWORDS, BYTE_LIMIT, SKILLS_MAX, MIN_SCORE, DEFAULT_BYTE_BUDGET, USAGE, tokens, resolveProject, skillMatchesScope, recommend, main };

@@ -123,10 +123,18 @@ test('http URLs and ssh remotes are rejected', () => {
   assert.throws(() => lib.parseImportSpec('git@example.com:x/y.git'), /https/);
 });
 
-test('a SKILL.md over 8 KB is rejected', async () => {
+test('a SKILL.md over 8 KB imports without a flag', async () => {
   const { lib } = makeLibrary('size');
   const source = writeSkill(path.join(root, 'src-size'), 'big-skill', { body: 'x'.repeat(9000) });
-  await assert.rejects(() => lib.importSkill(source), /over the 8192 byte limit/);
+  const out = await lib.importSkill(source);
+  assert.ok(out.revision.bytes > 8192);
+  assert.equal(out.revision.maxBytes, 65536);
+});
+
+test('a SKILL.md over the 64 KB hard cap is rejected', async () => {
+  const { lib } = makeLibrary('size-hard');
+  const source = writeSkill(path.join(root, 'src-size-hard'), 'huge-skill', { body: 'x'.repeat(70000) });
+  await assert.rejects(() => lib.importSkill(source), /over the 65536 byte limit/);
   assert.equal(lib.queue().length, 0);
 });
 
@@ -303,6 +311,14 @@ test('attach respects the three skill cap and the library state', async () => {
   assert.throws(() => lib.attach('d-four', 'task-b'), /at most 3/);
   const out = lib.attach('d-four', 'task-x');
   assert.deepEqual(out.skills, ['d-four']);
+  // The task file is written only through its lock: a held lock stops attach.
+  const lock = `${process.env.ROOSTR_TASKS_FILE}.lock`;
+  fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: Date.now() }));
+  try {
+    assert.throws(() => lib.attach('a-one', 'task-x'), /timed out waiting for lock/);
+  } finally {
+    fs.rmSync(lock, { force: true });
+  }
 });
 
 test('a changed supporting file is a new unverified revision', async () => {

@@ -651,6 +651,10 @@ function execJson(bin, args, timeout) {
 function sessionBin(kind, options = {}) {
   if (options.bin) return options.bin;
   const k = String(kind || 'opencode').toLowerCase();
+  // dsh is DeepSeek Harness: it keeps no opencode store and has no
+  // `session list`, so it reports an empty list instead of borrowing opencode's
+  // binary (or, worse, its db) and echoing that history under the wrong kind.
+  if (k === 'dsh') return null;
   if (k === 'kilo') return process.env.ROOSTR_KILO_BIN || 'kilo';
   return options.opencodeBin || process.env.ROOSTR_OPENCODE_BIN || process.env.CREW_BOARD_OPENCODE_BIN || 'opencode';
 }
@@ -704,6 +708,7 @@ async function sessionList(kind, options = {}) {
     return items;
   }
   const bin = sessionBin(k, options);
+  if (!bin) return [];
   const dbPath = k === 'opencode' ? opencodeDbPath(options) : '';
   const key = dbPath ? `${k}:${bin}:${dbPath}` : `${k}:${bin}`;
   const hit = sessionListCache.get(key);

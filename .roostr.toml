@@ -1,0 +1,3 @@
+# Dispatch links these from the main checkout into each task worktree.
+[worktree]
+symlink = ["dashboard/node_modules"]

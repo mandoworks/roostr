@@ -1452,18 +1452,18 @@ function loadPlanTasks(planDir, cfg, crew = null) {
 
 
 function saveTaskOverride(tasksFile, taskId, patch) {
-  const raw = tasks.load(tasksFile);
-  if (!raw || !Array.isArray(raw.tasks)) throw new Error('invalid tasks.json');
-  const item = raw.tasks.find((t) => t && t.id === taskId);
-  if (!item) throw new Error(`task "${taskId}" not found`);
-  for (const [k, v] of Object.entries(patch)) {
-    if (v === '' || v === null || v === undefined || (Array.isArray(v) && v.length === 0)) {
-      delete item[k];
-    } else {
-      item[k] = v;
+  state.updateTaskFile(tasksFile, (raw) => {
+    if (!raw || !Array.isArray(raw.tasks)) throw new Error('invalid tasks.json');
+    const item = raw.tasks.find((t) => t && t.id === taskId);
+    if (!item) throw new Error(`task "${taskId}" not found`);
+    for (const [k, v] of Object.entries(patch)) {
+      if (v === '' || v === null || v === undefined || (Array.isArray(v) && v.length === 0)) {
+        delete item[k];
+      } else {
+        item[k] = v;
+      }
     }
-  }
-  fs.writeFileSync(tasksFile, JSON.stringify(raw, null, 2) + '\n', 'utf8');
+  });
 }
 
 
@@ -1522,17 +1522,17 @@ function orchestrateState(model, cfg, warnings = [], initialTab = 'tasks', prefe
 function daemonLines(st, model, cfg, planDir, width) {
   const lines = [`${bold(C.title('daemon'))}  ${C.dim('event-driven · zero tokens · read only')}`, ''];
   const loaded = loadPlanTasks(planDir, cfg);
-  const counts = { working: 0, pending: 0, done: 0, blocked: 0 };
+  const counts = { working: 0, pending: 0, review: 0, done: 0, blocked: 0 };
   for (const r of loaded.rows) if (counts[r.status] !== undefined) counts[r.status]++;
   const planName = loaded.hasTasksFile ? 'tasks.json' : (loaded.hasPlanFile ? 'orchestration-plan.md' : 'no plan file yet');
-  lines.push(`  ${bold(C.accent('PLAN'))}  ${C.text(planName)} ${C.dim(`· ${loaded.rows.length} tasks: ${counts.working} working, ${counts.pending} pending, ${counts.done} done${counts.blocked ? `, ${counts.blocked} blocked` : ''}`)}`);
+  lines.push(`  ${bold(C.accent('PLAN'))}  ${C.text(planName)} ${C.dim(`· ${loaded.rows.length} tasks: ${counts.working} working, ${counts.pending} pending, ${counts.review ? `${counts.review} review, ` : ''}${counts.done} done${counts.blocked ? `, ${counts.blocked} blocked` : ''}`)}`);
   if (loaded.errors.length) {
     for (const e of loaded.errors) lines.push(C.red(ui.clean(`  tasks.json: ${e}`)));
   } else if (!loaded.rows.length) {
     lines.push(C.dim('  no tasks to show; the Head Honcho writes docs/orchestration/tasks.json'));
   } else {
     for (const r of loaded.rows.slice(0, Math.max(3, Math.min(12, Math.floor((width - 20) / 6))))) {
-      const mark = r.status === 'done' ? C.green('✓') : r.status === 'working' ? C.cyan('●') : r.status === 'blocked' ? C.red('◼') : C.dim('○');
+      const mark = r.status === 'done' ? C.green('✓') : r.status === 'working' ? C.cyan('●') : r.status === 'blocked' ? C.red('◼') : r.status === 'review' ? C.amber('◆') : C.dim('○');
       lines.push(`  ${mark} ${C.dim(ui.padEnd(String(r.id || '?'), 12))} ${C.dim(ui.padEnd(String(r.kind || '?'), 9))} ${C.text(ui.truncate(ui.clean(r.title || ''), Math.max(12, width - 34)))}`);
     }
   }
@@ -2199,10 +2199,11 @@ function orchestrateLines(stOrModel, modelOrWidth, widthOrSt = 100, hits = null,
   const counts = {
     working: loaded.rows.filter((r) => r.status === 'working').length,
     pending: loaded.rows.filter((r) => r.status === 'pending').length,
+    review: loaded.rows.filter((r) => r.status === 'review').length,
     done: loaded.rows.filter((r) => r.status === 'done').length,
   };
   const planStatus = loaded.hasTasksFile
-    ? `${C.green('tasks.json')} ${C.text(`(${loaded.rows.length} tasks: ${counts.working} working, ${counts.pending} pending, ${counts.done} done)`)}`
+    ? `${C.green('tasks.json')} ${C.text(`(${loaded.rows.length} tasks: ${counts.working} working, ${counts.pending} pending, ${counts.review ? `${counts.review} review, ` : ''}${counts.done} done)`)}`
     : (loaded.hasPlanFile ? `${C.amber('orchestration-plan.md')} ${C.dim('(no tasks.json yet)')}` : C.dim('no plan file yet'));
   const repoIdx = st.planDirs && st.planDirs.length > 1 ? ` (${st.planIndex + 1}/${st.planDirs.length})` : '';
   lines.push(field('active plan', `${C.text(shortDir(planDir))}${C.dim(repoIdx)} · ${planStatus}   ${C.dim('p cycle repo · s summary')}`));
@@ -3273,7 +3274,11 @@ function preflightFor(st, opts, deps = {}) {
 // fails in the drawer instead of leaving a healthy-looking row.
 async function spawnLaunch(st, deps = {}) {
   const kind = st.tool || 'opencode';
+  const ledgerMod = deps.ledger || ledger;
+  const runId = typeof ledgerMod.newRunId === 'function' ? ledgerMod.newRunId() : ledger.newRunId();
+  const at = new Date().toISOString();
   const opts = {
+    runId,
     kind,
     task: st.task,
     model: st.model || null,
@@ -3306,9 +3311,35 @@ async function spawnLaunch(st, deps = {}) {
     st.status = `launch failed: ${(result && result.error) || 'unknown error'}`;
     return { ok: false, error: st.status };
   }
-  st.launched = { id: result.id, pid: result.pid };
-  st.status = `launched ${result.id}`;
-  return { ok: true, result };
+  // The worker is already running: report a lost row without failing the launch.
+  let rowError = null;
+  try {
+    const record = ledgerMod && (ledgerMod.recordSpawn || ledgerMod.spawn);
+    if (typeof record !== 'function') throw new Error('ledger unavailable');
+    record({
+      runId,
+      at,
+      paneId: result.id,
+      // The ledger never stores a prompt: the id names the row, and the text
+      // is only classified.
+      task: result.id,
+      describe: st.task,
+      role: 'worker',
+      kind: st.kind || null,
+      tool: kind,
+      model: opts.model,
+      effort: opts.effort,
+      t3Options: opts.t3Options,
+    }, deps.ledgerFile);
+  } catch (e) {
+    rowError = e && e.message ? e.message : String(e);
+    (deps.stderr || process.stderr).write(`roostr board: spawn row not written for ${result.id}: ${rowError}\n`);
+  }
+  st.launched = { id: result.id, pid: result.pid, runId };
+  st.status = rowError
+    ? `launched ${result.id} (spawn row not written: ${rowError})`
+    : `launched ${result.id}`;
+  return { ok: true, result, runId };
 }
 
 

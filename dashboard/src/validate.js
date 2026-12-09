@@ -47,7 +47,17 @@ const ALLOWLIST_AGENT_KINDS = new Set([
 
 const MODEL_RE = /^[A-Za-z0-9._:/-]+$/;
 const MAX_MODEL_LENGTH = 80;
-const ALLOWLIST_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh']);
+let config = null;
+try {
+  config = require('../../src/config');
+} catch {
+  config = null;
+}
+const ALLOWLIST_EFFORTS = new Set(
+  config && Array.isArray(config.EFFORTS)
+    ? config.EFFORTS
+    : ['low', 'medium', 'high', 'xhigh', 'max']
+);
 const SESSION_ID_RE = /^[A-Za-z0-9_:-]{1,128}$/;
 const ALLOWLIST_SPLIT_DIRECTIONS = new Set(['right', 'down']);
 const MUSE_SLUG_RE = /^[a-z0-9-]{1,32}$/;

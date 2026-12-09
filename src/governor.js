@@ -13,6 +13,10 @@ const DEFAULT_CONFIG = {
   macMaxLivePanes: 3,
   swapThresholdPct: 80,
   idleReapMinutes: 30,
+  // Host capacity gate for every local spawn: refuse when free RAM is below
+  // minAvailableMb, or when the 1-minute load is at maxLoadPerCpu per CPU.
+  minAvailableMb: 1024,
+  maxLoadPerCpu: 4,
 };
 
 // Pane agents that are infrastructure, never reap candidates.
@@ -26,6 +30,47 @@ const USAGE = [
 
 function resolveConfig(config) {
   return { ...DEFAULT_CONFIG, ...(config && typeof config === 'object' ? config : {}) };
+}
+
+// Defaults, then the `governor` block of ~/.roostr/config.json. A config that
+// cannot be read leaves the defaults.
+function configured() {
+  try {
+    return resolveConfig(require('./config').loadConfig().config.governor);
+  } catch {
+    return resolveConfig();
+  }
+}
+
+// True when the operator turned the capacity gate off for this process.
+function capacityGateOff(env = process.env) {
+  const v = String((env && env.ROOSTR_GOVERNOR) || '').trim().toLowerCase();
+  return v === 'off' || v === '0' || v === 'false';
+}
+
+// Decide whether this host can take one more local worker. `sample` is a
+// ram.hostCapacity() result; unknown numbers never refuse. The reason names the
+// number and the limit so the caller can say what to wait for.
+function checkCapacity(input = {}) {
+  if (input.ignore === true || capacityGateOff(input.env)) return { allowed: true, reason: null };
+  const config = resolveConfig(input.config || configured());
+  const sample = input.sample || require('./ram').hostCapacity();
+  if (typeof sample.swapUsedPct === 'number' && sample.swapUsedPct >= config.swapThresholdPct) {
+    return { allowed: false, reason: `swap ${sample.swapUsedPct}% used (limit ${config.swapThresholdPct}%)`, fallback: 'wait' };
+  }
+  if (typeof sample.availableKb === 'number' && sample.availableKb < config.minAvailableMb * 1024) {
+    const mb = Math.round(sample.availableKb / 1024);
+    return { allowed: false, reason: `${mb} MB RAM available (need ${config.minAvailableMb} MB)`, fallback: 'wait' };
+  }
+  if (typeof sample.load1 === 'number' && typeof sample.cpus === 'number' && sample.cpus > 0
+    && sample.load1 >= sample.cpus * config.maxLoadPerCpu) {
+    return {
+      allowed: false,
+      reason: `load ${sample.load1.toFixed(1)} on ${sample.cpus} CPUs (limit ${config.maxLoadPerCpu} per CPU)`,
+      fallback: 'wait',
+    };
+  }
+  return { allowed: true, reason: null };
 }
 
 function getRegistry(registry) {
@@ -340,16 +385,21 @@ async function main(argv = [], deps = {}) {
       workers = registry.listWorkers(options);
       closed = typeof registry.readClosedSessions === 'function' ? registry.readClosedSessions(options) : [];
     } catch { /* registry read is best effort */ }
+    const sample = deps.hostSample || require('./ram').hostCapacity();
+    const capacity = { ...checkCapacity({ config, sample, env: deps.env }), sample };
     const doc = {
       config,
+      capacity,
       policy: 'headless by default; mac pane requires a reason; ovh unless mac-bound',
       workers: workers.length,
       closedSessions: closed.length,
     };
     if (json) stdout.write(JSON.stringify(doc, null, 2) + '\n');
     else {
-      stdout.write(`governor: macMaxLivePanes=${config.macMaxLivePanes} swapThresholdPct=${config.swapThresholdPct} idleReapMinutes=${config.idleReapMinutes}\n`);
+      stdout.write(`governor: macMaxLivePanes=${config.macMaxLivePanes} swapThresholdPct=${config.swapThresholdPct} idleReapMinutes=${config.idleReapMinutes} minAvailableMb=${config.minAvailableMb} maxLoadPerCpu=${config.maxLoadPerCpu}\n`);
       stdout.write(`workers=${doc.workers} closedSessions=${doc.closedSessions}\n`);
+      const cap = doc.capacity;
+      stdout.write(`host: ${cap.sample.availableKb == null ? '?' : Math.round(cap.sample.availableKb / 1024)} MB available, swap ${cap.sample.swapUsedPct == null ? '?' : cap.sample.swapUsedPct + '%'}, load ${cap.sample.load1 == null ? '?' : cap.sample.load1.toFixed(1)} on ${cap.sample.cpus || '?'} CPUs: ${cap.allowed ? 'can take a worker' : 'full, ' + cap.reason}\n`);
     }
     return 0;
   }
@@ -414,6 +464,9 @@ module.exports = {
   DEFAULT_CONFIG,
   resolveConfig,
   checkPaneSpawn,
+  checkCapacity,
+  capacityGateOff,
+  configured,
   canSpawn,
   findIdlePanes,
   reapIdlePanes,

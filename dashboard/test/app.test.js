@@ -2030,3 +2030,136 @@ describe('dashboard herdr client and HTTP app', () => {
     }
   });
 });
+
+describe('plan approval from the dashboard (ru-plan-approval)', () => {
+  const approvals = require('../../src/approvals');
+  const tasks = require('../../src/tasks');
+
+  async function enrolledSession(h) {
+    const enrollToken = h.store.getEnrollToken();
+    const opt = await invokeHandler(h.handler, {
+      method: 'POST',
+      url: '/agents/api/auth/register/options',
+      headers: { 'x-roostr-csrf': '1', origin: h.config.origin },
+      body: { token: enrollToken },
+    });
+    const ver = await invokeHandler(h.handler, {
+      method: 'POST',
+      url: '/agents/api/auth/register/verify',
+      headers: { 'x-roostr-csrf': '1', origin: h.config.origin },
+      body: { token: enrollToken, challengeId: JSON.parse(opt.body).challengeId, response: { id: 'cred-1' } },
+    });
+    return ver.headers['set-cookie'].split(';')[0];
+  }
+
+  function planRepo() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'roostr-dash-plan-'));
+    fs.mkdirSync(path.join(dir, 'docs', 'orchestration', 'tasks'), { recursive: true });
+    const file = path.join(dir, 'docs', 'orchestration', 'tasks.json');
+    const raw = {
+      version: 1,
+      plan: 'dash plan',
+      tasks: [{
+        id: 'a', title: '<img src=x onerror=alert(1)>', kind: 'docs', tool: 'claude', effort: 'low',
+        brief: 'docs/orchestration/tasks/a.md', report: 'docs/orchestration/reports/a.md', owns: ['docs/a.md'], status: 'pending',
+      }],
+    };
+    fs.writeFileSync(file, JSON.stringify(raw, null, 2));
+    fs.writeFileSync(path.join(dir, 'docs', 'orchestration', 'tasks', 'a.md'), '# A\n');
+    return { dir, file, raw };
+  }
+
+  function fileRequest(h, repo) {
+    return approvals.createPlanApproval({
+      agentId: 'lead', action: 'Approve plan: dash plan (1 task)', cwd: repo.dir,
+      context: {
+        kind: 'plan', tasksFile: repo.file, planHash: tasks.planHash(repo.raw, { root: repo.dir }),
+        plan: 'dash plan', tasks: tasks.planSummary(repo.raw, repo.file),
+      },
+    }, { dir: h.config.roostrStateDir, notifyConfig: null }).approval;
+  }
+
+  it('lists a plan card, refuses token deciders, and writes the block on a passkey approval', async () => {
+    const h = createHarness({ approvalsDeps: { sendRelay: async () => ({ ok: true }), pushUrl: '' } });
+    const repo = planRepo();
+    try {
+      const cookie = await enrolledSession(h);
+      const csrf = { 'x-roostr-csrf': '1', origin: h.config.origin };
+      const rawToken = 'resident-plan-token';
+      const hash = crypto.createHash('sha256').update(rawToken, 'utf8').digest('hex');
+      fs.writeFileSync(
+        path.join(h.config.roostrStateDir, 'tokens.json'),
+        JSON.stringify({ schema: 1, tokens: [{ label: 'hermita', hash, role: 'resident-operator', hostScope: 'ovh', createdAt: new Date().toISOString() }] })
+      );
+      const item = fileRequest(h, repo);
+      const before = fs.readFileSync(repo.file, 'utf8');
+
+      const list = await invokeHandler(h.handler, { url: '/agents/api/approvals?status=all', headers: { cookie } });
+      const row = JSON.parse(list.body).approvals.find((a) => a.id === item.id);
+      assert.equal(row.context.kind, 'plan');
+      assert.deepEqual(row.planCheck, { ok: true, reason: null });
+      assert.deepEqual(row.context.tasks[0].owns, ['docs/a.md']);
+
+      // A token, even one that names itself a passkey session in the body.
+      const byToken = await invokeHandler(h.handler, {
+        method: 'POST',
+        url: `/agents/api/approvals/${item.id}/decide`,
+        headers: { 'x-roostr-token': rawToken },
+        body: { decision: 'approved', actorAuth: 'passkey-session', authType: 'passkey' },
+      });
+      assert.equal(byToken.status, 403);
+      assert.equal(fs.readFileSync(repo.file, 'utf8'), before);
+
+      const ok = await invokeHandler(h.handler, {
+        method: 'POST',
+        url: `/agents/api/approvals/${item.id}/decide`,
+        headers: { cookie, ...csrf },
+        body: { decision: 'approved' },
+      });
+      assert.equal(ok.status, 200, ok.body);
+      assert.equal(JSON.parse(ok.body).approval.planApply.applied, true);
+      const written = JSON.parse(fs.readFileSync(repo.file, 'utf8'));
+      assert.equal(written.approval.covers, 'briefs');
+      assert.equal(tasks.approvalStatus(written, { file: repo.file }).ok, true);
+    } finally {
+      h.cleanup();
+      fs.rmSync(repo.dir, { recursive: true, force: true });
+    }
+  });
+
+  it('flags a changed plan on the card and does not write it', async () => {
+    const h = createHarness({ approvalsDeps: { sendRelay: async () => ({ ok: true }), pushUrl: '' } });
+    const repo = planRepo();
+    try {
+      const cookie = await enrolledSession(h);
+      const item = fileRequest(h, repo);
+      fs.appendFileSync(path.join(repo.dir, 'docs', 'orchestration', 'tasks', 'a.md'), 'changed\n');
+      const list = await invokeHandler(h.handler, { url: '/agents/api/approvals?status=all', headers: { cookie } });
+      const row = JSON.parse(list.body).approvals.find((a) => a.id === item.id);
+      assert.equal(row.planCheck.ok, false);
+      const res = await invokeHandler(h.handler, {
+        method: 'POST',
+        url: `/agents/api/approvals/${item.id}/decide`,
+        headers: { cookie, 'x-roostr-csrf': '1', origin: h.config.origin },
+        body: { decision: 'approved' },
+      });
+      assert.equal(res.status, 200);
+      assert.equal(JSON.parse(res.body).approval.planApply.applied, false);
+      assert.equal(JSON.parse(fs.readFileSync(repo.file, 'utf8')).approval, undefined);
+    } finally {
+      h.cleanup();
+      fs.rmSync(repo.dir, { recursive: true, force: true });
+    }
+  });
+
+  it('builds the plan card from text nodes only, and stacks it at phone width', () => {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'public', 'control', 'app.js'), 'utf8');
+    const start = src.indexOf('function buildPlanApprovalSection');
+    assert.ok(start > 0);
+    const body = src.slice(start, src.indexOf('\n  }\n', start));
+    assert.doesNotMatch(body, /innerHTML|outerHTML|insertAdjacentHTML|document\.write/);
+    assert.match(body, /textContent/);
+    const css = fs.readFileSync(path.join(__dirname, '..', 'public', 'control', 'style.css'), 'utf8');
+    assert.match(css, /@media \(max-width: 640px\)[\s\S]*\.plan-table td::before/);
+  });
+});

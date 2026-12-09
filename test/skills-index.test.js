@@ -135,11 +135,11 @@ test('index write and load round-trip through the state index', () => {
 test('tag hits order above description hits and the cap holds', () => {
   const index = {
     skills: [
-      { name: 'described', description: 'docs docs docs', tags: [], bytes: 100, dir: '' },
+      { name: 'described', description: 'docs guide prose', tags: [], bytes: 100, dir: '' },
       { name: 'tagged', description: 'nothing useful', tags: ['docs'], bytes: 100, dir: '' },
     ],
   };
-  const picks = skillsRecommend.recommend('write docs', 'docs', { index, maxPerTask: 3 });
+  const picks = skillsRecommend.recommend('write docs guide prose', 'docs', { index, maxPerTask: 3 });
   assert.deepEqual(picks.map((p) => p.name), ['tagged', 'described']);
   assert.match(picks[0].reason, /tag:docs/);
 });
@@ -296,17 +296,20 @@ test('skills index and list commands print counts and rows', () => {
   assert.equal(JSON.parse(recommended.text).skills[0].name, 'docs-writer');
 });
 
-test('parseFrontMatter supports inline, bracketed, and multiline YAML lists for tags and paths', () => {
-  const inline = skillsIndex.parseFrontMatter('---\nname: a\ndescription: desc\ntags: foo, bar\npaths: src/, test/\n---\n');
+test('parseFrontMatter supports inline, bracketed, and multiline YAML lists for tags, projects and paths', () => {
+  const inline = skillsIndex.parseFrontMatter('---\nname: a\ndescription: desc\ntags: foo, bar\nprojects: roostr, docs\npaths: src/, test/\n---\n');
   assert.deepEqual(inline.tags, ['foo', 'bar']);
+  assert.deepEqual(inline.projects, ['roostr', 'docs']);
   assert.deepEqual(inline.paths, ['src/', 'test/']);
 
-  const bracketed = skillsIndex.parseFrontMatter('---\nname: b\ndescription: desc\ntags: [Alpha, Beta]\npaths: [src/*.js]\n---\n');
+  const bracketed = skillsIndex.parseFrontMatter('---\nname: b\ndescription: desc\ntags: [Alpha, Beta]\nprojects: [my-game]\npaths: [src/*.js]\n---\n');
   assert.deepEqual(bracketed.tags, ['alpha', 'beta']);
+  assert.deepEqual(bracketed.projects, ['my-game']);
   assert.deepEqual(bracketed.paths, ['src/*.js']);
 
-  const multiline = skillsIndex.parseFrontMatter('---\nname: c\ndescription: desc\ntags:\n  - One\n  - Two\npaths:\n  - docs/\n  - src/skills-*\n---\n');
+  const multiline = skillsIndex.parseFrontMatter('---\nname: c\ndescription: desc\ntags:\n  - One\n  - Two\nprojects:\n  - repo-a\n  - repo-b\npaths:\n  - docs/\n  - src/skills-*\n---\n');
   assert.deepEqual(multiline.tags, ['one', 'two']);
+  assert.deepEqual(multiline.projects, ['repo-a', 'repo-b']);
   assert.deepEqual(multiline.paths, ['docs/', 'src/skills-*']);
 });
 
@@ -315,7 +318,7 @@ test('lintSkills reports missing tags, oversized skills, and invalid front matte
   fs.mkdirSync(path.join(root, 'no-tags'));
   fs.writeFileSync(path.join(root, 'no-tags', 'SKILL.md'), '---\nname: no-tags\ndescription: ok\n---\n');
   fs.mkdirSync(path.join(root, 'big'));
-  fs.writeFileSync(path.join(root, 'big', 'SKILL.md'), `---\nname: big\ndescription: ok\ntags: [a]\n---\n${'x'.repeat(9000)}`);
+  fs.writeFileSync(path.join(root, 'big', 'SKILL.md'), `---\nname: big\ndescription: ok\ntags: [a]\n---\n${'x'.repeat(70000)}`);
   fs.mkdirSync(path.join(root, 'broken'));
   fs.writeFileSync(path.join(root, 'broken', 'SKILL.md'), 'not front matter');
 
@@ -329,7 +332,7 @@ test('lintSkills reports missing tags, oversized skills, and invalid front matte
 
 test('recommend respects maxPerTask 0, owns path matching, byte budget, and learned lift', () => {
   assert.equal(skillsRecommend.SKILLS_MAX, 5);
-  assert.equal(skillsRecommend.DEFAULT_BYTE_BUDGET, 16384);
+  assert.equal(skillsRecommend.DEFAULT_BYTE_BUDGET, Infinity);
 
   const index = {
     generatedAt: new Date().toISOString(),
@@ -374,5 +377,59 @@ test('recommend respects maxPerTask 0, owns path matching, byte budget, and lear
   });
   const light = lifted.find((s) => s.name === 'light-skill');
   assert.ok(light);
+  assert.match(light.reason, /lift:\+100%\(n=5\)/);
+});
+
+test('recommend computes lift from real ledger.spawn skill objects', () => {
+  const index = {
+    generatedAt: new Date().toISOString(),
+    skills: [
+      { name: 'light-skill', description: 'routing helper', tags: ['routing'], paths: [], bytes: 2000, root: '/tmp' },
+    ],
+  };
+
+  const spawnSkill = { name: 'light-skill', hash: 'abc123', bytes: 2000 };
+  const evidenceRows = [
+    { runId: 'r1', kind: 'code', outcome: 'pass', rework: 0, skills: [spawnSkill] },
+    { runId: 'r2', kind: 'code', outcome: 'pass', rework: 0, skills: [spawnSkill] },
+    { runId: 'r3', kind: 'code', outcome: 'pass', rework: 0, skills: [spawnSkill] },
+    { runId: 'r4', kind: 'code', outcome: 'pass', rework: 0, skills: [spawnSkill] },
+    { runId: 'r5', kind: 'code', outcome: 'pass', rework: 0, skills: [spawnSkill] },
+    { runId: 'r6', kind: 'code', outcome: 'fail', rework: 1, skills: [] },
+  ];
+
+  const lifted = skillsRecommend.recommend('routing', 'code', {
+    index,
+    maxPerTask: 3,
+    evidenceRows,
+  });
+  const light = lifted.find((s) => s.name === 'light-skill');
+  assert.ok(light);
+  assert.match(light.reason, /lift:\+100%\(n=5\)/);
+});
+
+test('recommend computes lift from rows the ledger itself wrote', (t) => {
+  const ledger = require('../src/ledger');
+  const evidence = require('../src/evidence');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'skill-lift-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'ledger.jsonl');
+  const run = (runId, skills, result) => {
+    ledger.recordSpawn({ runId, paneId: runId, task: runId, kind: 'code', tool: 'agy', model: 'm', effort: 'low', skills }, file);
+    ledger.append({ at: new Date().toISOString(), event: 'outcome', stage: 'verify', runId, outcome: result, rework: 0 }, file);
+  };
+  for (let i = 1; i <= 5; i += 1) run(`with-${i}`, [{ name: 'light-skill', hash: 'abc123', bytes: 2000 }], 'pass');
+  run('without-1', [], 'fail');
+
+  const index = {
+    generatedAt: new Date().toISOString(),
+    skills: [{ name: 'light-skill', description: 'routing helper', tags: ['routing'], paths: [], bytes: 2000, root: dir }],
+  };
+  const [light] = skillsRecommend.recommend('routing', 'code', {
+    index,
+    maxPerTask: 3,
+    evidenceRows: evidence.loadRows({ ledgerPath: file }),
+    complianceEntries: [],
+  });
   assert.match(light.reason, /lift:\+100%\(n=5\)/);
 });

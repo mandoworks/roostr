@@ -5,8 +5,8 @@ const assert = require('node:assert/strict');
 const caps = require('../src/tools/capabilities');
 const runner = require('../src/runner');
 
-test('CAPABILITIES: defines all 5 CLIs plus t3 and custom with expected fields', () => {
-  assert.deepEqual(caps.supportedTools(), ['agy', 'claude', 'opencode', 'kilo', 'codex', 't3', 'custom']);
+test('CAPABILITIES: defines all 5 CLIs plus dsh, t3 and custom with expected fields', () => {
+  assert.deepEqual(caps.supportedTools(), ['agy', 'claude', 'opencode', 'kilo', 'codex', 'dsh', 't3', 'custom']);
 
   assert.deepEqual(caps.getCapability('agy'), {
     modelFlag: '--model',
@@ -63,6 +63,71 @@ test('CAPABILITIES: defines all 5 CLIs plus t3 and custom with expected fields',
   assert.equal(caps.getCapability('custom').effortFlag, null);
   assert.equal(caps.getCapability('unknown-cli'), null);
   assert.equal(caps.getCapability('toString'), null);
+});
+
+test('CAPABILITIES: dsh selects model and effort from a patch overlay', () => {
+  assert.deepEqual(caps.getCapability('dsh'), {
+    modelFlag: null,
+    effortFlag: null,
+    effortVia: 'overlay',
+    effortValues: [],
+    resumeFlag: '--session-id',
+    reportsCost: false,
+    reportsTokens: true,
+    readDetection: 'json-events',
+  });
+  assert.equal(caps.capabilityPassesEffort(caps.getCapability('dsh')), true);
+  assert.equal(caps.capabilityPassesEffort(caps.getCapability('opencode')), false);
+});
+
+test('capabilities: per-model effort normalizes provider-prefixed and bare ids', () => {
+  assert.deepEqual(caps.modelEffortValues('explabs/deepseek-v4.1-flash'), ['low', 'high', 'max']);
+  assert.deepEqual(caps.modelEffortValues('deepseek-v4.1-flash'), ['low', 'high', 'max']);
+  assert.deepEqual(caps.modelEffortValues('explabs/deepseek-v4.1-flash-uncensored-fast'), ['low', 'high', 'max']);
+  assert.deepEqual(caps.modelEffortValues('deepseek-v4-pro'), ['high', 'max']);
+  assert.deepEqual(caps.modelEffortValues('anthropic/claude-sonnet-4-5'), ['low', 'medium', 'high', 'max']);
+  assert.equal(caps.modelEffortValues('gpt-5'), null);
+  assert.equal(caps.normalizeModel('explabs/deepseek-v4.1-flash:free'), 'deepseek-v4.1-flash');
+  assert.equal(caps.isDeepSeekModel('deepseek-v4.1-flash'), true);
+  assert.equal(caps.isDeepSeekModel('gpt-5'), false);
+});
+
+test('capabilities: preferToolForModel prefers dsh for deepseek, keeps others', () => {
+  assert.equal(caps.preferToolForModel('opencode', 'explabs/deepseek-v4.1-flash'), 'dsh');
+  assert.equal(caps.preferToolForModel('', 'deepseek-v4.1-flash'), 'dsh');
+  assert.equal(caps.preferToolForModel('opencode', 'gpt-5'), 'opencode');
+  assert.equal(caps.preferToolForModel('claude', 'deepseek-v4.1-flash'), 'claude');
+  assert.equal(caps.preferToolForModel('dsh', 'deepseek-v4-pro'), 'dsh');
+});
+
+test('validateEffort: model rejects unsupported levels, tool-cannot records null', () => {
+  // flash + medium is refused, naming the levels and pointing at Sonnet.
+  const flash = caps.validateEffort('dsh', 'explabs/deepseek-v4.1-flash', 'medium');
+  assert.equal(flash.status, 'unsupported');
+  assert.equal(flash.effort, null);
+  assert.deepEqual(flash.levels, ['low', 'high', 'max']);
+  assert.match(flash.error, /does not support effort "medium"/);
+  assert.match(flash.error, /claude sonnet supports medium/);
+
+  // flash + high is carried.
+  assert.deepEqual(caps.validateEffort('dsh', 'explabs/deepseek-v4.1-flash', 'high'), {
+    status: 'ok', effort: 'high', levels: ['low', 'high', 'max'], error: null, warning: null,
+  });
+
+  // pro + low is refused; pro + max is carried.
+  assert.equal(caps.validateEffort('dsh', 'deepseek-v4-pro', 'low').status, 'unsupported');
+  assert.equal(caps.validateEffort('dsh', 'deepseek-v4-pro', 'max').effort, 'max');
+
+  // opencode cannot pass an effort: warn and record null even when the model allows it.
+  const dropped = caps.validateEffort('opencode', 'explabs/deepseek-v4.1-flash', 'high');
+  assert.equal(dropped.status, 'tool-cannot');
+  assert.equal(dropped.effort, null);
+  assert.match(dropped.warning, /cannot pass effort/);
+
+  // No effort and unknown levels are handled without an error.
+  assert.equal(caps.validateEffort('opencode', 'gpt-5', null).status, 'none');
+  assert.equal(caps.validateEffort('claude', 'claude-sonnet-4-5', 'medium').effort, 'medium');
+  assert.equal(caps.validateEffort('claude', 'x', 'turbo').status, 'invalid');
 });
 
 test('supportsEffort: checks tool and effort value support across CLIs', () => {

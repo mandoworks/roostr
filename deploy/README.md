@@ -81,3 +81,28 @@ The backup unit calls `%h/.roostr/bin/backup-failed` when present and
 executable, with `backup-failed` as its argument. That is the page hook; the
 run still exits non-zero. `loginctl enable-linger $USER` keeps the user timer
 alive without a login session.
+
+## State backup
+
+`roostr-state-backup.service` and `roostr-state-backup.timer` snapshot the
+ledger, approvals, registry and task history under `%h/.roostr/` once a night.
+`scripts/backup-state.sh` writes a dated directory under
+`%h/.roostr/state-backups`, keeps the last 14, and skips credential files
+(`tokens.json`, `share.json` and `config.json`). The service and timer are not
+installed or enabled here. To turn them on:
+
+```bash
+cp deploy/roostr-state-backup.service deploy/roostr-state-backup.timer ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now roostr-state-backup.timer
+```
+
+To restore one snapshot into an empty state directory:
+
+```bash
+scripts/backup-state.sh --restore ~/.roostr/state-backups/state-20261207T034000Z
+```
+
+The service reads `%h/.roostr/state-backup.env` when present, so
+`ROOSTR_STATE_BACKUP_DIR` and `ROOSTR_STATE_BACKUP_KEEP` can override the root
+and the keep count without editing the unit.

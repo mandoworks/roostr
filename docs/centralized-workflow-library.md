@@ -6,9 +6,9 @@ Design settled via Chicken-Grill session `grl_957169285cec` (rounds 1–2, 5 dec
 
 Roostr already has a managed, hashed, passkey-verified Skill Library. This design extends
 it into a unified **Skills & Workflows** catalog in the control HTML dashboard, so that
-workflows — both written SOPs and executable task DAGs — are imported, hashed, diffed,
+workflows: both written SOPs and executable task DAGs: are imported, hashed, diffed,
 and passkey-verified exactly like skills, can be launched from the dashboard on any
-tailnet device, and stay in sync across all five machines without per-host `git pull`.
+private-network device, and stay in sync across all five machines without per-host `git pull`.
 
 The shape is deliberately conservative: a second managed root beside the existing one,
 sharing the same revision/trust machinery, synced by per-machine `git pull` timers, with
@@ -17,18 +17,18 @@ verified state.
 
 ## Terms
 
-- **managed workflow** — a workflow definition copied into Roostr's hashed/verified
+- **managed workflow**: a workflow definition copied into Roostr's hashed/verified
   library rather than read from an unpinned path. Not a "macro" or "script".
-- **control dashboard** — the private Tailscale/passkey HTML UI served by
+- **control dashboard**: the private Tailscale/passkey HTML UI served by
   `dashboard/server.js`. Not the public site or the leaderboard.
-- **revision** — one immutable, content-addressed copy of an artifact at
+- **revision**: one immutable, content-addressed copy of an artifact at
   `<name>/<hash>/`. Each carries its own trust `state`.
-- **trust state** — one of `unverified | verified | disabled`. A hash change always
+- **trust state**: one of `unverified | verified | disabled`. A hash change always
   resets it to `unverified`.
-- **launch grant** — the remembered proof-of-identity that lets a specific workflow
+- **launch grant**: the remembered proof-of-identity that lets a specific workflow
   *revision* be started without re-prompting. Keyed by `name + hash`.
-- **SOP** — a Markdown playbook workflow (`kind: sop`).
-- **task DAG** — an executable roostr tasks JSON / run-workflow template
+- **SOP**: a Markdown playbook workflow (`kind: sop`).
+- **task DAG**: an executable roostr tasks JSON / run-workflow template
   (`kind: dag`).
 
 ## Settled
@@ -46,17 +46,17 @@ Locked constraints carried from the session: **HC1** zero external runtime depen
 
 ## What already exists (do not rebuild)
 
-- `src/skill-library.js` — `createLibrary()` with `importSkill`, `verify`, `verifyBulk`,
+- `src/skill-library.js`: `createLibrary()` with `importSkill`, `verify`, `verifyBulk`,
   `diff`, `trust`, `untrust`, `attach`, `queue`, `activeRevision`, `latestRevision`.
   On-disk shape: `skills-library.json` (schema 1, mode `0600`) plus revisions at
   `~/.roostr/skills/<name>/<hash>/`. Revision `state` is one of
   `unverified | verified | disabled`; any hash change resets trust to `unverified`.
-- `src/skills-index.js`, `src/skills-recommend.js` — index and recommendation.
+- `src/skills-index.js`, `src/skills-recommend.js`: index and recommendation.
 - CLI: `roostr skills import|queue|verify|disable|enable|diff|trust|list|recommend`.
-- `dashboard/src/skills-bridge.js` — `/agents/api/skills/*` for the control dashboard.
-- `dashboard/public/control/app.js` — `PAGE_VIEWS = ['monitor','approvals','sessions',
+- `dashboard/src/skills-bridge.js`: `/agents/api/skills/*` for the control dashboard.
+- `dashboard/public/control/app.js`: `PAGE_VIEWS = ['monitor','approvals','sessions',
   'models','skills']`, WebAuthn step-up for verify/trust/attach.
-- `web/server.js` — public `/skills` and `/s/<name>` telemetry.
+- `web/server.js`: public `/skills` and `/s/<name>` telemetry.
 
 ## Design
 
@@ -93,18 +93,18 @@ Two workflow kinds in one catalog, discriminated by a `kind` field in the librar
 
 Both flow through the same hash → diff → verify → trust pipeline. Only the validator
 differs. A `dag` that fails schema or cycle checks is rejected at import, never stored as
-`unverified` — a malformed DAG is a parse error, not a trust question.
+`unverified`: a malformed DAG is a parse error, not a trust question.
 
 ### 3. Catalog API (q1 + q3)
 
 Extend `dashboard/src/skills-bridge.js` with a merged read model:
 
-- `GET /agents/api/catalog` — both roots, each item tagged `kind` and `source`
+- `GET /agents/api/catalog`: both roots, each item tagged `kind` and `source`
   (`skill | workflow:sop | workflow:dag`). One list for the UI.
-- `POST /agents/api/workflows/import` — passkey step-up (HC2).
-- `POST /agents/api/workflows/verify` — passkey step-up (HC2), records actor + note.
-- `POST /agents/api/workflows/launch` — passkey step-up per q4; see §4.
-- `GET /agents/api/workflows/:name/diff` — read-only, no gate.
+- `POST /agents/api/workflows/import`: passkey step-up (HC2).
+- `POST /agents/api/workflows/verify`: passkey step-up (HC2), records actor + note.
+- `POST /agents/api/workflows/launch`: passkey step-up per q4; see §4.
+- `GET /agents/api/workflows/:name/diff`: read-only, no gate.
 
 The catalog endpoint must stay a projection over the two libraries; it holds no state of
 its own, so a stale UI can never become a second source of truth.
@@ -119,7 +119,7 @@ remembers the grant until the hash changes:
 - Grant record: `{workflow, hash, actor, granted_at}` persisted next to the library doc
   (mode `0600`), keyed by `name + hash`.
 - A launch whose `hash` has no grant forces WebAuthn step-up, then writes the grant.
-- Any hash change invalidates every grant for that name — this is the same
+- Any hash change invalidates every grant for that name: this is the same
   "hash change resets trust" rule already governing `verified` state, applied to launch.
 - Trust mutations and `disable` revoke all launch grants for that name immediately.
 
@@ -129,14 +129,14 @@ Launch request shape (the parts that make it auditable):
 {
   "workflow": "name",
   "hash": "<expected revision hash>",
-  "target_host": "ovh|amz|mandola|pio-macbook-air-m3|puntopio",
+  "target_host": "host-a|host-b|host-c",
   "cwd": "/absolute/path",
   "args": {},
   "thread_id": "optional"
 }
 ```
 
-`hash` is required and must match the active verified revision — the client cannot launch
+`hash` is required and must match the active verified revision: the client cannot launch
 "whatever is current," which closes the window where a pull lands between render and
 click. Every launch appends to an execution log (`workflows-executions.jsonl`,
 `0600`) recording actor, workflow, hash, target, cwd, argv, exit status, and timing.
@@ -155,8 +155,7 @@ Back both roots with git and add a per-machine pull timer. No inbound SSH betwee
 - Each machine: `systemd` timer on Linux hosts, `launchd` agent on
   `pio-macbook-air-m3`. Every interval: `git pull --ff-only`, then re-import anything
   whose hash changed, which lands it as `unverified`.
-- A pull that brings a changed workflow **revokes its launch grants automatically** —
-  the same re-arm path as a manual hash change, no special case.
+- A pull that brings a changed workflow **revokes its launch grants automatically**: the same re-arm path as a manual hash change, no special case.
 - Timer must tolerate sleep/wake: use `Persistent=true` (systemd) and run-on-wake so a
   laptop that was closed still syncs. On failure, the timer records a warning the
   dashboard surfaces on the skills/workflows tab rather than failing silently.
@@ -193,7 +192,7 @@ surface, so they can ship and be trusted before anything gains the ability to ru
 - **Timer lag.** Up to one pull interval of drift between machines. Accepted in q2 as the
   cost of not requiring an always-on hub; manual pull stays available.
 - **Laptop sleep.** A closed lid skips sync. Mitigated with `Persistent=true` /
-  run-on-wake, but a machine that is off for days can be arbitrarily stale — the UI should
+  run-on-wake, but a machine that is off for days can be arbitrarily stale: the UI should
   show last-sync time rather than imply freshness.
 - **Two roots drift.** A shared core must not let the skills and workflows paths diverge
   in locking or state semantics. Mitigation: single extraction, both wrappers thin.
@@ -212,7 +211,7 @@ surface, so they can ship and be trusted before anything gains the ability to ru
 - Exact `dag` JSON schema: does it reuse an existing roostr tasks format verbatim, or a
   new template shape with placeholders?
 - Which hosts allow which `cwd` roots for launch, and where that allowlist lives.
-- Whether launch targets a T3 thread, a herdr session, or a bare process per host — the
+- Whether launch targets a T3 thread, a herdr session, or a bare process per host: the
   dashboard already knows these as distinct concepts, so this should not be assumed.
 - Whether SOPs and DAGs need different review UI, given they share one catalog but
   validate differently.

@@ -186,15 +186,25 @@ roostr report --pane <id> [--ctx N] [--tokens N] [--cost N] [--model S] [--effor
 roostr recommend "<task>" [--kind <kind>] [--effort <eff>] [--model <mod>] [--json]
 roostr spawn --pane <id> --task "<task>" [--role worker] [--kind <kind>] [--tier fast|balanced|reasoning] [--effort low|medium|high] [--model <name>] [--crew <file>]
 roostr tasks [--file <path>] [--crew <file>] [--json]
+roostr tasks dispatch [--file <path>] [--root <dir>] [--dry-run] [--max <n>] [--keep-going] [--ignore-governor] [--json]
+roostr tasks approve [--file <path>] [--by <name>] [--owner <name>] [--crew <file>] [--request] [--json]
+roostr tasks verify <task-id> [--file <path>] [--cwd <dir>] [--json]
+roostr tasks accept <task-id> [--file <path>] [--rework N] [--cost N] [--note "<text>"] [--json]
+roostr tasks reject <task-id> [--file <path>] [--rework N] [--note "<text>"] [--json]
+roostr tasks merge <task-id> [--file <path>] [--root <dir>] [--json]
+roostr tasks archive [--file <path>] [--json]
 roostr outcome --run <runId> --result pass|fail|blocked [--rework N] [--cost N] [--note "<text>"]
 roostr summary [--json] [--days 30] [--from <path>] [--no-write]
 roostr template <head-honcho|worker|reviewer> [--name <name>] [--plan <path>] [--package <text>]
 roostr name --language <code> [--count N] [--exclude <names>]
 roostr sessions [--json]
-roostr log [--all] [--dir <path>] [--kind opencode|kilo|all] [--json] | log --resume <id> [--workspace <id|label>]
+roostr log [--all] [--dir <path>] [--kind opencode|kilo|claude|agy|dsh|all] [--json] | log --resume <id> [--workspace <id|label>]
 roostr restore [--workspace <id|label|here|all>] [--yes] [--dry-run]
 roostr respawn [--workspace <id|label|here>] [--yes] [--force] [--keep-old] [--layout even|saved|columns|rows]
 roostr backups [show|restore <label|id>] [--version N] [--yes]
+roostr wiki init [--dir <path>] [--json]
+roostr wiki lint [--dir <path>] [--json]
+roostr memory status [--json]
 ```
 
 `crew-board` remains supported as a legacy alias for these commands.
@@ -211,6 +221,116 @@ Board options:
 - `--json`, `--json-rows`.
 - `--no-update-check`.
 - `-v, --version`, `-h, --help`.
+
+## Task list commands
+
+`roostr tasks` reads `docs/orchestration/tasks.json` (or `--file`). The subcommands below
+take a plan from approval to merged work.
+
+Validation warns, without failing, when two unfinished tasks with no dependency path
+between them have overlapping `owns` (the same path, a directory holding the other, or
+globs that can match one file). `roostr tasks` prints the warning.
+
+- **approve**: a person approves the plan, at a terminal or from the dashboard. Inside
+  a worker (`ROOSTR_WORKER` set) it always refuses with exit 4, before anything else.
+  - *At a terminal* (stdin and stdout both TTYs, no `--request`): it prints the task
+    table and asks `Approve this plan? [y/N]`, and writes the `approval` block only on
+    `y`. No flag or environment variable skips the question. `--by` names the
+    approver; the default is the OS user name. This is a guardrail against an agent
+    approving its own plan by accident, not authentication: a process that fakes a
+    terminal still passes.
+  - *Without a terminal, or with `--request`*: it approves nothing. It files one
+    `big-decision` approval with `context.kind: "plan"`, the absolute tasks file path,
+    the plan hash and one summary row per task (`id`, `title`, `tool`, `model`,
+    `effort`, `owns`, absolute `brief` path, `depends_on`), prints the approval id and
+    `roostr approval wait <id>`, and exits 0. A second request for the same file and
+    hash returns the pending one. A plan with validation errors or a missing brief is
+    refused with exit 2. The request lasts at least 24 hours. A person approves it in
+    the dashboard Approvals view; see "Plan approval from the dashboard" in
+    [the approvals page](wiki/approvals.md).
+  - *The hash*: top-level `version` and `plan`, and per task `id`, `title`, `kind`,
+    `type`, `brief`, `report`, `owns`, `depends_on`, `tool`, `model`, `effort`,
+    `fallbacks`, `skills`, `verify` and `placement`, with keys sorted, plus the sha256
+    of each task's brief file text (brief paths resolve against the repo root, or the
+    tasks file's directory outside the standard layout). Runtime fields that dispatch
+    and review write (`status`, `runId`, `worktree`, `baseSha`, `reworkCount`,
+    `rejectionNote`, `keeperId`, `acceptedAt`, `acceptedSha`) do not affect it, so later waves dispatch
+    on the same approval.
+    Editing a plan field, editing a brief, or deleting a brief drops the gate until
+    the plan is approved again. The block records `covers: "briefs"`; a block written
+    before brief hashing has no marker, is checked on the plan fields only, and
+    dispatch warns that brief edits are not covered until it is approved again.
+- **dispatch**: cuts a worktree and starts a worker for every ready task (pending, with
+  its dependencies done; a dependency in `review` is not done), up to `--max`. It refuses with exit 3 while the plan is not
+  approved or changed since approval (a plan field, a brief's text, or a brief that is
+  gone); `--force` dispatches anyway with a warning.
+  - *No check, no start*: when a task in the wave has no `verify` command and the repo has
+    no `verify.sh`, dispatch names it, launches nothing from the wave and exits 3.
+    `--dry-run` reports the same. `--force` does not skip this.
+  - *Re-dispatch*: when `crew/<id>` or its worktree already exists (a rejected task),
+    dispatch reuses it and keeps `baseSha`. The worktree must be on that branch and
+    clean, otherwise the task fails with the reason. No branch or worktree is deleted.
+    If the task carries a `rejectionNote`, dispatch includes it in the worker prompt
+    under `Previous attempt rejected:`.
+  - The task's `worktree` is stored relative to the main checkout. Older absolute
+    values are still read.
+  - With `--file`, the no-check rule looks at the repository holding that file, and
+    dispatch must run inside that same repository, otherwise it exits 1 and launches
+    nothing. It reads `.roostr.toml` and puts `.worktrees` at the top of the checkout,
+    also when typed in a subdirectory. A dispatch clears `acceptedAt` and `acceptedSha`.
+  - Inside the worktree of one of the plan's own tasks dispatch exits 1: a worktree cut
+    there would nest inside it.
+- **verify `<task-id>`**: checks that the task's diff stays inside its `owns`, then runs
+  the task's `verify` command (default `./verify.sh`) with `HERDR_ENV` unset, and
+  appends the result to the ledger. It runs in `--cwd`, else the stored worktree, else
+  `.worktrees/<task-id>`. When none exists it exits 1; it never checks the current
+  directory or the main checkout instead. With `--file`, stored paths resolve in the
+  repository holding that file, and a looked-up worktree from another repository is
+  refused. An explicit `--cwd` must be in the same repository and have `crew/<task-id>`
+  checked out. The diff starts where the branch leaves the main checkout (the merge base
+  of its HEAD and the branch tip) whenever that differs from `baseSha`, so a rebased
+  branch is not charged with base commits and a `baseSha` moved onto the branch hides
+  nothing. Every committed or tracked change counts against `owns`, symlinks and
+  `node_modules` paths included; only untracked links and vendored trees are skipped.
+  It exits 4 inside a worker (`ROOSTR_WORKER` set). A task's own `verify` command runs
+  only while the plan approval is current. The command gets the allow-listed worker
+  environment plus `ROOSTR_WORKER=1`, never the caller's full environment. A dirty
+  worktree is blocked before anything runs; a pass records `verifiedSha`, the commit it
+  checked.
+- **accept `<task-id>`**: marks the task done after review and records a pass outcome
+  for its run. It exits 1 unless the latest `verify` of the current run for this task
+  id passed with a `verifiedSha` equal to the current tip of `crew/<id>`. `--rework N` and `--cost N` override the recorded values, `--note` adds
+  a note. When nothing is left working, pending or in review, it queues the wiki keeper
+  if the repository has `docs/wiki/index.md`.
+  Only `accept` makes a task `done`: a worker that exits successfully leaves it in
+  `review`, and a failed worker leaves it `blocked`. It records
+  `acceptedAt` and, when the branch can be read in the tasks file's repository,
+  `acceptedSha` (the tip of `crew/<id>`), and clears `rejectionNote`.
+- **reject `<task-id>`**: sends the task back to pending for another wave, adds one to its
+  `reworkCount`, records a fail outcome for its run, stores `--note` as `rejectionNote`
+  (capped at 1000 characters, or clears any prior note when omitted) so the next dispatch
+  sends it to the worker, and clears `acceptedAt` and `acceptedSha`.
+- **merge `<task-id>`**: lands an accepted task. Run it from a checkout of the base
+  branch. The task needs status `done` and `acceptedAt`; `done` alone is not enough,
+  because older task files hold `done` rows nobody accepted. The tip of `crew/<id>` must still be
+  `acceptedSha`, otherwise merge names both and you review and accept again. The tasks
+  file, the base checkout and the task worktree must share one git repository.
+  - Before the base branch moves it checks that the worktree is clean, is not the main
+    checkout, is not locked, holds no submodule and has only writable directories, that
+    the branch is checked out nowhere else, that no other worktree sits inside it, and that an upstream on `crew/<id>` would
+    not stop its deletion.
+  - It rebases `crew/<id>` onto the base branch, removes the links made from
+    `[worktree].symlink`, fast-forwards the base branch, then removes the worktree and the
+    branch. On a rebase conflict it aborts the rebase; if a later check or the
+    fast-forward fails it puts the links and the task branch back. Both exit 1.
+  - It never forces, never pushes and never deletes an unmerged branch, and refuses with
+    exit 4 inside a worker. Git removes ignored files with the worktree. Merge before
+    `archive`, which takes the task out of the list.
+- **archive**: moves done tasks out of the list into an archive file.
+
+Task statuses are `pending`, `working`, `review`, `done` and `blocked`. Commands and the
+daemon change a task file under `<file>.lock`: re-read, apply their own change, write with
+2-space indent and the file's existing mode.
 
 ## JSON
 
@@ -259,13 +379,131 @@ Every pane keeps `paneId`, `name`, `agentName`, `displayName`, `role`, `about`, 
     "worker": { "tool": "claude", "model": "balanced-model", "effort": "medium", "args": [] },
     "reviewer": { "tool": "claude", "model": "balanced-model", "effort": "medium", "args": [] }
   },
-  "grillSkill": { "mode": "recommended", "command": "" }
+  "grillSkill": { "mode": "recommended", "command": "" },
+  "memory": {
+    "enabled": false,
+    "url": "",
+    "token": "",
+    "bank": "",
+    "recallTimeoutMs": 2000,
+    "retainTimeoutMs": 10000,
+    "maxMemories": 5,
+    "maxChars": 1200,
+    "retainMaxChars": 600,
+    "spoolFile": ""
+  },
+  "notify": {
+    "url": "",
+    "tokenCommand": [],
+    "userCommand": [],
+    "linkUrl": ""
+  }
 }
 ```
+
+`notify` sends one push when any `big-decision` approval is created (`src/notify.js`). It
+is off until `url`, `tokenCommand` and `userCommand` are all set, and there is no default
+host. The request is a Pushover-compatible `application/x-www-form-urlencoded` POST with
+`token`, `user`, `title`, `message`, `url` and `url_title`. `url` is the endpoint, for
+example a Pushover-style `/1/messages.json`. `tokenCommand` and `userCommand` are argv
+arrays run with `execFile` (never a shell) at send time; each one's trimmed stdout is the
+secret, so a secrets manager CLI can print it and nothing is written to disk. Secrets are
+never logged, stored or put in an error message. `linkUrl` is the dashboard address the
+notification opens, such as your Approvals view. The message carries only the kind of
+approval and, for a plan, its task count: no command, title or path, so it is safe on a
+lock screen. A send is one attempt with a 5 second limit; a failure or a slow endpoint
+never fails or delays the approval beyond that, and a 200 is never retried. `notify` is
+read from this user file only, never from a repo crew file.
 
 The setup screen writes it. `headLanguage` defaults to `en` and accepts `en`, `es`, `pt` and `fr`. `roostr recommend` (or `crew-board recommend`) reads `models` as the tier map unless `ROOSTR_MODELS` or `CREW_BOARD_MODELS` is set. A model in `disabledModels` is never recommended. A task kind may pin `tool`, `model`, `fallbacks` and `effort`; an empty value means auto. The board never silently substitutes a disabled preferred model: it returns the ordered fallbacks and asks for a choice.
 
 The OpenCode TUI on the tested version rejects `--variant`. The role `args` are the escape hatch, and the board never passes `--variant` to OpenCode. The effort is recorded in the report, not claimed as an internal variant.
+
+## Wiki
+
+`roostr wiki init [--dir <path>]` scaffolds `docs/wiki/index.md` and
+`docs/wiki/conventions.md`, appends a two-line pointer to `docs/wiki/index.md` in
+`AGENTS.md`, and writes `CLAUDE.md` with `@AGENTS.md` when it is absent. Existing files are
+kept, so a second run changes nothing. `--json` prints the created and kept files.
+
+`roostr wiki lint [--dir <path>]` is the deterministic gate. It exits non-zero when a
+relative markdown link in `docs/wiki/` does not resolve, when a backticked repo path such as
+`src/tasks.js:320` no longer exists, or when a page is not linked from `index.md`. A page
+with no `YYYY-MM-DD` date warns but still exits 0. `--json` prints the findings.
+
+## Memory (MuseSight)
+
+Dispatch can carry project memory into every worker brief and keep what a task learned. It is
+off unless a base URL is configured: set `memory.url` in `~/.roostr/config.json`, or
+`ROOSTR_MUSESIGHT_URL` (and optionally `ROOSTR_MUSESIGHT_TOKEN`). `ROOSTR_MEMORY=off`
+disables it for one shell. When the URL is set, `memory.enabled` defaults to true; an
+explicit `"enabled": false` keeps it off.
+
+### The bank
+
+The bank is `memory.bankPrefix` (default `coding-agent::`, at most 40 characters, no
+whitespace, empty allowed) followed by the git repo name. A linked worktree maps to the repo
+it belongs to. An explicit `memory.bank` wins unchanged. roostr never creates a bank: before
+recalling or retaining it reads `/v1/default/banks/<bank>/stats`, and a `404` means no
+recall, no write and no spool entry, plus a ledger note naming the bank to create. The answer
+is cached per process for 10 minutes when the bank exists and 1 minute when it does not. Any
+other answer counts as unknown and nothing is cached.
+
+### Recall
+
+Recall runs on `/v1/default/banks/<bank>/memories/recall` with a 4 s timeout
+(`memory.recallTimeoutMs`; the existence read has the same budget) and the lean request shape
+(`budget: "low"`, `max_tokens: 1000`, `prefer_observations: true`, entities off). The query
+is the task title plus the first non-empty line of its brief, at most 300 characters. At most
+5 memories and 1,200 characters are appended to the worker prompt under a `Relevant memory:`
+heading. Any error or timeout yields no block and a `memory_recall` ledger note; dispatch is
+never failed by it. Every prompt also gets `Repo wiki: <worktree>/docs/wiki/index.md` when
+that file exists.
+
+### Retain
+
+While memory is on, the worker prompt asks for a `## Memory` section in the report when the
+task learned something a later task must know. A task that reaches `done` retains only that
+section's bullets (at most 3, 600 characters), and nothing when the section is absent. A
+blocked owns gate always retains the reason and the head of the report. Retains are sent with
+`"async": true` (`memory.retainTimeoutMs`, default 10 s) and tagged `project:<repo>`,
+`agent:roostr`, `source:roostr-dispatch`, `task:<id>`, `kind:<kind>`, `outcome:<status>` and
+`model:<model>` when known. `"hostTag": true` adds `host:<hostname>`; it is off by default.
+
+A failed write appends a line to `~/.roostr/memory-spool.jsonl` (override with
+`memory.spoolFile` or `ROOSTR_MEMORY_SPOOL`). The next retain replays at most 20 entries and
+stops at the first sign the server is down. Entries older than 14 days, the oldest beyond 500
+lines and entries for a missing bank are dropped.
+
+### Status
+
+```sh
+roostr memory status [--json]
+```
+
+Prints whether memory is on and why, the server host, the resolved bank and whether it
+exists, one timed recall, the spool size and age, and the `memory_recall` and `memory_retain`
+ledger notes of the last 7 days. It exits 0 when memory is off or healthy, and 1 when memory
+is on but the bank is missing or the server does not answer. It writes nothing.
+
+## Resource governor
+
+`roostr governor` prints the limits and whether this host can take another worker right
+now. Every local spawn clears the same gate: `roostr run`, `roostr tasks dispatch`, the
+board and the daemon (`src/runner.js` `spawnHeadless`, `src/governor.js` `checkCapacity`).
+A full host refuses with the number and the limit, for example
+`host is full: 500 MB RAM available (need 1024 MB)`. `tasks dispatch` holds the rest of
+the wave instead of failing it and exits 0; the tasks stay `pending`.
+
+```json
+{ "governor": { "macMaxLivePanes": 3, "swapThresholdPct": 80, "idleReapMinutes": 30,
+                "minAvailableMb": 1024, "maxLoadPerCpu": 4 } }
+```
+
+A mac placement is not gated locally (the RAM is on the other machine), and waking a
+hibernated worker after an approval is never gated. `--ignore-governor` (on `run` and
+`tasks dispatch`) or `ROOSTR_GOVERNOR=off` skips the check. The idle reaper uses
+`idleReapMinutes`.
 
 ## Backups
 

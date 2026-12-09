@@ -14,6 +14,18 @@ const DEFAULT_MAX_BYTES = 5 * 1024 * 1024; // 5 MB
 const DEFAULT_MAX_DAYS = 30;
 const DEFAULT_ARCHIVE_SUFFIX = '.1';
 const DEFAULT_MAX_ARCHIVES = 10;
+// The ledger is the audit trail the state backup exists to protect, so it keeps
+// more generations than the sampled stores. Everything else stays at ten. The
+// state backup script copies these archives along with the active file.
+const LEDGER_BASENAME = 'orchestration.jsonl';
+const LEDGER_MAX_ARCHIVES = 30;
+
+// The keep count for one file: an explicit caller option wins, then the ledger
+// gets its own raised default, then every other store keeps ten.
+function maxArchivesFor(file, options = {}) {
+  if (Number.isInteger(options.maxArchives) && options.maxArchives > 0) return options.maxArchives;
+  return path.basename(file) === LEDGER_BASENAME ? LEDGER_MAX_ARCHIVES : DEFAULT_MAX_ARCHIVES;
+}
 
 function resolveRetentionDays(options = {}) {
   if (typeof options.maxDays === 'number' && Number.isFinite(options.maxDays) && options.maxDays > 0) {
@@ -84,9 +96,7 @@ function rotate(file, options = {}) {
   try {
     // Numbered archives keep more than one generation. Rename from the top
     // down so nothing is overwritten, and prune beyond the keep count.
-    const keep = Number.isInteger(options.maxArchives) && options.maxArchives > 0
-      ? options.maxArchives
-      : DEFAULT_MAX_ARCHIVES;
+    const keep = maxArchivesFor(file, options);
     const existing = archiveList(file)
       .map((p) => Number(p.slice((file + '.').length)))
       .filter(Number.isFinite)
@@ -121,7 +131,10 @@ module.exports = {
   DEFAULT_MAX_DAYS,
   DEFAULT_ARCHIVE_SUFFIX,
   DEFAULT_MAX_ARCHIVES,
+  LEDGER_BASENAME,
+  LEDGER_MAX_ARCHIVES,
   archiveList,
+  maxArchivesFor,
   resolveRetentionDays,
   rotate,
   maybeRotate,

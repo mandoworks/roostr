@@ -1,0 +1,40 @@
+#!/bin/sh
+# Sample post-commit hook for the skills repo.
+#
+# This is a sample. roostr never installs it. To use it, copy this file to
+# .git/hooks/post-commit inside the skills repo and make it executable, or save
+# it as post-commit under a core.hooksPath directory. Install it as post-merge
+# too: a fast-forward merge makes no commit, so post-commit does not run.
+#
+# It syncs only from the main checkout on main or master. A linked worktree or
+# another branch holds work nobody has reviewed, and a sync marks text trusted.
+#
+# After each commit or merge it runs the single sync command: the changed skill text is
+# copied into the roostr library with trust, the index is rebuilt and the
+# shipped copies in the roostr repo are refreshed. A commit is then the only
+# edit step, and nothing downstream can drift.
+#
+# The hook is best effort: it exits 0 when roostr is missing or the sync fails,
+# because a post-commit hook must never make a commit look broken.
+
+set -u
+
+repo="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
+[ -n "$repo" ] || exit 0
+
+git_dir="$(git rev-parse --path-format=absolute --git-dir 2>/dev/null)" || exit 0
+common_dir="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || exit 0
+[ "$git_dir" = "$common_dir" ] || exit 0
+case "$(git symbolic-ref --short -q HEAD)" in
+  main|master) ;;
+  *) exit 0 ;;
+esac
+
+roostr_bin="${ROOSTR_BIN:-}"
+if [ -z "$roostr_bin" ]; then
+  roostr_bin="$(command -v roostr 2>/dev/null)" || exit 0
+fi
+[ -n "$roostr_bin" ] || exit 0
+
+actor="${ROOSTR_ACTOR:-skills-post-commit}"
+"$roostr_bin" skills sync --from-repo "$repo" --actor "$actor" || exit 0

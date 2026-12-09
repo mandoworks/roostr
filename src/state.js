@@ -86,6 +86,41 @@ function writeJson(file, data) {
   fs.renameSync(tmp, file);
 }
 
+// Replace a task file's content: 2-space indent, and the mode it already has.
+// A symlinked task file keeps its link; the target is what gets replaced.
+function writeTaskFile(file, data) {
+  let target = file;
+  let mode = null;
+  try {
+    target = fs.realpathSync(file);
+    mode = fs.statSync(target).mode & 0o7777;
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e;
+  }
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  const tmp = `${target}.${process.pid}.${++tmpSeq}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', { mode: 0o600 });
+  if (mode !== null) fs.chmodSync(tmp, mode);
+  fs.renameSync(tmp, target);
+}
+
+// The one way to change an existing task file: lock, re-read, let `mutate`
+// apply only its own change, write. `mutate` must be synchronous; returning
+// false leaves the file untouched. Returns the content as it now stands.
+function updateTaskFile(file, mutate) {
+  let key = path.resolve(file);
+  try {
+    key = fs.realpathSync(key);
+  } catch (e) {
+    // A missing file fails on the read below.
+  }
+  return withFileLock(key, () => {
+    const raw = JSON.parse(fs.readFileSync(key, 'utf8'));
+    if (mutate(raw) !== false) writeTaskFile(key, raw);
+    return raw;
+  });
+}
+
 // Best-effort liveness check for a lock holder's pid. EPERM means the process
 // exists but we may not signal it, which still counts as alive.
 function pidAlive(pid) {
@@ -109,6 +144,9 @@ function sleepMs(ms) {
 // up to timeoutMs before giving up. `fn` runs with the lock held and its return
 // value is passed through.
 const heldLocks = new Set();
+// The creator writes its pid just after the exclusive create, so a lock that is
+// still empty this soon is held, not abandoned.
+const EMPTY_LOCK_GRACE_MS = 1000;
 
 function withFileLock(file, fn, opts = {}) {
   // Reentrant inside one process: an outer mutation may call a helper that
@@ -126,16 +164,22 @@ function withFileLock(file, fn, opts = {}) {
     } catch (e) {
       if (e.code !== 'EEXIST') throw e;
       let holder = null;
+      let starting = false;
       try {
         holder = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
       } catch (e2) {
-        holder = null;
+        try {
+          starting = Date.now() - fs.statSync(lockPath).mtimeMs < EMPTY_LOCK_GRACE_MS;
+        } catch (e6) {
+          if (e6.code === 'ENOENT') continue; // released meanwhile
+          throw e6;
+        }
       }
       const holderPid = holder && Number(holder.pid);
       const holderAt = holder && Number(holder.at);
       const dead = !holderPid || !pidAlive(holderPid);
       const stale = !holderAt || (Date.now() - holderAt) > staleMs;
-      if (dead || stale) {
+      if (!starting && (dead || stale)) {
         try {
           fs.unlinkSync(lockPath);
         } catch (e3) {
@@ -180,4 +224,4 @@ function updateJson(file, fallback, mutatorFn) {
 const load = readJson;
 const save = writeJson;
 
-module.exports = { stateDir, validWorkerId, validPaneId, paneFile, eventFile, readJson, writeJson, load, save, withFileLock, updateJson };
+module.exports = { stateDir, validWorkerId, validPaneId, paneFile, eventFile, readJson, writeJson, load, save, withFileLock, updateJson, writeTaskFile, updateTaskFile };

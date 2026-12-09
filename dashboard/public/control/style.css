@@ -1163,6 +1163,116 @@ dialog input[type="text"] {
   margin-left: 6px;
 }
 
+/* Plan approval card: a table on a wide screen, one block per task on a phone. */
+.plan-approval {
+  margin: 6px 0;
+  min-width: 0;
+}
+
+.plan-meta {
+  font-size: 0.8rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+  margin-bottom: 6px;
+}
+
+.plan-warning {
+  margin: 6px 0;
+  padding: 8px;
+  border: 1px solid var(--amber);
+  border-radius: 6px;
+  color: var(--amber);
+  font-size: 0.85rem;
+}
+
+.plan-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+}
+
+.plan-table th,
+.plan-table td {
+  text-align: left;
+  vertical-align: top;
+  padding: 6px;
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+
+.plan-table th {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.plan-brief {
+  font-size: 0.75rem;
+}
+
+.plan-verify {
+  font-family: monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.plan-owns {
+  margin: 0;
+  padding-left: 16px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.78rem;
+}
+
+.plan-apply {
+  margin-top: 6px;
+  font-size: 0.85rem;
+}
+
+.plan-apply-ok {
+  color: var(--green);
+}
+
+.plan-apply-bad {
+  color: var(--red);
+}
+
+.approval-card-plan .approval-actions button {
+  min-height: 44px;
+  min-width: 96px;
+}
+
+@media (max-width: 640px) {
+  .plan-table thead {
+    display: none;
+  }
+
+  .plan-table,
+  .plan-table tbody,
+  .plan-table tr,
+  .plan-table td {
+    display: block;
+    width: 100%;
+  }
+
+  .plan-table tr {
+    border-top: 1px solid var(--border);
+    padding: 6px 0;
+  }
+
+  .plan-table td {
+    border-top: 0;
+    padding: 3px 0;
+  }
+
+  .plan-table td::before {
+    content: attr(data-label);
+    display: block;
+    color: var(--muted);
+    font-size: 0.7rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+}
+
 /* ------------------------------------------------------------------ pages */
 
 .page-tabs {

@@ -43,6 +43,7 @@ function resumeCommand(tool, session) {
   let args;
   if (kind === 'claude') args = ['--resume', session];
   else if (kind === 'agy') args = ['--conversation', session];
+  else if (kind === 'dsh') args = ['--profile', 'headless', '--session-id', session];
   else if (kind === 'opencode' || kind === 'kilo') args = ['--session', session];
   else args = ['--session', session];
   return [kind, ...args].join(' ');

@@ -1,3 +1,7 @@
+> Historical: written 2026-11-18, kept for design context. The shipped leaderboard is
+> `web/server.js`, not the static pages this plan describes. Current status is in
+> [../roadmap.md](../roadmap.md).
+
 # PLAN: Community leaderboards and arena read path
 
 Implements `docs/leaderboards-design.md` (grill-shaped MVP). Goal: help community members choose `agent/tool + model + effort` by task kind using sanitized Roostr arena outcome data.

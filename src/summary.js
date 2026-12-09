@@ -14,14 +14,15 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const config = require('./config');
 const ledger = require('./ledger');
 const evidence = require('./evidence');
 const state = require('./state');
 const stateDir = require('./state-dir');
 
-const EFFORTS = ['low', 'medium', 'high'];
+const EFFORTS = config.EFFORTS;
 const TIERS = ['fast', 'balanced', 'reasoning'];
-const EFFORT_TIER = { low: 'fast', medium: 'balanced', high: 'reasoning' };
+const EFFORT_TIER = config.TIER_BY_EFFORT;
 const OUTCOME_ALIASES = { accepted: 'pass', abandoned: 'fail' };
 
 function summaryPath() {
@@ -88,7 +89,7 @@ function bestModel(byModel) {
 }
 
 function effortOf(value) {
-  return EFFORTS.includes(value) ? value : 'medium';
+  return EFFORTS.includes(value) ? value : 'unknown';
 }
 
 function tierOf(value, effort) {
@@ -221,6 +222,7 @@ function summarize(options = {}) {
   const cutoff = now - days * 24 * 60 * 60 * 1000;
 
   const rows = evidence.rowsFromEntries(entries, { cutoff, onWarn });
+  const coverage = evidence.coverageFromEntries(entries, { cutoff, now });
 
   const kinds = new Map();
   const allEffort = new Map(EFFORTS.map((e) => [e, newStats()]));
@@ -299,6 +301,7 @@ function summarize(options = {}) {
     generated_at: new Date(now).toISOString(),
     days,
     runs,
+    coverage,
     by_kind: byKind,
     by_kind_model: byKindModel,
     by_kind_effort: byKindEffort,
@@ -320,7 +323,11 @@ function flagValue(args, name) {
 }
 
 function formatText(data) {
-  const lines = [`summary:     ${data.runs} finished runs · ${data.days} days`];
+  const cov = data.coverage || { labelled: data.runs, total: data.runs, unknown: 0 };
+  const lines = [
+    `summary:     ${data.runs} finished runs · ${data.days} days`,
+    `coverage:    labelled ${cov.labelled} of ${cov.total}${cov.unknown ? ` · ${cov.unknown} unknown (>24h)` : ''}`,
+  ];
   for (const [kind, s] of Object.entries(data.by_kind)) {
     const cost = s.avg_cost_usd === null ? '?' : `$${s.avg_cost_usd}`;
     lines.push(`${kind}:${' '.repeat(Math.max(1, 12 - kind.length))}${s.count} runs · ${s.first_try_pass_rate ?? '?'}% first try · ${cost} avg`);
@@ -380,5 +387,6 @@ module.exports = {
   writeSummary,
   readEntriesFromFile,
   normalizeGlobal,
+  formatText,
   main,
 };

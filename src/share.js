@@ -186,7 +186,7 @@ function envelopeFor(spawn, outcome, deps = {}) {
     id: outcome.runId,
     at: outcome.at || spawn.at,
     host,
-    tool: spawn.tool || spawn.recommendedTool || deps.tool || 'unknown',
+    tool: spawn.tool || deps.tool || 'unknown',
     model: spawn.model || 'unknown',
     effort: spawn.effort || 'unknown',
     kind: spawn.kind || 'feature',

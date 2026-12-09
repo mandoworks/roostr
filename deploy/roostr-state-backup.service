@@ -1,0 +1,11 @@
+[Unit]
+Description=Nightly backup of roostr state (ledger, approvals, registry, task history)
+Documentation=man:systemd.timer(5)
+
+[Service]
+Type=oneshot
+EnvironmentFile=-%h/.roostr/state-backup.env
+ExecStart=%h/workspace/roostr/scripts/backup-state.sh
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

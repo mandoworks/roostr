@@ -8,7 +8,7 @@
 
 **Headless multi-agent coding orchestration with git-worktree isolation and empirical model routing.**
 
-Zero-dependency Node >= 22 control plane that works standalone with `claude`, `opencode`, `kilo`, `agy`, `codex`, and `t3`. [Herdr](https://herdr.dev) is strictly an optional terminal viewer via `roostr attach --herdr`; the daemon, registry, worktree dispatch, approvals, and board all run headless without it.
+Zero-dependency Node >= 22 control plane that works standalone with `claude`, `opencode`, `kilo`, `agy`, `codex`, `dsh`, and `t3`. [Herdr](https://herdr.dev) is strictly an optional terminal viewer via `roostr attach --herdr`; the daemon, registry, worktree dispatch, approvals, and board all run headless without it.
 
 ```
 🐓ROOSTR🐓  example crew                                                  14:30  load 1.50 1.25 1.00
@@ -121,7 +121,7 @@ See the live board preview at [roostr.mando.works](https://roostr.mando.works/).
 
 ## Multi-Agent Orchestration & Empirical Routing (`[O orchestrate]`)
 
-Roostr includes a data-driven orchestration engine and canonical agent skill ([`skills/roostr/SKILL.md`](skills/roostr/SKILL.md)) for planning, routing, and supervising multi-agent crews inside Herdr:
+Roostr includes a data-driven orchestration engine and canonical agent skill ([`skills/roostr/SKILL.md`](skills/roostr/SKILL.md)) for planning, routing, and supervising multi-agent crews in a terminal or a T3 thread:
 
 - **4-Tab `[O orchestrate]` TUI Hub (`O` or `T` key)**:
   1. **`1 tasks · advisor`**: Bind your active plan (`docs/orchestration-plan.md` + `docs/orchestration/tasks.json`), inspect per-task tool/effort/model recommendations backed by historical pass rates, override effort (`Space`) or model (`Enter`) in place, and copy ready-to-run `roostr spawn` commands (`c`).
@@ -140,7 +140,7 @@ Roostr includes a data-driven orchestration engine and canonical agent skill ([`
   roostr arena --share                      # print & copy your 30-day pass-rate + effort leaderboard card
   ```
 
-See [docs/orchestration.md](docs/orchestration.md) and [skills/roostr/SKILL.md](skills/roostr/SKILL.md) for the complete Head Honcho, event-driven Daemon, and warm-pane context reset workflow.
+See the [wiki](docs/wiki/index.md) and [skills/roostr/SKILL.md](skills/roostr/SKILL.md) for the complete worker, approval and T3 workflow.
 
 ## Backups and Workspace Recovery
 
@@ -150,7 +150,7 @@ Roostr saves workspace layouts (panes, working directories, active models, split
 * **Inspect and preview**: Use arrow keys to cycle through saved workspaces and versions.
 * **Restore safely**: Press `r` to restore the selected snapshot. Roostr builds a fresh workspace (`*restored`) without altering or touching your active panes.
 * **Respawn a workspace**: press `X` in the board to rebuild the current workspace and reopen the board in it, resuming every agent's conversation, so new agents pick up plugin or config changes. From the CLI use `roostr respawn --workspace <id|label> --yes`. It refuses while an agent is working or when a session cannot be found; `--force` overrides both.
-* **Session log**: press `L` (or run `roostr log`) to see recent opencode and kilo conversations. `enter` reopens one in the current workspace, so a closed tab is not a lost conversation.
+* **Session log**: press `L` (or run `roostr log`) to see recent opencode, kilo and dsh conversations. `enter` reopens one in the current workspace, so a closed tab is not a lost conversation.
 * **CLI usage**:
   ```sh
   roostr backups
@@ -203,6 +203,18 @@ checks = ["GREEN: npm test"]
 
 The full schema, including `[worktree].symlink` (to symlink gitignored assets like `.venv`, `node_modules`, and `.env` into dispatched worktrees), `[checks]`, and `[providers.explabs]`, is in [docs/reference.md](docs/reference.md#the-crew-file).
 
+## Headless Claude workers
+
+`roostr run --kind claude` runs with `--permission-mode acceptEdits` and streams events into the run log (`--output-format stream-json --verbose`). By default it may use Read, Edit, Write, Glob, Grep and, in Bash, `tsc`, `vitest`, `npm test`, `git add/commit/diff/status/log`, `grep`, `rg`, `ls`, `cat`, `sed -n` and `mkdir`. `git push`, `docker`, `rm -rf` and `systemctl` are denied.
+
+Replace either list in `~/.roostr/config.json`. A list you set replaces the default one, so repeat the entries you want to keep:
+
+```json
+{ "claude": { "allowedTools": ["Read", "Edit", "Bash(make:*)"], "disallowedTools": ["Bash(git push:*)"] } }
+```
+
+These rules match command prefixes and are not a sandbox: `npm test` runs whatever the repo's scripts say, and the worker can edit them.
+
 ## Security
 
 - The crew file is code. Anyone who can edit it can run commands as you, so a new or changed file runs nothing until you press `a` to allow its content hash.
@@ -234,6 +246,17 @@ Core `roostr` has zero npm runtime dependencies and runs on Node.js builtins alo
 - **[tokscale](https://github.com/junhoyeo/tokscale)** (optional CLI on `PATH`): powers exact per-session token/cost attribution (for the board and ledger outcomes) and daily/hourly spend views (`--today`).
 - **Clean fallback**: when `tokscale` is not installed, `roostr` continues working normally and leaves unreported token/cost fields as `?` / `null` (unless the worker CLI itself reports them, such as `claude --output-format json` or T3 usage).
 
+## Documentation
+
+Start with [docs/wiki/index.md](docs/wiki/index.md). It maps the architecture, the design
+records, the runbooks and the recurring problems. Then:
+
+- [docs/roadmap.md](docs/roadmap.md): what ships now, what is in the unreleased train, and
+  what is still open.
+- [docs/reference.md](docs/reference.md): the full CLI, config and crew-file reference.
+- [docs/history/](docs/history/): point-in-time records kept for context, never current
+  instructions.
+
 ## Development
 
 ```sh
@@ -241,7 +264,7 @@ Core `roostr` has zero npm runtime dependencies and runs on Node.js builtins alo
 node --test test/*.test.js
 ```
 
-Tests use node:test with sample footers for every adapter, TOML reader cases, and a render snapshot (`UPDATE_SNAPSHOTS=1` rewrites it). Every Herdr CLI call lives in `src/herdr.js`.
+Tests use node:test with sample footers for every adapter, TOML reader cases, and a render snapshot (`UPDATE_SNAPSHOTS=1` rewrites it). Every Herdr CLI call lives in `src/viewers/herdr.js`; `src/herdr.js` is a non-throwing compatibility re-export.
 
 ## Acknowledgements
 

@@ -765,9 +765,11 @@ function authenticateToken(req, roostrStateDir) {
 
 const SPAWN_DIRECT_TOOLS = ['opencode', 'claude', 'kilo', 'agy'];
 const SPAWN_TOOLS = [...SPAWN_DIRECT_TOOLS, 't3'];
-const SPAWN_EFFORTS = ['low', 'medium', 'high', 'xhigh'];
+const roostrConfig = lazyRequire('../../src/config');
+const SPAWN_EFFORTS = (roostrConfig && Array.isArray(roostrConfig.EFFORTS)
+  ? roostrConfig.EFFORTS
+  : ['low', 'medium', 'high', 'xhigh', 'max']).slice();
 const SPAWN_HOSTS = ['ovh', 'mac'];
-const LEDGER_EFFORTS = new Set(['low', 'medium', 'high']);
 const SPAWN_TASK_MAX = 512;
 const SPAWN_MODEL_MAX = 128;
 const T3_PROVIDER_MAX = 128;
@@ -787,6 +789,12 @@ function lazyRequire(specifier) {
   } catch {
     return null;
   }
+}
+
+// The `governor` block of the operator's config, or undefined for the defaults.
+function configuredGovernor() {
+  const governor = lazyRequire('../../src/governor');
+  return governor && typeof governor.configured === 'function' ? governor.configured() : undefined;
 }
 
 function t3Module(deps = {}) {
@@ -1145,7 +1153,7 @@ async function spawnWorker(roostrStateDir, body, deps = {}) {
 
   const gate = canSpawn(
     roostrStateDir,
-    { placement: host, host, placementReason: fields.macReason, config: deps.governorConfig },
+    { placement: host, host, placementReason: fields.macReason, config: deps.governorConfig || configuredGovernor() },
     deps
   );
   if (!gate.allowed) {
@@ -1186,6 +1194,12 @@ async function spawnWorker(roostrStateDir, body, deps = {}) {
     opts.logsDir = paths.logsDir;
   }
 
+  // The run id exists before the launch, so ROOSTR_RUN_ID, the registry row
+  // and the ledger row agree.
+  const runId = crypto.randomUUID();
+  opts.runId = runId;
+  const at = new Date().toISOString();
+
   let result;
   try {
     result = await spawnHeadless(opts, deps.runnerDeps || {});
@@ -1196,26 +1210,31 @@ async function spawnWorker(roostrStateDir, body, deps = {}) {
     return { ok: false, status: 502, error: (result && result.error) || 'spawn failed' };
   }
 
-  // Best-effort ledger record; a ledger hiccup must never undo a live spawn.
+  // The worker is already running: a lost row is reported, never fatal.
   try {
     const ledger = deps.ledger || lazyRequire('../../src/ledger');
-    if (ledger && typeof ledger.spawn === 'function') {
-      const spawnOpts = {
-        paneId: result.id,
-        task,
-        role: 'worker',
-        kind: tool || 'opencode',
-      };
-      if (fields.effort && LEDGER_EFFORTS.has(fields.effort)) spawnOpts.effort = fields.effort;
-      if (fields.model) spawnOpts.model = fields.model;
-      ledger.spawn(spawnOpts, paths.dir ? path.join(paths.dir, 'orchestration.jsonl') : undefined);
-    }
-  } catch {
-    // The worker is already running; the ledger is advisory only.
+    const record = ledger && (ledger.recordSpawn || ledger.spawn);
+    if (typeof record !== 'function') throw new Error('ledger unavailable');
+    record({
+      runId,
+      at,
+      paneId: result.id,
+      task,
+      role: 'worker',
+      // `kind` doubles as the tool when no tool is given.
+      kind: fields.tool ? fields.kind : null,
+      tool: opts.kind,
+      model: fields.model,
+      effort: fields.effort,
+      t3Options,
+    }, paths.dir ? path.join(paths.dir, 'orchestration.jsonl') : undefined);
+  } catch (err) {
+    (deps.stderr || process.stderr).write(`roostr dashboard: spawn row not written for ${result.id}: ${err.message}\n`);
   }
 
   const worker = listWorkers(roostrStateDir).find((w) => w && w.id === result.id) || {
     id: result.id,
+    runId,
     pid: result.pid,
     command: result.command,
     logFile: result.logFile,
@@ -1231,7 +1250,7 @@ async function spawnWorker(roostrStateDir, body, deps = {}) {
     mode: 'headless',
     source: 'reported',
   };
-  return { ok: true, worker };
+  return { ok: true, worker, runId };
 }
 
 module.exports = {

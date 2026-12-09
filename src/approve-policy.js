@@ -49,8 +49,18 @@ const SHELL_INTERPRETERS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'ash', '
 
 // Git global options. The value form consumes the next token so the real
 // subcommand is found past `git -C <dir> push` and `git --no-pager push`.
-const GIT_VALUE_OPTS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env']);
-const GIT_BOOL_OPTS = new Set(['--no-pager', '--paginate', '-P', '--literal-pathspecs', '--bare', '--no-optional-locks']);
+const GIT_VALUE_OPTS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env', '--super-prefix', '--attr-source']);
+const GIT_BOOL_OPTS = new Set([
+  '--no-pager', '--paginate', '-p', '-P', '--bare', '--no-optional-locks', '--no-replace-objects',
+  '--literal-pathspecs', '--glob-pathspecs', '--noglob-pathspecs', '--icase-pathspecs',
+  '--no-lazy-fetch', '--no-advice', '--version', '-v', '--help', '-h', '--html-path', '--man-path', '--info-path',
+]);
+const GIT_ATTACHED_RE = /^(-[Cc].|--(git-dir|work-tree|namespace|exec-path|config-env|super-prefix|attr-source|list-cmds)=)/;
+
+// Shell long options known to take no value and run no file named on the line.
+const SHELL_BOOL_OPTS = new Set([
+  '--noprofile', '--norc', '--posix', '--login', '--restricted', '--verbose', '--noediting', '--version', '--help',
+]);
 
 const OPERATOR_RE = /\|\||&&|>>|<<|\$\(|[|&;<>()`]/g;
 
@@ -59,17 +69,30 @@ const OPERATOR_RE = /\|\||&&|>>|<<|\$\(|[|&;<>()`]/g;
 // so `curl|sh`, `ls&&rm`, `bash -c "rm -rf /"` and `/usr/bin/rm` all expose
 // their verb. A raw string is inherently ambiguous, so this is deliberately
 // conservative: anything that looks risky is treated as risky.
-function tokenizeCommand(command) {
+function splitWords(command) {
   let text;
-  if (Array.isArray(command)) text = command.map((part) => String(part)).join(' ');
+  // Argv elements that are empty or hold spaces are quoted, so they keep their
+  // slot and the split stays visible to isUnclear().
+  if (Array.isArray(command)) text = command.map(String).map((part) => (/^$|\s/.test(part) ? `"${part}"` : part)).join(' ');
   else if (command === undefined || command === null) text = '';
   else text = String(command);
-  if (!text) return [];
   return text
     .replace(OPERATOR_RE, (op) => ` ${op} `)
     .split(/\s+/)
-    .map((token) => token.replace(/^['"]+|['"]+$/g, ''))
     .filter(Boolean);
+}
+
+// An empty word stays as `""` so it still fills an option's value slot.
+function tokenizeCommand(command) {
+  return splitWords(command).map((word) => word.replace(/^['"]+|['"]+$/g, '') || '""');
+}
+
+// True when a word may not be what the program receives: half of a quoted or
+// escaped value, or something a shell would expand.
+function isUnclear(word) {
+  return word.split('"').length % 2 === 0
+    || word.split("'").length % 2 === 0
+    || /[\\$`]/.test(word);
 }
 
 // The program name of a token, so `/usr/bin/rm` and `./rm` are seen as `rm`.
@@ -80,23 +103,31 @@ function baseName(token) {
 }
 
 // Every git subcommand in the token stream, skipping global options and their
-// values so `git -C . push` and `git --no-pager push` both yield `push`.
-function gitSubcommands(tokens) {
+// values so `git -C. push` and `git --no-pager push` both yield `push`.
+// `unsure` is set when the subcommand cannot be established.
+function scanGit(tokens, words) {
   const subs = [];
+  let unsure = false;
   for (let i = 0; i < tokens.length; i++) {
     if (baseName(tokens[i]) !== 'git') continue;
     let j = i + 1;
-    while (j < tokens.length) {
+    while (j < tokens.length && tokens[j].startsWith('-')) {
       const token = tokens[j];
-      if (GIT_VALUE_OPTS.has(token)) { j += 2; continue; }
-      if (GIT_BOOL_OPTS.has(token)) { j += 1; continue; }
-      if (/^-c./.test(token)
-        || /^--(git-dir|work-tree|namespace|exec-path|config-env)=/.test(token)) { j += 1; continue; }
-      break;
+      const separate = GIT_VALUE_OPTS.has(token);
+      if (!separate && !GIT_BOOL_OPTS.has(token) && !GIT_ATTACHED_RE.test(token)) unsure = true;
+      const end = j + (separate ? 2 : 1);
+      if (words.slice(j, end).some(isUnclear)) unsure = true;
+      // A command-line alias can turn any word into `push`.
+      const value = separate ? tokens[j + 1] || '' : token.replace(/^(-c|--config-env=)/, '');
+      if (/^(-c|--config-env)/.test(token) && /^['"]*alias\./i.test(value)) unsure = true;
+      j = end;
     }
-    if (j < tokens.length && !tokens[j].startsWith('-')) subs.push(baseName(tokens[j]));
+    const sub = tokens[j];
+    if (sub === undefined || SHELL_OPERATORS.has(sub)) continue;
+    if (!/^[\w./-]+$/.test(sub)) unsure = true;
+    subs.push(baseName(sub));
   }
-  return subs;
+  return { subs, unsure };
 }
 
 // `-rf`, `-fr` and `-r -f` all mean recursive force; anything else is a bare rm.
@@ -107,16 +138,32 @@ function rmFlags(tokens) {
   return { recursive, force, rrf: recursive && force };
 }
 
+// What the arguments after a shell make it run. Every option is inspected, and
+// one this parser does not know counts as running something.
+function shellArgsDanger(args) {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (SHELL_OPERATORS.has(arg)) return null;
+    if (SHELL_BOOL_OPTS.has(arg) || arg === '-' || arg === '--') continue;
+    if (arg === '--command') return 'shell -c';
+    if (!/^[-+][A-Za-z]+$/.test(arg)) return 'shell';
+    if (/^-.*c/.test(arg)) return 'shell -c';
+    // `-o pipefail` and `-O extglob` consume the next word.
+    if (/[oO]$/.test(arg) && /^\w+$/.test(args[i + 1] || '')) i += 1;
+  }
+  return null;
+}
+
 // A shell interpreter is dangerous only when it can run a hidden command:
 // with `-c`, with a script argument, or downstream of a pipe.
 function shellDanger(tokens) {
   for (let i = 0; i < tokens.length; i++) {
     if (!SHELL_INTERPRETERS.has(baseName(tokens[i]))) continue;
     const prev = tokens[i - 1];
-    const next = tokens[i + 1];
-    if (next && /^-[A-Za-z]*c[A-Za-z]*$/.test(next)) return 'shell -c';
+    const danger = shellArgsDanger(tokens.slice(i + 1));
+    if (danger === 'shell -c') return danger;
     if (prev === '|' || prev === '||') return 'shell';
-    if (next && !next.startsWith('-') && !SHELL_OPERATORS.has(next)) return 'shell';
+    if (danger) return danger;
   }
   return null;
 }
@@ -128,12 +175,17 @@ const DENYLIST = [
   {
     id: 'git-push',
     label: 'git push',
-    test: (tokens) => gitSubcommands(tokens).includes('push'),
+    test: (tokens, words) => scanGit(tokens, words).subs.includes('push'),
   },
   {
     id: 'git-reset-hard',
     label: 'git reset --hard',
-    test: (tokens) => gitSubcommands(tokens).includes('reset') && tokens.includes('--hard'),
+    test: (tokens, words) => scanGit(tokens, words).subs.includes('reset') && tokens.includes('--hard'),
+  },
+  {
+    id: 'git-unparsed',
+    label: 'git unparsed',
+    test: (tokens, words) => scanGit(tokens, words).unsure,
   },
   {
     id: 'rm',
@@ -297,9 +349,10 @@ function matchesRule(rule, command) {
 function denylisted(command) {
   const list = tokenizeCommand(command);
   if (list.length === 0) return [];
+  const words = splitWords(command);
   const out = [];
   for (const entry of DENYLIST) {
-    if (!entry.test(list)) continue;
+    if (!entry.test(list, words)) continue;
     out.push(typeof entry.label === 'function' ? entry.label(list) : entry.label);
   }
   return out;

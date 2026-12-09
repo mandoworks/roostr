@@ -22,7 +22,7 @@ const USAGE = [
   'usage: roostr skills index [--json]',
   '       roostr skills list [--json]',
   '       roostr skills lint [--json]',
-  '       roostr skills recommend --task "<text>" --kind <kind> [--json]',
+  '       roostr skills recommend --task "<text>" --kind <kind> [--project <name>] [--owns <p1,p2>] [--json]',
   '       roostr skills import|queue|verify|disable|enable|diff|trust|untrust|dry-run ...',
 ].join('\n');
 
@@ -88,6 +88,28 @@ function parseYamlList(block, key, { lowercase = false, max = 12 } = {}) {
   return items.slice(0, max);
 }
 
+// One scalar value from a front matter block. A block scalar (`key: >-` or
+// `key: |` followed by indented lines) is joined into a single line. Before this,
+// 30 of the skills repo's 68 descriptions read as ">-" and could never match a task.
+function frontMatterText(block, key) {
+  const lines = String(block).split(/\r?\n/);
+  const head = new RegExp(`^${key}:\\s*(.*)$`);
+  for (let i = 0; i < lines.length; i += 1) {
+    const m = head.exec(lines[i]);
+    if (!m) continue;
+    const rest = m[1].trim();
+    if (!/^[>|][+-]?\d*$/.test(rest)) return unquote(rest);
+    const parts = [];
+    for (let j = i + 1; j < lines.length; j += 1) {
+      if (lines[j].trim() === '') continue;
+      if (!/^[ \t]/.test(lines[j])) break;
+      parts.push(lines[j].trim());
+    }
+    return parts.join(' ');
+  }
+  return '';
+}
+
 // Front matter only counts when the file opens with a `---` fence and closes it.
 // Returns null for a file without one, which the index then ignores.
 function parseFrontMatter(source) {
@@ -95,13 +117,13 @@ function parseFrontMatter(source) {
   if (!match) return null;
   const block = match[1];
   const name = /^name:\s*(.+)$/m.exec(block);
-  const description = /^description:\s*(.+)$/m.exec(block);
   const cleanName = unquote(name ? name[1] : '');
-  const cleanDescription = unquote(description ? description[1] : '');
+  const cleanDescription = frontMatterText(block, 'description');
   if (!cleanName || !cleanDescription) return null;
   const tagList = parseYamlList(block, 'tags', { lowercase: true, max: 12 });
+  const projectList = parseYamlList(block, 'projects', { lowercase: false, max: 24 });
   const pathList = parseYamlList(block, 'paths', { lowercase: false, max: 24 });
-  return { name: cleanName, description: cleanDescription, tags: tagList, paths: pathList };
+  return { name: cleanName, description: cleanDescription, tags: tagList, projects: projectList, paths: pathList };
 }
 
 function isDirectory(p) {
@@ -152,9 +174,10 @@ function addFromLibrary(byName, warn) {
       name: front.name,
       description: front.description,
       tags: front.tags,
+      projects: front.projects || [],
       paths: front.paths || [],
       bytes,
-      maxBytes: Number.isInteger(rev.maxBytes) && rev.maxBytes > 0 ? rev.maxBytes : skillLibrary.MAX_BYTES,
+      maxBytes: Number.isInteger(rev.maxBytes) && rev.maxBytes > 0 ? rev.maxBytes : skillLibrary.HARD_MAX_BYTES,
       root: path.dirname(rev.path),
       dir: rev.path,
       hash: rev.hash,
@@ -212,6 +235,7 @@ function buildIndex(options = {}) {
         name: front.name,
         description: front.description,
         tags: front.tags,
+        projects: front.projects || [],
         paths: front.paths || [],
         bytes,
         root,
@@ -230,6 +254,7 @@ function writeIndex(index, file = indexPath()) {
       name: s.name,
       description: s.description,
       tags: s.tags,
+      projects: Array.isArray(s.projects) ? s.projects : [],
       paths: Array.isArray(s.paths) ? s.paths : [],
       bytes: s.bytes,
       maxBytes: s.maxBytes,
@@ -259,11 +284,12 @@ function loadIndex(file = indexPath()) {
       name,
       description: text(s.description, 2000),
       tags: Array.isArray(s.tags) ? s.tags.map((t) => text(t, 80).toLowerCase()).filter(Boolean) : [],
+      projects: Array.isArray(s.projects) ? s.projects.map((p) => text(p, 120)).filter(Boolean) : [],
       paths: Array.isArray(s.paths) ? s.paths.map((p) => text(p, 200)).filter(Boolean) : [],
       bytes: Number.isFinite(Number(s.bytes)) ? Number(s.bytes) : 0,
       maxBytes: Number.isInteger(Number(s.maxBytes)) && Number(s.maxBytes) > 0
         ? Number(s.maxBytes)
-        : skillLibrary.MAX_BYTES,
+        : skillLibrary.HARD_MAX_BYTES,
       root: text(s.root, 400),
       dir: text(s.dir, 400),
       hash: /^[0-9a-f]{64}$/.test(String(s.hash || '')) ? String(s.hash) : null,
@@ -288,7 +314,7 @@ function lintSkills(options = {}) {
     if (!Array.isArray(s.tags) || s.tags.length === 0) {
       warnings.push({ level: 'warning', skill: s.name, code: 'missing_tags', message: 'missing tags' });
     }
-    const limit = Number.isInteger(s.maxBytes) && s.maxBytes > 0 ? s.maxBytes : skillLibrary.MAX_BYTES;
+    const limit = Number.isInteger(s.maxBytes) && s.maxBytes > 0 ? s.maxBytes : skillLibrary.HARD_MAX_BYTES;
     if (s.bytes > limit) {
       warnings.push({
         level: 'warning',

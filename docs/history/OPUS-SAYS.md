@@ -1,3 +1,7 @@
+> Historical: routing audit dated 2026-11-26 at `a920918`. Most findings were dispatched as
+> the `pkg-*` packages in `docs/orchestration/reports/`; this file records the diagnosis,
+> not current instructions. Live routing is in [../wiki/routing.md](../wiki/routing.md).
+
 # OPUS-SAYS: routing audit before open-source launch
 
 Scope: the model, effort, tool and skills routing loop in roostr (`main` at `a920918`), plus the live evidence in `~/.roostr/`. Audited 2026-11-26.

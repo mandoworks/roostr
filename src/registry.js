@@ -675,6 +675,11 @@ function main(argv = [], deps = {}) {
     }
 
     if (sub === 'token') {
+      // A worker that can issue tokens can give itself any role.
+      if ((deps.env || process.env).ROOSTR_WORKER) {
+        stderr.write('roostr registry token: refused inside a worker (ROOSTR_WORKER is set); a person must run it\n');
+        return 4;
+      }
       if (!flags.label) {
         stderr.write('roostr registry: token needs --label\n');
         return 2;

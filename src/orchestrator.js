@@ -156,7 +156,7 @@ function planSpawn(opts = {}) {
     crew: opts.crew || null,
   });
 
-  const tool = opts.kind || rec.kind || 'claude';
+  const tool = opts.kind || rec.recommendedTool || 'claude';
   const model = opts.model || rec.recommendedModel || '';
   const effort = opts.effort || rec.recommendedEffort || 'medium';
   const tier = opts.tier || rec.recommendedTier || 'balanced';
@@ -255,6 +255,7 @@ async function executeSpawn(opts = {}, deps = {}) {
       role: plan.role,
       name,
       kind: plan.tool,
+      tool: plan.tool,
       model: plan.model,
       effort: plan.effort,
       tier: plan.tier,
@@ -314,6 +315,7 @@ async function executeSpawn(opts = {}, deps = {}) {
     role: plan.role,
     name: plan.name,
     kind: plan.tool,
+    tool: plan.tool,
     model: plan.model,
     effort: plan.effort,
     tier: plan.tier,

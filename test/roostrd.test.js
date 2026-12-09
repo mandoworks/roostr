@@ -13,6 +13,7 @@ const path = require('path');
 const roostrd = require('../src/roostrd');
 const viewers = require('../src/viewers/herdr');
 const tasks = require('../src/tasks');
+const registry = require('../src/registry');
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'roostrd-'));
 test.after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
@@ -95,23 +96,107 @@ test('sampleWorkerRss: sums the tree for a live pid and reports dead ones', () =
 test('reconcileDeadWorkers: fails crashed and dead-hibernated workers, keeps alive ones', () => {
   const table = new Map([[20, { ppid: 1, rss: 10 }]]);
   const updated = [];
-  const reconciled = roostrd.reconcileDeadWorkers({
-    workers: [
-      { id: 'crashed', state: 'working', pid: 77 },
-      { id: 'alive', state: 'working', pid: 20 },
-      { id: 'asleep', state: 'working', pid: 88, hibernated: true },
-      { id: 'asleep-alive', state: 'waiting-approval', pid: 20, hibernated: true },
-      { id: 'done', state: 'done', pid: 55 },
-    ],
-    table,
-    updateStatus: (id, patch) => updated.push([id, patch]),
+  const workers = [
+    { id: 'crashed', state: 'working', pid: 77 },
+    { id: 'alive', state: 'working', pid: 20 },
+    { id: 'asleep', state: 'working', pid: 88, hibernated: true },
+    { id: 'asleep-alive', state: 'waiting-approval', pid: 20, hibernated: true },
+    { id: 'done', state: 'done', pid: 55 },
+  ];
+  const missingTracker = new Map();
+  const updateStatus = (id, patch) => updated.push([id, patch]);
+  // First miss for a working row only records `missingSince`; it is not failed.
+  const processAlive = () => false;
+  const first = roostrd.reconcileDeadWorkers({ workers, table, updateStatus, missingTracker, processAlive, now: 1000 });
+  assert.deepEqual(first, ['asleep']);
+  assert.deepEqual(
+    updated.find(([id]) => id === 'crashed')[1],
+    { missingSince: new Date(1000).toISOString() },
+  );
+  // Second consecutive miss fails the working row.
+  const reconciled = roostrd.reconcileDeadWorkers({ workers, table, updateStatus, missingTracker, processAlive, now: 11000 });
+  reconciled.sort();
+  assert.deepEqual(reconciled, ['asleep', 'crashed']);
+  const crashed = updated.filter(([id, patch]) => id === 'crashed' && patch.state === 'failed');
+  assert.deepEqual(crashed[0][1], { state: 'failed', exitCode: null, missingSince: null });
+  const asleep = updated.find(([id, patch]) => id === 'asleep' && patch.state === 'failed');
+  assert.equal(asleep[1].note, 'died while hibernated');
+  assert.equal(asleep[1].hibernated, false);
+  // The live pids were never touched.
+  assert.deepEqual(updated.filter(([id]) => id === 'alive' || id === 'asleep-alive'), []);
+});
+
+test('reconcileDeadWorkers: an empty table is not death; it probes the pid', () => {
+  const updates = [];
+  const out = roostrd.reconcileDeadWorkers({
+    workers: [{ id: 'live', state: 'working', pid: 4242 }],
+    table: new Map(),
+    processAlive: () => true,
+    updateStatus: (id, patch) => updates.push([id, patch]),
+    missingTracker: new Map(),
   });
-  assert.deepEqual(reconciled, ['crashed', 'asleep']);
-  assert.deepEqual(updated[0], ['crashed', { state: 'failed', exitCode: null }]);
-  assert.equal(updated[1][0], 'asleep');
-  assert.equal(updated[1][1].state, 'failed');
-  assert.equal(updated[1][1].note, 'died while hibernated');
-  assert.equal(updated[1][1].hibernated, false);
+  assert.deepEqual(out, []);
+  assert.deepEqual(updates, []);
+});
+
+test('reconcileDeadWorkers: a failed ps snapshot is not death; it probes the pid', () => {
+  const failed = new Map();
+  failed.complete = false;
+  const updates = [];
+  const out = roostrd.reconcileDeadWorkers({
+    workers: [{ id: 'live', state: 'working', pid: 4242 }],
+    table: failed,
+    processAlive: () => true,
+    updateStatus: (id, patch) => updates.push([id, patch]),
+    missingTracker: new Map(),
+  });
+  assert.deepEqual(out, []);
+  assert.deepEqual(updates, []);
+});
+
+test('reconcileDeadWorkers: a pid missing from a populated table is probed before failing', () => {
+  const updates = [];
+  const args = {
+    workers: [{ id: 'live', mode: 'headless', state: 'working', pid: 4242 }],
+    table: new Map([[1, { ppid: 0, rss: 1 }]]),
+    processAlive: () => true,
+    groupAlive: () => false,
+    updateStatus: (id, patch) => updates.push([id, patch]),
+    missingTracker: new Map(),
+  };
+  roostrd.reconcileDeadWorkers(args);
+  roostrd.reconcileDeadWorkers(args);
+  assert.deepEqual(updates, []);
+});
+
+test('reconcileDeadWorkers: a dead supervisor with a live process group is not failed', () => {
+  const args = {
+    workers: [{ id: 'orphan', mode: 'headless', state: 'working', pid: 4242 }],
+    table: new Map([[1, { ppid: 0, rss: 1 }]]),
+    processAlive: () => false,
+    groupAlive: () => true,
+    updateStatus: () => {},
+    missingTracker: new Map(),
+  };
+  assert.deepEqual(roostrd.reconcileDeadWorkers(args), []);
+  assert.deepEqual(roostrd.reconcileDeadWorkers(args), []);
+  // Once the group is empty too, the second miss fails the row.
+  args.groupAlive = () => false;
+  assert.deepEqual(roostrd.reconcileDeadWorkers(args), []);
+  assert.deepEqual(roostrd.reconcileDeadWorkers(args), ['orphan']);
+});
+
+test('reconcileDeadWorkers: a worker seen alive clears its miss count', () => {
+  const updates = [];
+  roostrd.reconcileDeadWorkers({
+    workers: [{ id: 'w', state: 'working', pid: 77, missingSince: new Date(1000).toISOString() }],
+    table: new Map([[77, { ppid: 1, rss: 1 }]]),
+    processAlive: () => true,
+    updateStatus: (id, patch) => updates.push([id, patch]),
+    missingTracker: new Map(),
+    now: 2000,
+  });
+  assert.deepEqual(updates, [['w', { missingSince: null }]]);
 });
 
 // ---- idle reap -------------------------------------------------------------
@@ -176,7 +261,8 @@ test('runCycle: returns and broadcasts one event with reconciled workers', async
     now: Date.now(),
     meminfoFile: (() => { const f = path.join(dir, 'mi'); fs.writeFileSync(f, meminfoFixture()); return f; })(),
     processTable: new Map(),
-    workers: [{ id: 'gone', state: 'working', pid: 123456 }],
+    processAlive: () => false,
+    workers: [{ id: 'gone', state: 'working', pid: 123456, missingSince: new Date(1000).toISOString() }],
     updateStatus: (id) => expired.push(id),
     broadcast: (e) => events.push(e),
     governor: { findIdlePanes: () => [], reapWorker: () => ({ killed: false }) },
@@ -351,6 +437,17 @@ function writeTaskFile(name, tasksList) {
   return file;
 }
 
+// A host with room to spare: dispatch reads the real host through the governor
+// unless a sample is injected, and a loaded machine holds the wave, so the
+// spawn never happens and these tests fail for a reason outside the code.
+const ROOMY_HOST = {
+  availableKb: 8 * 1024 * 1024,
+  totalKb: 16 * 1024 * 1024,
+  swapUsedPct: 0,
+  load1: 0.5,
+  cpus: 8,
+};
+
 test('checkOwns: flags any changed file outside the declared owns', () => {
   const ok = tasks.checkOwns(['src/roostrd.js', './src/tasks.js'], ['src/roostrd.js', 'src/tasks.js']);
   assert.equal(ok.ok, true);
@@ -385,7 +482,9 @@ test('verifyTask: passes when the diff is owned and verify.sh exits 0', async ()
   };
   const code = await tasks.verifyTask(['pkg-a', '--file', file], {
     execFile: exec,
+    env: {},
     cwd: process.cwd(),
+    verifyCwd: process.cwd(),
     ledgerAppend: (e) => logs.push(e),
   });
   assert.equal(code, 0);
@@ -407,7 +506,9 @@ test('verifyTask: blocks when a changed file is outside owns', async () => {
   };
   const code = await tasks.verifyTask(['pkg-b', '--file', file], {
     execFile: exec,
+    env: {},
     cwd: process.cwd(),
+    verifyCwd: process.cwd(),
     ledgerAppend: (e) => logs.push(e),
   });
   assert.equal(code, 1);
@@ -444,6 +545,9 @@ test('dispatch: cuts a worktree and spawns a headless worker, then marks it work
     execFile: exec,
     spawnHeadless,
     cwd: tmpRoot,
+    env: {},
+    hostSample: () => ROOMY_HOST,
+    registryOptions: { dir: path.join(tmpRoot, 'dispatch-reg') },
     ledgerFile: path.join(tmpRoot, 'ledger.jsonl'),
     stdout: { write: () => {} },
     stderr: { write: () => {} },
@@ -457,6 +561,136 @@ test('dispatch: cuts a worktree and spawns a headless worker, then marks it work
   assert.equal(entry.event, 'spawn');
   assert.equal(entry.task, 'a');
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).tasks[0].status, 'working');
+});
+
+test('dispatch: falls back to the orchestrator registered for the cwd', async () => {
+  const file = writeTaskFile('owner-cwd', [
+    { id: 'a', title: 'A task', kind: 'feature', brief: 'b', report: 'r', status: 'pending', depends_on: [], tool: 'opencode' },
+  ]);
+  const stateDir = path.join(tmpRoot, 'owner-cwd-reg');
+  const projDir = path.join(tmpRoot, 'owner-cwd-proj');
+  fs.mkdirSync(projDir, { recursive: true });
+  registry.registerWorker(
+    { id: 'orch-cwd', role: 'orchestrator', mode: 'orchestrator', state: 'working', cwd: projDir },
+    { dir: stateDir },
+  );
+  const spawned = [];
+  const code = await tasks.dispatch(['--file', file, '--root', path.join(tmpRoot, 'owner-cwd-wt')], {
+    execFile: async () => ({ code: 0, stdout: '', stderr: '' }),
+    spawnHeadless: async (opts) => { spawned.push(opts); return { id: opts.id, pid: 1 }; },
+    cwd: projDir,
+    env: {},
+    hostSample: () => ROOMY_HOST,
+    registryOptions: { dir: stateDir },
+    ledgerFile: path.join(stateDir, 'ledger.jsonl'),
+    stdout: { write: () => {} },
+    stderr: { write: () => {} },
+  });
+  assert.equal(code, 0);
+  assert.equal(spawned[0].owner, 'orch-cwd');
+  assert.equal(spawned[0].orchestrator, 'orch-cwd');
+});
+
+test('dispatch: falls back to T3CODE_THREAD_ID as t3:<id>', async () => {
+  const file = writeTaskFile('owner-t3', [
+    { id: 'a', title: 'A task', kind: 'feature', brief: 'b', report: 'r', status: 'pending', depends_on: [], tool: 'opencode' },
+  ]);
+  const stateDir = path.join(tmpRoot, 'owner-t3-reg');
+  const projDir = path.join(tmpRoot, 'owner-t3-proj');
+  fs.mkdirSync(projDir, { recursive: true });
+  const spawned = [];
+  const code = await tasks.dispatch(['--file', file, '--root', path.join(tmpRoot, 'owner-t3-wt')], {
+    execFile: async () => ({ code: 0, stdout: '', stderr: '' }),
+    spawnHeadless: async (opts) => { spawned.push(opts); return { id: opts.id, pid: 1 }; },
+    cwd: projDir,
+    env: { T3CODE_THREAD_ID: 'thread-abc' },
+    hostSample: () => ROOMY_HOST,
+    registryOptions: { dir: stateDir },
+    ledgerFile: path.join(stateDir, 'ledger.jsonl'),
+    stdout: { write: () => {} },
+    stderr: { write: () => {} },
+  });
+  assert.equal(code, 0);
+  assert.equal(spawned[0].owner, 't3:thread-abc');
+  assert.equal(spawned[0].orchestrator, 't3:thread-abc');
+  // A thread owner is stamped on the worker, not registered as an orchestrator.
+  assert.equal(registry.getWorker('t3:thread-abc', { dir: stateDir }), null);
+});
+
+test('dispatch: an injected host sample replaces the real host read', async () => {
+  const file = writeTaskFile('injected', [
+    { id: 'a', title: 'A task', kind: 'feature', brief: 'b', report: 'r', status: 'pending', depends_on: [], tool: 'opencode' },
+  ]);
+  // If dispatch falls back to the real host, this throws; the injected sample
+  // must be the only source the gate reads.
+  const ram = require('../src/ram');
+  const realHostCapacity = ram.hostCapacity;
+  ram.hostCapacity = () => { throw new Error('read the real host'); };
+  try {
+    const spawned = [];
+    const err = [];
+    const code = await tasks.dispatch(['--file', file, '--root', path.join(tmpRoot, 'injected-wt')], {
+      execFile: async () => ({ code: 0, stdout: '', stderr: '' }),
+      spawnHeadless: async (opts) => { spawned.push(opts); return { id: opts.id, pid: 1 }; },
+      cwd: tmpRoot,
+      env: {},
+      hostSample: () => ROOMY_HOST,
+      registryOptions: { dir: path.join(tmpRoot, 'injected-reg') },
+      ledgerFile: path.join(tmpRoot, 'injected-ledger.jsonl'),
+      stdout: { write: () => {} },
+      stderr: { write: (m) => err.push(m) },
+    });
+    assert.equal(code, 0, err.join(''));
+    assert.equal(spawned.length, 1);
+  } finally {
+    ram.hostCapacity = realHostCapacity;
+  }
+});
+
+test('daemon: a second serve on the same state dir refuses with a clear message', async () => {
+  const dir = tmpDir('lock');
+  const opts = {
+    dir,
+    processTable: new Map(),
+    workers: [],
+    governor: { findIdlePanes: () => [], reapWorker: () => ({ killed: false }) },
+    approvals: { expireStaleApprovals: () => [] },
+  };
+  const first = await roostrd.startServer(opts);
+  try {
+    await assert.rejects(() => roostrd.startServer(opts), /already running/);
+    const err = [];
+    const code = await roostrd.main(['serve'], {
+      dir,
+      stdout: { write: () => {} },
+      stderr: { write: (m) => err.push(m) },
+    });
+    assert.equal(code, 1);
+    assert.match(err.join(''), /already running/);
+    // The first daemon still owns the pid file.
+    assert.equal(roostrd.status({ dir }).running, true);
+    assert.equal(roostrd.status({ dir }).pid, process.pid);
+  } finally {
+    await first.stop();
+  }
+});
+
+test('daemon: a stale pid file does not block a new serve', async () => {
+  const dir = tmpDir('stale-lock');
+  fs.writeFileSync(roostrd.pidFile({ dir }), JSON.stringify({ pid: 4000000, startedAt: new Date().toISOString() }));
+  const handle = await roostrd.startServer({
+    dir,
+    processTable: new Map(),
+    workers: [],
+    governor: { findIdlePanes: () => [], reapWorker: () => ({ killed: false }) },
+    approvals: { expireStaleApprovals: () => [] },
+  });
+  try {
+    assert.equal(roostrd.status({ dir }).running, true);
+  } finally {
+    await handle.stop();
+  }
+  assert.ok(!fs.existsSync(roostrd.pidFile({ dir })));
 });
 
 test('main: dispatch and verify return a promise so the CLI can await them', () => {

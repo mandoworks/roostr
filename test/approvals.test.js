@@ -1,6 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { execFile } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -33,6 +34,40 @@ function createRoutine(overrides = {}, options = {}) {
     cwd: '/work/roostr',
     ...overrides,
   }, { dir, now: NOW, ...options });
+}
+
+// Decide an approval from a real second process. The child runs the approvals
+// CLI against the same state dir the waiter polls, and exits only after the
+// decision is durable on disk, so awaiting it is the writer's completion
+// handshake. A file-level env override would outrank the state dir, so those
+// are dropped: the child and the waiter must resolve the same files.
+function decideInAnotherProcess(id, decision = 'denied') {
+  const script = [
+    'const approvals = require(process.argv[1]);',
+    `approvals.main(['decide', process.argv[2], '--decision', '${decision}', '--auth', 'passkey', '--actor', 'pio'])`,
+    '  .then((code) => process.exit(code), () => process.exit(1));',
+  ].join('\n');
+  const env = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    // The worker markers are dropped too: this child stands in for a person,
+    // and the suite may itself be running inside a marked worker.
+    if (!/^(ROOSTR|CREW_BOARD)_(APPROVALS|DECISIONS|REGISTRY|TOKENS|STATE_DIR)$/.test(key)
+      && key !== 'ROOSTR_WORKER' && key !== 'ROOSTR_RUN_ID') {
+      env[key] = value;
+    }
+  }
+  env.ROOSTR_STATE_DIR = dir;
+  return new Promise((resolve, reject) => {
+    execFile(
+      process.execPath,
+      ['-e', script, path.join(__dirname, '..', 'src', 'approvals.js'), id],
+      { env, timeout: 20000 },
+      (err, stdout, stderr) => {
+        if (err) reject(new Error(`child decision failed: ${err.message}\n${stderr}`));
+        else resolve(stdout);
+      }
+    );
+  });
 }
 
 test('defaults: TTL is 24h and created approvals persist 0600 with the full schema', () => {
@@ -138,17 +173,27 @@ test('big-decision rejects token auth (403) and only a passkey session approves 
   );
   assert.equal(approvals.getApproval(a.id, { dir }).status, 'pending');
 
+  // A passkey that names no session is an unverified claim and is refused too.
+  assert.throws(
+    () => approvals.decideApproval({
+      id: a.id, decision: 'approved', actor: 'pio', authType: 'passkey', now: NOW + 1500, options: { dir },
+    }),
+    (err) => err.statusCode === 403 && /passkey-unverified/.test(err.message)
+  );
+  assert.equal(approvals.getApproval(a.id, { dir }).status, 'pending');
+
   const decided = approvals.decideApproval({
-    id: a.id, decision: 'approved', actor: 'pio', authType: 'passkey', now: NOW + 2000, options: { dir },
+    id: a.id, decision: 'approved', actor: 'pio', authType: 'passkey', actorAuth: 'passkey-session', now: NOW + 2000, options: { dir },
   });
   assert.equal(decided.status, 'approved');
   assert.equal(decided.decidedBy, 'pio');
+  assert.equal(decided.actorAuth, 'passkey-session');
 });
 
-test('passkey approves a routine approval on mac', () => {
+test('a passkey session approves a routine approval on mac', () => {
   const a = createRoutine({ host: 'mac', agentId: 'mac-passkey' });
   const decided = approvals.decideApproval({
-    id: a.id, decision: 'approved', authType: 'passkey', now: NOW + 1000, options: { dir },
+    id: a.id, decision: 'approved', authType: 'passkey', actorAuth: 'passkey-session', now: NOW + 1000, options: { dir },
   });
   assert.equal(decided.status, 'approved');
   assert.equal(decided.decidedBy, 'operator-passkey');
@@ -198,12 +243,33 @@ test('waitForApproval resolves on an in-process decision and on timeout returns 
 
 test('waitForApprovalFile observes a decision written by another process', async () => {
   const a = createRoutine({ agentId: 'wait-file' });
-  const pending = approvals.waitForApprovalFile(a.id, { timeoutMs: 2000, pollMs: 20, options: { dir } });
-  setTimeout(() => {
-    approvals.decideApproval({ id: a.id, decision: 'denied', authType: 'passkey', actor: 'pio', options: { dir } });
-  }, 40);
+
+  // Readiness handshake: do not write the decision until the cross-process
+  // wait has read the approvals file at least once. That keeps the decision
+  // in flight instead of already on disk, and no sleep decides the outcome.
+  // The budget only bounds a broken wait; a healthy one returns on the first
+  // poll after the write, normally in a few dozen milliseconds.
+  let watch;
+  const firstPoll = new Promise((resolve) => { watch = resolve; });
+  const pending = approvals.waitForApprovalFile(a.id, {
+    timeoutMs: 15000,
+    pollMs: 20,
+    options: { dir },
+    onPoll: watch,
+  });
+
+  const seen = await firstPoll;
+  assert.ok(seen, 'the wait read the approvals file');
+  assert.equal(seen.id, a.id);
+  assert.equal(seen.status, 'pending');
+
+  // The decision is written by a separate node process through the real CLI.
+  const childOut = await decideInAnotherProcess(a.id);
+  assert.match(childOut, /denied by pio/);
+
   const decided = await pending;
   assert.equal(decided.status, 'denied');
+  assert.equal(decided.decidedBy, 'pio');
 
   const b = createRoutine({ agentId: 'wait-file-timeout' });
   const res = await approvals.waitForApprovalFile(b.id, { timeoutMs: 60, pollMs: 20, options: { dir } });
@@ -310,7 +376,7 @@ test('decide via CLI enforces authority and exits 2 on rejection', async () => {
 test('list sorts big-decision first then oldest, and reports decisions', async () => {
   const routine = approvals.createApproval({ agentId: 'list-r', action: 'routine thing', riskClass: 'routine' }, { dir, now: NOW });
   const big = approvals.createApproval({ agentId: 'list-b', action: 'big thing', riskClass: 'big-decision' }, { dir, now: NOW + 5000 });
-  approvals.decideApproval({ id: big.id, decision: 'denied', authType: 'passkey', actor: 'pio', options: { dir } });
+  approvals.decideApproval({ id: big.id, decision: 'denied', authType: 'passkey', actorAuth: 'passkey-session', actor: 'pio', options: { dir } });
 
   const out = capture();
   const err = capture();

@@ -241,19 +241,34 @@ function createApprovalsBridge(deps = {}) {
 
   // --- core operations -----------------------------------------------------
 
+  // A pending plan request says whether the file still holds the plan it
+  // carries, so the card can warn before anyone taps Approve. Display only:
+  // the apply step checks again under the decision lock.
+  function withPlanCheck(item) {
+    if (!item || item.status !== 'pending' || !approvals.isPlanApproval(item)) return item;
+    let planCheck;
+    try {
+      const check = require('../../src/tasks').checkPlanRequest(item.context);
+      planCheck = { ok: check.ok, reason: check.reason || null };
+    } catch {
+      planCheck = { ok: false, reason: 'could not check the plan' };
+    }
+    return { ...item, planCheck };
+  }
+
   function list({ status = 'all' } = {}) {
     approvals.expireStaleApprovals(Date.now(), options);
     let items = approvals.loadApprovals(options);
     if (status === 'pending') items = items.filter((a) => a.status === 'pending');
     return {
-      approvals: approvals.sortApprovals(items),
+      approvals: approvals.sortApprovals(items).map(withPlanCheck),
       decisions: approvals.readDecisionLog(50, options),
     };
   }
 
   function get(id) {
     approvals.expireStaleApprovals(Date.now(), options);
-    return approvals.getApproval(id, options);
+    return withPlanCheck(approvals.getApproval(id, options));
   }
 
   async function create(body = {}, { via = 'passkey', actor = null } = {}) {

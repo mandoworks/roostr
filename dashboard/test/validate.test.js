@@ -236,7 +236,8 @@ describe('validateOptionalModel, validateOptionalEffort, validateOptionalSession
   it('validates optional effort allowlist', () => {
     assert.deepEqual(validateOptionalEffort(undefined), { ok: true, value: null });
     assert.deepEqual(validateOptionalEffort(''), { ok: true, value: null });
-    for (const eff of ['low', 'medium', 'high', 'xhigh']) {
+    const { EFFORTS } = require('../../src/config');
+    for (const eff of EFFORTS) {
       assert.deepEqual(validateOptionalEffort(` ${eff} `), { ok: true, value: eff });
     }
     assert.equal(validateOptionalEffort('ultra').ok, false);

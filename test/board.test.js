@@ -19,6 +19,34 @@ const { VERSION } = require('../src/version');
 const tokscale = require('../src/tokscale');
 const { decide } = require('../scripts/toggle');
 
+// Check results are injected, never executed.
+//
+// A crew check is a real subprocess with a 2 s timeout in src/checks.js. On a
+// loaded host `false` (the crew's "Never" check and the docs pane's RED check)
+// can exceed that timeout and come back null. The board draws a null pane check
+// as a `? RED` badge, so the snapshot assertions below fail for a reason that
+// has nothing to do with the board. src/checks.js owns the subprocess runner
+// and test/checks.test.js covers it; this file only tests how a known result
+// maps to a badge, so it supplies the results directly. `false` fails, every
+// other command passes, and a check that has not been refreshed yet is unknown.
+const checkResults = new Map();
+const checkKey = (run, cwd) => `${cwd}\u0000${run}`;
+const injectedState = (run) => (String(run).trim() === 'false' ? false : true);
+checks.state = (run, cwd) => {
+  const value = checkResults.get(checkKey(run, cwd));
+  return value === undefined ? null : value;
+};
+checks.refresh = (list = []) => {
+  const live = new Set();
+  for (const { run, cwd } of list) {
+    const key = checkKey(run, cwd);
+    live.add(key);
+    checkResults.set(key, injectedState(run));
+  }
+  for (const key of [...checkResults.keys()]) if (!live.has(key)) checkResults.delete(key);
+  return Promise.resolve([]);
+};
+
 const proj = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-board-proj-'));
 fs.mkdirSync(path.join(proj, 'agents', 'docs'), { recursive: true });
 fs.writeFileSync(path.join(proj, 'agents', 'docs', 'report.md'), 'done\n');
@@ -188,6 +216,24 @@ test('needsScreen: skip the screen read when a report covers everything', () => 
   assert.equal(board.needsScreen(a, null), true);
   assert.equal(board.needsScreen(a, { ctx: 1, tokens: 1, cost: 1, model: 'x' }), false);
   assert.equal(board.needsScreen({ agent: 'codex' }, null), false);
+});
+
+test('checks: injected results keep check badges off the host', async () => {
+  // A command that cannot exist. The real runner reports it as unknown (ENOENT),
+  // which is the same null a timeout on a loaded host produces. With injected
+  // results the badge must be the deterministic pass, not a `? BUILD`.
+  const crew = toCrew(parseToml(`
+[[pane]]
+name = "docs"
+checks = ["BUILD: no-such-program-crew-board"]
+`), path.join(proj, '.crew-board.toml'));
+  crew.hash = 'h';
+  const input = { ...sample(), crewFor: () => crew, trust: { [crew.file]: 'h' } };
+  assert.equal(checks.state('no-such-program-crew-board', proj), null, 'unknown before the first refresh');
+  await checks.refresh(board.buildModel(input).checkList);
+  assert.equal(checks.state('no-such-program-crew-board', proj), true, 'the injected pass is deterministic');
+  const row = board.buildModel(input).rows.find((r) => r.paneId === 'w1:p1');
+  assert.deepEqual(row.badges.find((b) => b.name === 'BUILD'), { name: 'BUILD', kind: 'check' });
 });
 
 test('buildModel: sources in order, ? when unknown, badges from the crew file', async () => {

@@ -30,7 +30,8 @@ while IFS= read -r f; do
 done < <({ find src scripts test integrations web/lib web/test web/server.js -name '*.js' -o -name '*.mjs'; [ -f bin/crew-board ] && echo bin/crew-board; [ -f bin/roostr ] && echo bin/roostr; } | sort)
 
 hr "2. unit tests (node:test)"
-if node --test --import ./test/helpers/isolate.js --test-reporter=dot test/*.test.js; then ok "all tests pass"; else bad "tests failed"; fi
+# Few files at once: many tests start processes, and a full fan-out times out on a busy host.
+if node --test --test-concurrency="${ROOSTR_TEST_CONCURRENCY:-3}" --import ./test/helpers/isolate.js --test-reporter=dot test/*.test.js; then ok "all tests pass"; else bad "tests failed"; fi
 if [ -d dashboard/node_modules ]; then
   if (cd dashboard && npm test --silent >/tmp/roostr-dashboard-test.log 2>&1); then ok "dashboard tests pass"; else tail -40 /tmp/roostr-dashboard-test.log; bad "dashboard tests failed"; fi
 else
@@ -42,7 +43,10 @@ else
   ok "web tests skipped (no web/node_modules)"
 fi
 
-hr "3. manifest"
+hr "3. wiki lint"
+if node bin/roostr wiki lint; then ok "docs/wiki lints clean"; else bad "wiki lint failed"; fi
+
+hr "4. manifest"
 MANIFEST=""
 if [ -f herdr-plugin.toml ]; then
   MANIFEST="herdr-plugin.toml"
@@ -79,7 +83,7 @@ else
   ok "no herdr-plugin.toml manifest to check (optional integration)"
 fi
 
-hr "4. zero dependency audit"
+hr "5. zero dependency audit"
 if [ -e package.json ] || [ -d node_modules ]; then bad "package.json or node_modules exists"; else ok "no package.json, no node_modules"; fi
 if grep -rhoE "require\(['\"][^'\"]+['\"]\)" src scripts bin test | grep -vE "require\(['\"](\.|node:|fs|os|path|child_process)" ; then
   bad "a require that is not a Node builtin or a local file"
@@ -87,7 +91,7 @@ else
   ok "every require is a Node builtin or a local file"
 fi
 
-hr "5. public repo hygiene"
+hr "6. public repo hygiene"
 FORBIDDEN_PATTERN='armando|puntopio|contabo|tailnet|\.secrets/|memory/global|jefota|spuela|herdr-ps5|ue-core|/Users/|/home/[a-z]+/'
 
 SHIPPED_FILES=()
@@ -158,7 +162,7 @@ else
   ok "no shell execution: every command runs through execFile with an argv array"
 fi
 
-hr "6. smoke (live inside Herdr, standalone otherwise)"
+hr "7. smoke (live inside Herdr, standalone otherwise)"
 BIN="bin/crew-board"
 [ -f bin/roostr ] && BIN="bin/roostr"
 if [ "${HERDR_ENV:-}" = "1" ]; then
@@ -173,6 +177,31 @@ else
   else
     bad "$BIN --json failed standalone (HERDR_ENV unset)"
   fi
+fi
+
+hr "8. shipped skills in sync"
+# The skills repo is a sibling checkout, not part of this repo. Check the
+# shipped copies only when it exists, so a standalone checkout still passes.
+SKILLS_REPO_DIR=""
+if [ -n "${ROOSTR_SKILLS_REPO:-}" ] && [ -d "$ROOSTR_SKILLS_REPO" ]; then
+  SKILLS_REPO_DIR="$ROOSTR_SKILLS_REPO"
+else
+  probe="$PWD"
+  while :; do
+    if [ -d "$probe/skills-repo" ]; then SKILLS_REPO_DIR="$probe/skills-repo"; break; fi
+    parent="$(dirname "$probe")"
+    [ "$parent" = "$probe" ] && break
+    probe="$parent"
+  done
+fi
+if [ -n "$SKILLS_REPO_DIR" ]; then
+  if node scripts/sync-shipped-skills.js "$SKILLS_REPO_DIR" --check; then
+    ok "shipped skills match the skills repo"
+  else
+    bad "shipped skills differ from $SKILLS_REPO_DIR"
+  fi
+else
+  ok "skills repo not found, shipped-copy check skipped (set ROOSTR_SKILLS_REPO)"
 fi
 
 hr "result"

@@ -24,7 +24,7 @@ Non-goals: Roostr Standalone does not replace PioRelay (agent mail), MuseSight (
 - Every worker registers (`POST /agents/api/register`) and heartbeats (`POST /agents/api/status`) with `X-Roostr-Token`. A registered worker tracks: `id`, `owner`, `host`, `task`, `tool`, `model`, `effort`, `sessionId` (resume handle), `state` (`working` | `waiting-approval` | `idle` | `done` | `failed`), `hibernated`, `pid`, `rssKb`, and `lastHeartbeat`.
 
 ### 2. Detached Headless Runner & Interactive Spawn Drawer
-- `src/runner.js` (`roostr run`) launches `opencode`, `claude`, `kilo`, `agy`, or `custom` workers detached (`< /dev/null`, `unref()`), captures stdout/stderr to `~/.roostr/logs/<id>.log`, and persists `sessionId` for zero-loss resume.
+- `src/runner.js` (`roostr run`) launches `opencode`, `claude`, `kilo`, `agy`, `dsh`, or `custom` workers detached (`< /dev/null`, `unref()`), captures stdout/stderr to `~/.roostr/logs/<id>.log`, and persists `sessionId` for zero-loss resume.
 - From both the TUI (`[S spawn]`) and Web GUI (`+ Spawn Worker`), the operator picks (or accepts `src/advisor.js` empirical recommendations for) `tool`, `model`, `effort` (`low` | `medium` | `high` | `xhigh`), and `host` (`ovh` by default; `mac` requires explicit `macReason`).
 
 ### 3. Resource Governor & Idle Reaper

@@ -3,11 +3,12 @@
 // Skill & workflow checker, overlap evaluator, and context indexer.
 //
 // Usage:
-//   node scripts/skill-checker.js [--evaluate <dir>] [--sync-index] [--json]
+//   node scripts/skill-checker.js [--evaluate <dir>] [--sync-index] [--json] [--strict]
 //
 // Builds ~/.roostr/skills-context.json (mode 0600) from verified skills and
 // workflows so agents and dispatchers can look up triggers, tags, paths, and
-// tool pointers in one read.
+// tool pointers in one read. `--evaluate` also checks the always-loaded
+// budgets: description length per item, SKILL.md size, and the root total.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -16,6 +17,102 @@ const stateDir = require('../src/state-dir');
 const skillLibrary = require('../src/skill-library');
 const workflowLibrary = require('../src/workflow-library');
 const skillsIndex = require('../src/skills-index');
+
+// A description is paid for on every session, so it gets a pointer budget.
+// Depth belongs in the body or references/, not in the trigger line.
+const DESCRIPTION_MAX_CHARS = 300;
+const SKILL_SIZE_WARN_BYTES = 10 * 1024;
+const CHARS_PER_TOKEN = 4;
+
+function descriptionChars(description) {
+  return String(description || '').length;
+}
+
+function stripQuotes(value) {
+  const text = String(value || '').trim();
+  if ((text.startsWith('"') && text.endsWith('"')) || (text.startsWith("'") && text.endsWith("'"))) {
+    return text.slice(1, -1);
+  }
+  return text;
+}
+
+// skills-index keeps descriptions to one line for routing, but real skill files
+// use folded YAML (`description: >-`) with the trigger wrapped over 3-5 lines.
+// The budget has to measure that whole value, not the indicator, so read it
+// here before falling back to the shared parser.
+function parseDescription(source) {
+  const block = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(String(source));
+  if (!block) return '';
+  const lines = block[1].split(/\r?\n/);
+  const header = /^description:\s*(.*)$/;
+  const index = lines.findIndex((line) => header.test(line));
+  if (index === -1) return '';
+  const first = header.exec(lines[index])[1].trim();
+  const isBlock = /^[>|][+-]?$/.test(first);
+  if (!isBlock && first !== '') return stripQuotes(first);
+
+  const body = [];
+  for (let i = index + 1; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (line.trim() === '') {
+      body.push('');
+      continue;
+    }
+    if (!/^\s/.test(line)) break;
+    body.push(line);
+  }
+  while (body.length && body[body.length - 1].trim() === '') body.pop();
+  if (!body.length) return '';
+  const indents = body.filter((line) => line.trim()).map((line) => /^\s*/.exec(line)[0].length);
+  const indent = Math.min(...indents);
+  const stripped = body.map((line) => (line.trim() === '' ? '' : line.slice(indent)));
+  // A folded scalar joins wrapped lines with a space and keeps a blank line as
+  // one line break, which is one character either way for the budget.
+  const literal = first.startsWith('|');
+  return (literal ? stripped.join('\n') : stripped.join(' ').replace(/ {2,}/g, ' ')).trim();
+}
+
+function budgetFor(description, bytes, options = {}) {
+  const chars = descriptionChars(description);
+  const size = Number(bytes) || 0;
+  const fileName = options.fileName || 'SKILL.md';
+  const checkSize = options.checkSize !== false;
+  const descriptionOverBudget = chars > DESCRIPTION_MAX_CHARS;
+  const sizeWarning = checkSize && size > SKILL_SIZE_WARN_BYTES;
+  const warnings = [];
+  if (descriptionOverBudget) {
+    warnings.push(`description ${chars} chars > ${DESCRIPTION_MAX_CHARS}; it loads every session, trim it to a trigger`);
+  }
+  if (sizeWarning) {
+    warnings.push(`${fileName} ${size} bytes > ${SKILL_SIZE_WARN_BYTES}; move depth into references/ and leave ${fileName} a pointer`);
+  }
+  return { descriptionChars: chars, descriptionOverBudget, sizeWarning, warnings };
+}
+
+function budgetSummary(items) {
+  let chars = 0;
+  let skills = 0;
+  let overBudget = 0;
+  let oversized = 0;
+  for (const item of items) {
+    const n = Number.isFinite(item.descriptionChars) ? item.descriptionChars : 0;
+    if (n > 0) {
+      chars += n;
+      skills += 1;
+    }
+    if (item.descriptionOverBudget) overBudget += 1;
+    if (item.sizeWarning) oversized += 1;
+  }
+  return {
+    skills,
+    descriptionChars: chars,
+    estimatedTokens: Math.ceil(chars / CHARS_PER_TOKEN),
+    descriptionLimit: DESCRIPTION_MAX_CHARS,
+    sizeWarningLimit: SKILL_SIZE_WARN_BYTES,
+    overBudget,
+    oversized,
+  };
+}
 
 function extractTools(text) {
   const found = new Set();
@@ -159,7 +256,7 @@ function evaluateCandidateDir(candidateRoot, opts = {}) {
         reason = 'missing or incomplete front matter';
       } else {
         name = front.name;
-        description = front.description;
+        description = parseDescription(raw) || front.description;
         tags = front.tags || [];
       }
     }
@@ -201,6 +298,10 @@ function evaluateCandidateDir(candidateRoot, opts = {}) {
       tags,
       tools: extractTools(raw),
       description: description.slice(0, 200),
+      ...budgetFor(description, bytes, {
+        fileName: path.basename(file),
+        checkSize: file.endsWith('SKILL.md'),
+      }),
     });
   }
 
@@ -213,6 +314,7 @@ function evaluateCandidateDir(candidateRoot, opts = {}) {
       overlap: report.filter((r) => r.verdict === 'overlap').length,
       skip: report.filter((r) => r.verdict === 'skip').length,
     },
+    budget: budgetSummary(report),
     items: report,
   };
 }
@@ -233,14 +335,17 @@ function syncContextIndex(opts = {}) {
   return { file: outFile, catalog };
 }
 
-function main(argv = process.argv.slice(2)) {
+function main(argv = process.argv.slice(2), deps = {}) {
+  const stdout = deps.stdout || process.stdout;
   let evalDir = null;
   let sync = false;
   let json = false;
+  let strict = false;
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === '--evaluate') evalDir = argv[++i];
     else if (argv[i] === '--sync-index') sync = true;
     else if (argv[i] === '--json') json = true;
+    else if (argv[i] === '--strict') strict = true;
   }
 
   const out = {};
@@ -250,23 +355,32 @@ function main(argv = process.argv.slice(2)) {
     out.counts = synced.catalog.counts;
   }
   if (evalDir) {
-    out.evaluation = evaluateCandidateDir(evalDir);
+    out.evaluation = evaluateCandidateDir(evalDir, deps.evaluateOptions || {});
   }
+  const budget = out.evaluation ? out.evaluation.budget : null;
+  const strictFailed = Boolean(strict && budget && budget.overBudget > 0);
+  out.strict = strict;
+  out.strictFailed = strictFailed;
   if (json) {
-    process.stdout.write(`${JSON.stringify(out, null, 2)}\n`);
+    stdout.write(`${JSON.stringify(out, null, 2)}\n`);
   } else {
     if (out.counts) {
-      process.stdout.write(`indexed ${out.counts.skills} skills, ${out.counts.workflows} workflows -> ${out.contextFile}\n`);
+      stdout.write(`indexed ${out.counts.skills} skills, ${out.counts.workflows} workflows -> ${out.contextFile}\n`);
     }
     if (out.evaluation) {
       const s = out.evaluation.summary;
-      process.stdout.write(`evaluated ${s.total} item(s): ${s.keep} keep, ${s.overlap} overlap, ${s.skip} skip\n`);
+      stdout.write(`evaluated ${s.total} item(s): ${s.keep} keep, ${s.overlap} overlap, ${s.skip} skip\n`);
       for (const item of out.evaluation.items) {
-        process.stdout.write(`  [${item.verdict}] ${item.name} (${item.kind}, ${item.bytes}B) - ${item.reason}\n`);
+        stdout.write(`  [${item.verdict}] ${item.name} (${item.kind}, ${item.bytes}B) - ${item.reason}\n`);
+        for (const warning of item.warnings || []) stdout.write(`    warning: ${warning}\n`);
+      }
+      stdout.write(`descriptions: ${budget.descriptionChars} chars total, ~${budget.estimatedTokens} tokens always loaded (${budget.skills} item(s); ${budget.overBudget} over ${budget.descriptionLimit} chars, ${budget.oversized} over ${budget.sizeWarningLimit} bytes)\n`);
+      if (strictFailed) {
+        stdout.write(`strict: ${budget.overBudget} description(s) over ${budget.descriptionLimit} chars\n`);
       }
     }
   }
-  return 0;
+  return strictFailed ? 1 : 0;
 }
 
 if (require.main === module) {
@@ -274,6 +388,12 @@ if (require.main === module) {
 }
 
 module.exports = {
+  DESCRIPTION_MAX_CHARS,
+  SKILL_SIZE_WARN_BYTES,
+  descriptionChars,
+  parseDescription,
+  budgetFor,
+  budgetSummary,
   extractTools,
   buildContextCatalog,
   evaluateCandidateDir,

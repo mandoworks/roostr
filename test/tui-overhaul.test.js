@@ -50,6 +50,13 @@ function treeModel(extra = {}) {
   ], { showArchived: true, ...extra });
 }
 
+// The worker table header starts with five spaces and the state column. The
+// board title on line 0 ends with the checkout folder name, which can itself
+// contain "state", so a loose search lands on the title instead of the header.
+function tableHeader(lines) {
+  return lines.find((l) => /^ {5}state\b/.test(l));
+}
+
 test('tree: only orchestrators are top level and children count blocked/failed', () => {
   const m = treeModel();
   assert.deepEqual(m.orchestrators.map((n) => n.id), ['orch-1', 'orch-2']);
@@ -212,7 +219,7 @@ test('80x24 fits, keeps the tree, the columns and the clock, and says workers no
   assert.match(lines[0], /(?:orch|jefas) · 4 workers/);
   assert.match(lines[0], /09:30/);
   assert.ok(lines.some((l) => /worker/.test(l)));
-  assert.ok(lines.some((l) => /state/.test(l)));
+  assert.ok(tableHeader(lines), 'state column header is present');
   assert.ok(lines.some((l) => /^▸ |^▾ /.test(l)));
   assert.ok(!out.includes('no agent panes'));
   assert.ok(!/\bpanes\b/.test(out));
@@ -233,7 +240,7 @@ test('200x60 is legible: every column, both levels and the task path', () => {
   const lines = out.split('\n');
   assert.equal(lines.length, 60);
   for (const line of lines) assert.ok(ui.strWidth(line) <= 200);
-  const head = lines.find((l) => /state/.test(l));
+  const head = tableHeader(lines);
   for (const col of ['state', 'worker', 'model', 'eff', 'ram', 'cost']) assert.match(head, new RegExp(col));
   assert.ok(lines.some((l) => l.includes('Finish the worker board')));
   assert.ok(lines.some((l) => l.includes('docs/orchestration/tasks/pkg-a.md')));
@@ -363,4 +370,27 @@ test('pkg-tui-real-fix: orchestrator context menu includes Close / Archive', () 
   const synthHit = cmSynth.hits.find((h) => h.action === 'ctx:archive-orchestrator');
   assert.ok(synthHit);
   assert.equal(synthHit.disabled, true);
+});
+
+test('the table header is found exactly when the checkout folder contains "state"', () => {
+  const dir = path.join(root, 'my-state-copy');
+  fs.mkdirSync(dir, { recursive: true });
+  const prev = process.cwd();
+  process.chdir(dir);
+  try {
+    const m = build([registryRow()]);
+    ui.setColor(false);
+    const lines = board.render(m, { width: 200 }).split('\n');
+    // The folder name reaches line 0, so a loose search finds the title first.
+    assert.match(lines[0], /my-state-copy/);
+    assert.ok(lines[0].includes('state') && lines[0].includes('worker'));
+    const head = tableHeader(lines);
+    assert.ok(head, 'the state column header is present');
+    for (const col of ['state', 'worker', 'model', 'ram']) {
+      assert.match(head, new RegExp(`\\b${col}\\b`));
+    }
+    assert.match(head, /state +worker +model/);
+  } finally {
+    process.chdir(prev);
+  }
 });

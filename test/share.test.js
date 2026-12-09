@@ -507,3 +507,9 @@ test('share: --help states sharing is opt-in and off by default', async () => {
   assert.match(text, /off by default/i);
   assert.doesNotMatch(text, /opt-out/i);
 });
+
+test('share: envelopeFor does not fall back to recommendedTool when tool is missing', () => {
+  const spawn = run('missing tool', { tool: null, recommendedTool: 'agy' });
+  const envl = share.envelopeFor(spawn, end(spawn), { host: 'test-host' });
+  assert.equal(envl.tool, 'unknown');
+});

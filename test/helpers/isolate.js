@@ -51,6 +51,15 @@ for (const [key, fallback] of Object.entries(defaults)) {
   }
 }
 
+// A suite run by a worker inherits its markers, which would make every
+// human-only command refuse. Tests of the refusal set them explicitly.
+delete process.env.ROOSTR_WORKER;
+delete process.env.ROOSTR_RUN_ID;
+
+// Tests must not depend on how busy the machine running them is. The capacity
+// gate has its own tests, which pass an explicit env and host sample.
+if (process.env.ROOSTR_GOVERNOR === undefined) process.env.ROOSTR_GOVERNOR = 'off';
+
 process.on('exit', () => {
   try {
     fs.rmSync(tmpDir, { recursive: true, force: true });

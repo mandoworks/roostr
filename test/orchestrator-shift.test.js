@@ -75,10 +75,14 @@ test('tasks.approve and tasks.dispatch inherit crew.orchestrator and register it
     const stdout = { write() {} };
     const stderr = { write() {} };
 
+    // Approval is human-only: inject the terminal and the person's answer.
     const approveCode = await tasks.approve(['--file', tasksPath], {
       cwd: dir,
       crewFile: path.join(dir, '.roostr.toml'),
-      stdout,
+      stdout: { write() {}, isTTY: true },
+      stdin: { isTTY: true },
+      env: {},
+      ask: async () => 'y',
       stderr,
     });
     assert.equal(approveCode, 0);

@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const { SETTLED_STATES, parseArgs, waitForWorkers } = require('../src/wait');
+const { SETTLED_STATES, parseArgs, waitForWorkers, main } = require('../src/wait');
 
 test('SETTLED_STATES contains done, failed, waiting-approval', () => {
   assert.deepEqual([...SETTLED_STATES].sort(), ['done', 'failed', 'waiting-approval']);
@@ -168,6 +168,28 @@ test('parseArgs and waitForWorkers --active filters out already-settled workers'
   );
   assert.equal(mixed.exitCode, 0);
   assert.deepEqual(mixed.settled.map((w) => w.id), ['w-live']);
+});
+
+test('main: --any with no ids or owner warns that it watches every worker', async () => {
+  const err = [];
+  const code = await main(['--any', '--json'], {
+    stdout: { write: () => {} },
+    stderr: { write: (m) => err.push(m) },
+    listWorkers: () => [{ id: 'w1', state: 'done', owner: 'alex' }],
+  });
+  assert.equal(code, 0);
+  assert.match(err.join(''), /watching every worker in the registry/);
+});
+
+test('main: --any scoped by an owner does not warn', async () => {
+  const err = [];
+  const code = await main(['--any', '--owner', 'alex', '--json'], {
+    stdout: { write: () => {} },
+    stderr: { write: (m) => err.push(m) },
+    listWorkers: () => [{ id: 'w1', state: 'done', owner: 'alex' }],
+  });
+  assert.equal(code, 0);
+  assert.equal(err.join(''), '');
 });
 
 test('skills/roostr/SKILL.md is <= 8192 bytes and has no em-dashes', () => {

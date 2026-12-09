@@ -319,3 +319,50 @@ test('summary: the real batch shape reports 95.5% first try on 22 tasks', () => 
   assert.equal(model.count, 22);
   assert.equal(model.first_try_pass_rate, 95.5);
 });
+
+test('summary: spawns older than 24h without an outcome count as unknown and print coverage', () => {
+  const entries = [
+    spawn('r-done', 'docs', 'fast', 'low', 'fast-model', 30),
+    outcome('r-done', 'pass', 0.1, 1000, 0, 29),
+    spawn('r-stale', 'docs', 'fast', 'low', 'fast-model', 26),
+    spawn('r-fresh', 'docs', 'fast', 'low', 'fast-model', 2),
+  ];
+  const data = summary.summarize({ entries, now, days: 30 });
+  // The unlabelled run is reported in coverage, never counted as a failure.
+  assert.equal(data.runs, 1);
+  assert.equal(data.by_kind.docs.count, 1);
+  assert.equal(data.by_kind.docs.first_try_pass_rate, 100);
+  assert.deepEqual(data.coverage, { labelled: 1, total: 3, unknown: 1 });
+
+  const text = summary.formatText(data);
+  assert.match(text, /labelled 1 of 3/);
+  assert.match(text, /1 unknown/);
+
+  const ledgerFile = path.join(tmpRoot, 'coverage-main.jsonl');
+  fs.writeFileSync(ledgerFile, entries.map((e) => JSON.stringify(e)).join('\n') + '\n');
+  const cli = capture(() => summary.main(['--from', ledgerFile, '--no-write']));
+  assert.equal(cli.code, 0);
+  assert.match(cli.out.join('\n'), /labelled 1 of 3/);
+});
+
+test('summary: missing effort counts as unknown and xhigh and max are accepted', () => {
+  const entries = [
+    spawn('r-missing', 'code', null, null, 'm1', 4),
+    outcome('r-missing', 'pass', 0.1, 1000, 0, 3),
+    spawn('r-xhigh', 'code', null, 'xhigh', 'm2', 3),
+    outcome('r-xhigh', 'pass', 0.2, 2000, 0, 2),
+    spawn('r-max', 'code', null, 'max', 'm3', 2),
+    outcome('r-max', 'fail', 0.3, 3000, 1, 1),
+    globalRow({ model: 'm4', effort: 'xhigh', kind: 'code', outcome: 'pass' }),
+    globalRow({ model: 'm5', effort: 'max', kind: 'code', outcome: 'pass' }),
+  ];
+  const data = summary.summarize({ entries, now, days: 30 });
+  assert.equal(data.by_effort.medium.count, 0);
+  assert.equal(data.by_effort.unknown.count, 1);
+  assert.equal(data.by_effort.xhigh.count, 2);
+  assert.equal(data.by_effort.xhigh.first_try_pass_rate, 100);
+  assert.equal(data.by_effort.max.count, 2);
+  assert.equal(data.by_effort.max.first_try_pass_rate, 50);
+  assert.equal(data.by_tier.reasoning.count, 4);
+  assert.equal(data.by_tier.unknown.count, 1);
+});

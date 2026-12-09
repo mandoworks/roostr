@@ -48,6 +48,13 @@ function worker(patch = {}) {
   };
 }
 
+// The worker table header starts with five spaces and the state column. The
+// board title on line 0 ends with the checkout folder name, which can itself
+// contain "state", so a loose search lands on the title instead of the header.
+function tableHeader(lines) {
+  return lines.find((l) => /^ {5}state\b/.test(l));
+}
+
 test('header and footer count workers, and the id column is worker while the name column is owner', () => {
   const snap = {
     workspaces: [{ workspace_id: 'w1', label: 'app' }],
@@ -58,7 +65,7 @@ test('header and footer count workers, and the id column is worker while the nam
   ui.setColor(false);
   const out = board.render(m, { width: 120, view: 'line' }).split('\n');
   assert.match(out[0], /1 working/);
-  assert.match(out.find((l) => l.includes('state') && l.includes('worker')), /state +worker +model/);
+  assert.match(tableHeader(out), /state +worker +model/);
   assert.match(out[0], /1 worker/);
   assert.match(out[out.length - 1], /↑↓ select · ↵ logs · D detail · S spawn · \? keys · q quit/);
   assert.ok(!out.join('\n').includes('no agent panes'));
@@ -163,4 +170,24 @@ test('terminal headless workers are hidden by default and revealed with showArch
   });
   assert.deepEqual(shownModel.rows.map((r) => r.paneId), ['live-1', 'done-1', 'fail-1']);
   assert.equal(shownModel.retiredCount, 0);
+});
+
+test('the table header is found exactly when the checkout folder contains "state"', () => {
+  const dir = path.join(stateDir, 'my-state-copy');
+  fs.mkdirSync(dir, { recursive: true });
+  const prev = process.cwd();
+  process.chdir(dir);
+  try {
+    const m = modelWith([worker()]);
+    ui.setColor(false);
+    const out = board.render(m, { width: 120, view: 'line' }).split('\n');
+    // The folder name reaches line 0, so a loose search finds the title first.
+    assert.match(out[0], /my-state-copy/);
+    assert.ok(out[0].includes('state') && out[0].includes('worker'));
+    const header = tableHeader(out);
+    assert.ok(header, 'the state column header is present');
+    assert.match(header, /state +worker +model/);
+  } finally {
+    process.chdir(prev);
+  }
 });

@@ -63,9 +63,11 @@ test('ledger: spawn fills the recommendation and outcome joins by run id', () =>
     assert.ok(spawnEntry.runId);
     assert.equal(spawnEntry.event, 'spawn');
     assert.equal(spawnEntry.kind, 'feature');
-    assert.equal(spawnEntry.tier, 'balanced');
-    assert.equal(spawnEntry.effort, 'medium');
+    // Nothing was passed, so the advisor's pick stays in recommended* only.
+    assert.equal(spawnEntry.tier, null);
+    assert.equal(spawnEntry.effort, null);
     assert.equal(spawnEntry.model, null);
+    assert.equal(spawnEntry.recommendedEffort, 'medium');
     assert.equal(spawnEntry.recommendedTier, 'balanced');
     assert.equal(spawnEntry.outcome, null);
 
@@ -104,7 +106,10 @@ test('ledger: spawn and outcome validate inputs', () => {
     assert.throws(() => ledger.spawn({ task: 'no pane' }, file), /pane id is required/);
     assert.throws(() => ledger.spawn({ paneId: 'w1:p2' }, file), /task is required/);
     assert.throws(() => ledger.spawn({ paneId: 'w1:p2', task: 'x', tier: 'turbo' }, file), /unknown tier/);
-    assert.throws(() => ledger.spawn({ paneId: 'w1:p2', task: 'x', effort: 'max' }, file), /unknown effort/);
+    assert.throws(() => ledger.spawn({ paneId: 'w1:p2', task: 'x', effort: 'turbo' }, file), /unknown effort/);
+    for (const effort of ['low', 'medium', 'high', 'xhigh', 'max']) {
+      assert.ok(ledger.recordSpawn({ paneId: 'w1:p2', task: 'x', effort }, file).entry.runId);
+    }
   });
 });
 

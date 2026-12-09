@@ -269,6 +269,7 @@ test('reconcileDeadWorkers fails a dead hibernated row but keeps t3 threads and 
       { id: 'no-pid', state: 'waiting-approval', pid: null, hibernated: true },
     ],
     table: new Map([[42, { ppid: 1, rss: 0 }]]),
+    processAlive: () => false,
     updateStatus: (id, patch) => updated.push([id, patch]),
   });
 
@@ -288,6 +289,7 @@ test('a failed hibernated row with a pending approval still resumes when decided
   roostrd.reconcileDeadWorkers({
     workers: registry.listWorkers({ dir }),
     table: new Map(),
+    processAlive: () => false,
     updateStatus: (id, patch) => registry.updateStatus(id, patch, { dir }),
   });
   assert.equal(registry.getWorker('revive-1', { dir }).state, 'failed');

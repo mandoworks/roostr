@@ -43,7 +43,7 @@ test('config: defaults when the file is missing', () => {
   assert.deepEqual(c.taskKinds.docs, { tool: '', model: '', fallbacks: [], effort: '' });
   assert.deepEqual(c.share, { mode: 'off', url: 'https://roostr.mando.works', taskLabels: false });
   assert.equal(c.skills.maxPerTask, 3);
-  assert.equal(c.skills.maxBytes, 16384);
+  assert.equal(c.skills.maxBytes, 0);
   assert.equal(c.skills.enabled, true);
   assert.equal(c.skills.auto, true);
 });
@@ -92,7 +92,7 @@ test('config: invalid values fall back with warnings', () => {
   assert.equal(c.roles.worker.effort, 'medium');
   assert.deepEqual(c.roles.worker.args, []);
   assert.equal(c.skills.maxPerTask, 3);
-  assert.equal(c.skills.maxBytes, 16384);
+  assert.equal(c.skills.maxBytes, 0);
   assert.ok(warnings.length >= 5);
 
   const { config: customSkills, warnings: skillWarnings } = config.normalize({

@@ -1,9 +1,11 @@
 'use strict';
 // The orchestration ledger: one JSON object per line, append only.
-// Default ~/.roostr/orchestration.jsonl, override with ROOSTR_LEDGER / CREW_BOARD_LEDGER.
+// Default ~/.roostr/orchestration.jsonl, override with ROOSTR_LEDGER / CREW_BOARD_LEDGER or ROOSTR_STATE_DIR / CREW_BOARD_STATE_DIR.
 //
 // The ledger stores the effort recommendation, the effort actually used and the
-// outcome. It never stores prompts, transcripts, pane screens or secrets.
+// outcome. A spawn row says only what was launched: the advisor's pick goes in
+// the recommended* fields and never fills tool, model, effort or tier.
+// It never stores prompts, transcripts, pane screens or secrets.
 // The file grows without bound and must be rotated by hand.
 
 const crypto = require('node:crypto');
@@ -11,17 +13,21 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const advisor = require('./advisor');
+const capabilities = require('./tools/capabilities');
+const config = require('./config');
 const crewfile = require('./crewfile');
 const rotate = require('./rotate');
 const log = require('./log');
 const stateDir = require('./state-dir');
 
 const TIERS = ['fast', 'balanced', 'reasoning'];
-const EFFORTS = ['low', 'medium', 'high'];
 const RESULTS = ['pass', 'fail', 'blocked'];
 
-function ledgerPath() {
-  return stateDir.resolvePath('orchestration.jsonl', ['ROOSTR_LEDGER', 'CREW_BOARD_LEDGER']);
+function ledgerPath(options = {}) {
+  return stateDir.resolvePath('orchestration.jsonl', ['ROOSTR_LEDGER', 'CREW_BOARD_LEDGER'], {
+    ...options,
+    dirEnvNames: stateDir.DIR_ENV_NAMES,
+  });
 }
 
 function readEntries(file = ledgerPath()) {
@@ -94,30 +100,60 @@ function findSpawn(runId, file = ledgerPath()) {
   return null;
 }
 
-function spawn(opts = {}, file = ledgerPath()) {
+function newRunId() {
+  return crypto.randomUUID();
+}
+
+// T3 has no effort flag; the effort travels as a provider option.
+function t3OptionEffort(options) {
+  for (const option of Array.isArray(options) ? options : []) {
+    const match = /^(?:effort|reasoningEffort)=(\S+)$/.exec(String(option));
+    if (match) return match[1];
+  }
+  return null;
+}
+
+// What the tool really receives: a level, `n/a` when it cannot be passed, or
+// null when nothing was requested or the tool is not known.
+function effectiveFor(opts, requested) {
+  const cap = capabilities.getCapability(opts.tool);
+  if (!cap) return null;
+  if (opts.effortPassed === false) return 'n/a';
+  if (String(opts.tool).trim().toLowerCase() === 't3') return t3OptionEffort(opts.t3Options) || 'n/a';
+  if (!capabilities.capabilityPassesEffort(cap)) return 'n/a';
+  return capabilities.effectiveEffort(opts.tool, requested, opts.model);
+}
+
+// The one writer of spawn rows, for every launch path. A caller that launches
+// creates the run id first (newRunId) and passes it here and to the runner.
+// `describe` is classified for the kind and never stored.
+function recordSpawn(opts = {}, file = ledgerPath()) {
   const paneId = opts.paneId || opts.pane;
   const task = opts.task;
   if (!paneId) throw new Error('pane id is required');
   if (!task) throw new Error('task is required');
   if (opts.tier && !TIERS.includes(opts.tier)) throw new Error(`unknown tier: ${opts.tier}`);
-  if (opts.effort && !EFFORTS.includes(opts.effort)) throw new Error(`unknown effort: ${opts.effort}`);
+  if (opts.effort && !config.EFFORTS.includes(opts.effort)) throw new Error(`unknown effort: ${opts.effort}`);
 
-  const rec = advisor.recommend(task, opts.effort || null, opts.model || null, { kind: opts.kind || null, crew: opts.crew || null });
-  const runId = crypto.randomUUID();
+  const rec = advisor.recommend(opts.describe || task, opts.effort || null, opts.model || null, { kind: opts.kind || null, crew: opts.crew || null });
+  const requested = opts.effort || t3OptionEffort(opts.t3Options);
+  const effective = effectiveFor(opts, requested);
   const entry = {
     schema: 2,
-    at: new Date().toISOString(),
+    at: opts.at || new Date().toISOString(),
     event: 'spawn',
-    runId,
+    runId: opts.runId || newRunId(),
     paneId,
     name: opts.name || paneId,
     role: opts.role || 'worker',
     kind: rec.kind,
     task,
     tool: opts.tool || null,
-    tier: opts.tier || rec.recommendedTier,
-    effort: opts.effort || rec.recommendedEffort,
-    model: opts.model || rec.recommendedModel,
+    tier: opts.tier || null,
+    effort: effective === 'n/a' ? null : (effective || requested || null),
+    effortRequested: requested || null,
+    effortEffective: effective,
+    model: opts.model || null,
     recommendedTool: rec.recommendedTool || null,
     recommendedTier: rec.recommendedTier,
     recommendedEffort: rec.recommendedEffort,
@@ -127,6 +163,10 @@ function spawn(opts = {}, file = ledgerPath()) {
     explored: Boolean(opts.explored),
     propensity: Number.isFinite(opts.propensity) ? opts.propensity : null,
     policyVersion: opts.policyVersion || null,
+    // Each dispatch of a task is its own run. A re-dispatch points back at the
+    // run it replaces, so rework is scored against the model of each attempt.
+    attempt: Number.isInteger(Number(opts.attempt)) && Number(opts.attempt) > 0 ? Number(opts.attempt) : 1,
+    parentRunId: typeof opts.parentRunId === 'string' && opts.parentRunId ? opts.parentRunId : null,
     skills: Array.isArray(opts.skills)
       ? opts.skills.filter((s) => s && s.name).slice(0, 3).map((s) => ({
         name: String(s.name),
@@ -170,6 +210,17 @@ function outcome(opts = {}, file = ledgerPath()) {
   };
   append(entry, file);
   return entry;
+}
+
+// The last verify recorded for a run, or null. Read from the `verify` event
+// rows `tasks verify` writes; a later verify replaces an earlier one.
+function latestVerify(entries, runId) {
+  if (!runId || !Array.isArray(entries)) return null;
+  let last = null;
+  for (const e of entries) {
+    if (e && e.event === 'verify' && e.runId === runId) last = e;
+  }
+  return last;
 }
 
 function isPollutedEntry(entry) {
@@ -267,8 +318,8 @@ function flagValue(args, name) {
 function formatSpawn({ entry, recommendation }) {
   return [
     `run:         ${entry.runId}`,
-    `tier:        ${entry.tier} · effort ${entry.effort}`,
-    `model:       ${entry.model || '?'}`,
+    `tier:        ${entry.tier || recommendation.recommendedTier} · effort ${entry.effort || recommendation.recommendedEffort}`,
+    `model:       ${entry.model || recommendation.recommendedModel || '?'}`,
     `tool:        ${recommendation.recommendedTool || '?'}`,
     `rationale:   ${recommendation.rationale}`,
     ...(recommendation.fallbacks.length ? [`fallbacks:   ${recommendation.fallbacks.join(', ')}`] : []),
@@ -276,7 +327,7 @@ function formatSpawn({ entry, recommendation }) {
   ].join('\n');
 }
 
-function main(args = []) {
+function main(args = [], deps = {}) {
   let argv = args.slice();
   let sub = null;
   if (argv[0] === 'spawn' || argv[0] === 'outcome' || argv[0] === 'doctor') {
@@ -286,6 +337,15 @@ function main(args = []) {
     sub = 'outcome';
   } else {
     sub = 'spawn';
+  }
+
+  // An outcome grades a run, so the run itself may not record one. Every spawn
+  // path marks its child with ROOSTR_WORKER=1 (src/runner.js). A guardrail, not
+  // a sandbox: a worker running as the same user can unset it.
+  const env = deps.env || process.env;
+  if (sub === 'outcome' && env && env.ROOSTR_WORKER) {
+    console.error('roostr outcome: refused inside a worker (ROOSTR_WORKER is set); a person must run it');
+    return 4;
   }
 
   try {
@@ -319,10 +379,10 @@ function main(args = []) {
       const paneId = flagValue(argv, '--pane');
       const task = flagValue(argv, '--task');
       if (!paneId || !task) {
-        console.error('usage: roostr spawn --pane <id> --task "<task>" [--role worker] [--kind <kind>] [--tier fast|balanced|reasoning] [--effort low|medium|high] [--model <name>] [--crew <file>] [--json]');
+        console.error('usage: roostr spawn --pane <id> --task "<task>" [--role worker] [--kind <kind>] [--tier fast|balanced|reasoning] [--effort low|medium|high|xhigh|max] [--model <name>] [--crew <file>] [--json]');
         return 2;
       }
-      const result = spawn({
+      const result = recordSpawn({
         paneId,
         task,
         role: flagValue(argv, '--role') || undefined,
@@ -366,7 +426,10 @@ module.exports = {
   readAll,
   append,
   findSpawn,
-  spawn,
+  latestVerify,
+  newRunId,
+  recordSpawn,
+  spawn: recordSpawn,
   outcome,
   doctor,
   main,

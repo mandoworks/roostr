@@ -1,0 +1,11 @@
+[Unit]
+Description=Nightly roostr state backup at 03:40
+
+[Timer]
+OnCalendar=*-*-* 03:40:00
+OnBootSec=20min
+Persistent=true
+Unit=roostr-state-backup.service
+
+[Install]
+WantedBy=timers.target

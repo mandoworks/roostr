@@ -2921,12 +2921,18 @@
     action.textContent = a.action || '';
     card.appendChild(action);
 
-    const detail = document.createElement('pre');
-    detail.className = 'approval-detail';
-    detail.textContent = `command: ${approvalCommandPreview(a)}\ncwd: ${a.cwd || '-'}`;
-    card.appendChild(detail);
+    const isPlan = Boolean(a.context && a.context.kind === 'plan');
+    if (isPlan) {
+      card.classList.add('approval-card-plan');
+      card.appendChild(buildPlanApprovalSection(a));
+    } else {
+      const detail = document.createElement('pre');
+      detail.className = 'approval-detail';
+      detail.textContent = `command: ${approvalCommandPreview(a)}\ncwd: ${a.cwd || '-'}`;
+      card.appendChild(detail);
+    }
 
-    if (a.context && a.context.summary) {
+    if (!isPlan && a.context && a.context.summary) {
       const ctx = document.createElement('div');
       ctx.className = 'muted approval-context';
       ctx.textContent = a.context.summary;
@@ -2958,9 +2964,132 @@
       decided.className = 'muted';
       decided.textContent = `decided by ${a.decidedBy || '-'}${a.decisionNote ? `: ${a.decisionNote}` : ''}`;
       card.appendChild(decided);
+      if (isPlan && a.planApply) {
+        const applied = document.createElement('div');
+        applied.className = a.planApply.applied ? 'plan-apply plan-apply-ok' : 'plan-apply plan-apply-bad';
+        applied.textContent = a.planApply.applied
+          ? 'Approval written into the tasks file; dispatch can run.'
+          : `Not written: ${a.planApply.reason || 'unknown reason'}`;
+        card.appendChild(applied);
+      }
     }
 
     return card;
+  }
+
+  // A plan request: what the plan is, where it lives, and per task the tool,
+  // model, effort, dependencies, brief and the files it may change. Every value
+  // is set as text on a created node; nothing from the request is parsed as HTML.
+  function buildPlanApprovalSection(a) {
+    const ctx = a.context || {};
+    const tasks = Array.isArray(ctx.tasks) ? ctx.tasks : [];
+    const section = document.createElement('div');
+    section.className = 'plan-approval';
+
+    const meta = document.createElement('div');
+    meta.className = 'plan-meta';
+    const lines = [
+      ctx.plan ? `plan: ${ctx.plan}` : null,
+      `file: ${ctx.tasksFile || '-'}`,
+      `hash: ${String(ctx.planHash || '').slice(0, 12) || '-'} · ${tasks.length} task${tasks.length === 1 ? '' : 's'}`,
+    ].filter(Boolean);
+    for (const line of lines) {
+      const row = document.createElement('div');
+      row.textContent = line;
+      meta.appendChild(row);
+    }
+    section.appendChild(meta);
+
+    if (a.status === 'pending' && a.planCheck && a.planCheck.ok === false) {
+      const warn = document.createElement('div');
+      warn.className = 'plan-warning';
+      warn.textContent = `This request no longer matches the file (${a.planCheck.reason || 'changed'}). Approving it will not write anything; deny it and request again.`;
+      section.appendChild(warn);
+    }
+
+    const table = document.createElement('table');
+    table.className = 'plan-table';
+    const thead = document.createElement('thead');
+    const headRow = document.createElement('tr');
+    const headings = ['Task', 'Runs on', 'After', 'May change'];
+    for (const heading of headings) {
+      const th = document.createElement('th');
+      th.textContent = heading;
+      headRow.appendChild(th);
+    }
+    thead.appendChild(headRow);
+    table.appendChild(thead);
+    const tbody = document.createElement('tbody');
+    for (const t of tasks) {
+      if (!t || typeof t !== 'object') continue;
+      const row = document.createElement('tr');
+
+      const task = document.createElement('td');
+      task.setAttribute('data-label', headings[0]);
+      const id = document.createElement('strong');
+      id.textContent = String(t.id || '-');
+      task.appendChild(id);
+      const title = document.createElement('div');
+      title.textContent = String(t.title || '');
+      task.appendChild(title);
+      const check = document.createElement('div');
+      check.className = 'plan-verify';
+      check.textContent = t.verify ? `check command: ${t.verify}` : 'check command: the repo verify.sh';
+      task.appendChild(check);
+      if (Array.isArray(t.skills) && t.skills.length) {
+        const skills = document.createElement('div');
+        skills.className = 'muted';
+        skills.textContent = `skills: ${t.skills.join(', ')}`;
+        task.appendChild(skills);
+      }
+      if (t.brief) {
+        const brief = document.createElement('div');
+        brief.className = 'muted plan-brief';
+        brief.textContent = `brief: ${t.brief}`;
+        task.appendChild(brief);
+      }
+      if (t.kind || t.report) {
+        const more = document.createElement('div');
+        more.className = 'muted';
+        more.textContent = [t.kind ? `kind: ${t.kind}` : null, t.report ? `report: ${t.report}` : null].filter(Boolean).join(' · ');
+        task.appendChild(more);
+      }
+      row.appendChild(task);
+
+      const runs = document.createElement('td');
+      runs.setAttribute('data-label', headings[1]);
+      const parts = [t.tool || 'auto', t.model || 'default model', t.effort || 'default effort'];
+      if (t.placement && t.placement !== 'ovh') parts.push(`on ${t.placement}`);
+      if (Array.isArray(t.fallbacks) && t.fallbacks.length) parts.push(`fallbacks: ${t.fallbacks.join(', ')}`);
+      runs.textContent = parts.join(' · ');
+      row.appendChild(runs);
+
+      const after = document.createElement('td');
+      after.setAttribute('data-label', headings[2]);
+      after.textContent = Array.isArray(t.depends_on) && t.depends_on.length ? t.depends_on.join(', ') : '-';
+      row.appendChild(after);
+
+      const owns = document.createElement('td');
+      owns.setAttribute('data-label', headings[3]);
+      const files = Array.isArray(t.owns) ? t.owns : [];
+      if (files.length) {
+        const list = document.createElement('ul');
+        list.className = 'plan-owns';
+        for (const f of files) {
+          const li = document.createElement('li');
+          li.textContent = String(f);
+          list.appendChild(li);
+        }
+        owns.appendChild(list);
+      } else {
+        owns.textContent = 'no list (any file)';
+      }
+      row.appendChild(owns);
+      tbody.appendChild(row);
+    }
+    table.appendChild(tbody);
+    section.appendChild(table);
+    return section;
   }
 
   function renderApprovalSuggestions() {
@@ -3060,7 +3189,16 @@
       content.appendChild(empty);
     } else {
       for (const a of approvals) {
-        content.appendChild(buildApprovalCard(a));
+        // The request body is untrusted: one that cannot be drawn must not
+        // hide the others.
+        try {
+          content.appendChild(buildApprovalCard(a));
+        } catch {
+          const broken = document.createElement('div');
+          broken.className = 'approval-card';
+          broken.textContent = `This request is malformed and cannot be shown (${typeof a.id === 'string' ? a.id : 'no id'}). Do not approve it.`;
+          content.appendChild(broken);
+        }
       }
     }
     renderApprovalSuggestions();

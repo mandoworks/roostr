@@ -1,5 +1,5 @@
 'use strict';
-// The user's setup: tools, preferred models, head name and role defaults. `~/.roostr/config.json`, override with ROOSTR_CONFIG / CREW_BOARD_CONFIG.
+// The user's setup: tools, preferred models, head name and role defaults. `~/.roostr/config.json`, override with ROOSTR_CONFIG / CREW_BOARD_CONFIG or ROOSTR_STATE_DIR / CREW_BOARD_STATE_DIR.
 // JSON only. The crew file stays TOML.
 
 const fs = require('fs');
@@ -67,13 +67,51 @@ function defaultConfig() {
       reviewer: { tool: 'claude', model: '', effort: 'medium', args: [] },
     },
     grillSkill: { mode: 'recommended', command: '' },
-    skills: { roots: defaultSkillRoots(), maxPerTask: 3, maxBytes: 16384, enabled: true, auto: true },
+    skills: { roots: defaultSkillRoots(), maxPerTask: 3, maxBytes: 0, enabled: true, auto: true },
     orchestration: { enabled: false },
+    // The post-merge wiki keeper: one cheap docs worker per merged batch, with a
+    // per-day cap so a busy day cannot spawn a keeper for every small merge.
+    wiki: { keeper: { enabled: true, maxPerDay: 6 } },
+    // MuseSight memory: off until a URL is configured, then recall into worker
+    // briefs and retain what a report marks as worth keeping. The bank defaults
+    // to bankPrefix plus the repo name.
+    memory: {
+      enabled: false,
+      url: '',
+      token: '',
+      bank: '',
+      bankPrefix: 'coding-agent::',
+      hostTag: false,
+      recallTimeoutMs: 4000,
+      retainTimeoutMs: 10000,
+      maxMemories: 5,
+      maxChars: 1200,
+      retainMaxChars: 600,
+      spoolFile: '',
+    },
+    // Resource limits for new workers; see docs/spawn-policy.md. A mac pane
+    // budget, the swap and RAM floor and load ceiling every local spawn must
+    // clear, and how long a finished worker may sit before the reaper stops it.
+    governor: {
+      macMaxLivePanes: 3,
+      swapThresholdPct: 80,
+      idleReapMinutes: 30,
+      minAvailableMb: 1024,
+      maxLoadPerCpu: 4,
+    },
     t3Remote: {
       sshHost: '', cwdMap: {}, connectTimeoutMs: 2000,
       transport: 'ssh', mcpUrl: '', environmentId: '', tokenFile: '',
     },
     share: { mode: 'off', url: 'https://roostr.mando.works', taskLabels: false },
+    // Tool lists for headless claude workers. null keeps the runner's defaults.
+    claude: { allowedTools: null, disallowedTools: null },
+    // Extra variables every headless worker may inherit, on top of the base and
+    // per-tool allow-list: exact names, or a prefix ending in `*`.
+    workerEnv: { pass: [] },
+    // Push for a big decision (src/notify.js). Off until url and both commands
+    // are set. Each command is an argv array whose stdout is the secret.
+    notify: { url: '', tokenCommand: [], userCommand: [], linkUrl: '' },
   };
 }
 
@@ -121,8 +159,11 @@ function mergeTaskKinds(base = {}, overrides = {}) {
   return out;
 }
 
-function configPath() {
-  return stateDir.resolvePath('config.json', ['ROOSTR_CONFIG', 'CREW_BOARD_CONFIG']);
+function configPath(options = {}) {
+  return stateDir.resolvePath('config.json', ['ROOSTR_CONFIG', 'CREW_BOARD_CONFIG'], {
+    ...options,
+    dirEnvNames: stateDir.DIR_ENV_NAMES,
+  });
 }
 
 function plainObject(v) {
@@ -290,8 +331,8 @@ function normalize(raw) {
   }
   if (skills.maxBytes !== undefined) {
     const n = Number(skills.maxBytes);
-    if (Number.isInteger(n) && n > 0) config.skills.maxBytes = n;
-    else warnings.push('skills.maxBytes must be a positive integer; using 16384');
+    if (Number.isInteger(n) && n >= 0) config.skills.maxBytes = n;
+    else warnings.push('skills.maxBytes must be a whole number (0 means no total cap); using 0');
   }
   config.skills.enabled = bool(skills.enabled, true);
   config.skills.auto = bool(skills.auto, true);
@@ -301,6 +342,59 @@ function normalize(raw) {
     warnings.push('orchestration.enabled must be true or false; using false');
   }
   config.orchestration = { enabled: bool(orchestration.enabled, false) };
+
+  const wiki = plainObject(raw.wiki) ? raw.wiki : {};
+  if (raw.wiki !== undefined && !plainObject(raw.wiki)) warnings.push('wiki must be an object');
+  const keeper = plainObject(wiki.keeper) ? wiki.keeper : {};
+  if (wiki.keeper !== undefined && !plainObject(wiki.keeper)) warnings.push('wiki.keeper must be an object');
+  config.wiki.keeper.enabled = bool(keeper.enabled, true);
+  if (keeper.maxPerDay !== undefined) {
+    const n = Number(keeper.maxPerDay);
+    if (Number.isInteger(n) && n >= 0) config.wiki.keeper.maxPerDay = n;
+    else warnings.push('wiki.keeper.maxPerDay must be a non-negative integer; using 6');
+  }
+
+  const governor = plainObject(raw.governor) ? raw.governor : {};
+  if (raw.governor !== undefined && !plainObject(raw.governor)) warnings.push('governor must be an object');
+  const governorRules = {
+    macMaxLivePanes: (n) => Number.isInteger(n) && n >= 1,
+    swapThresholdPct: (n) => Number.isFinite(n) && n >= 1 && n <= 100,
+    idleReapMinutes: (n) => Number.isInteger(n) && n >= 1,
+    minAvailableMb: (n) => Number.isInteger(n) && n >= 0,
+    maxLoadPerCpu: (n) => Number.isFinite(n) && n > 0,
+  };
+  for (const [key, ok] of Object.entries(governorRules)) {
+    if (governor[key] === undefined) continue;
+    const n = Number(governor[key]);
+    if (ok(n)) config.governor[key] = n;
+    else warnings.push(`governor.${key} is not a valid value; using ${config.governor[key]}`);
+  }
+
+  const memory = plainObject(raw.memory) ? raw.memory : {};
+  if (raw.memory !== undefined && !plainObject(raw.memory)) warnings.push('memory must be an object');
+  if (memory.url !== undefined) {
+    const url = text(memory.url, 400).replace(/\/+$/, '');
+    if (url && (url.startsWith('http://') || url.startsWith('https://'))) config.memory.url = url;
+    else if (url) warnings.push('memory.url must be an http(s) URL; memory stays disabled');
+  }
+  config.memory.token = text(memory.token, 400);
+  config.memory.bank = text(memory.bank, 120);
+  if (memory.bankPrefix !== undefined) {
+    const prefix = memory.bankPrefix;
+    if (typeof prefix === 'string' && prefix.length <= 40 && !/\s/.test(prefix)) config.memory.bankPrefix = prefix;
+    else warnings.push('memory.bankPrefix must be at most 40 chars with no whitespace; using coding-agent::');
+  }
+  config.memory.hostTag = bool(memory.hostTag, false);
+  config.memory.spoolFile = text(memory.spoolFile, 400);
+  // Off until a URL is configured. An explicit `enabled` still needs the URL.
+  const wantedMemory = typeof memory.enabled === 'boolean' ? memory.enabled : Boolean(config.memory.url);
+  config.memory.enabled = Boolean(config.memory.url) && wantedMemory;
+  for (const key of ['recallTimeoutMs', 'retainTimeoutMs', 'maxMemories', 'maxChars', 'retainMaxChars']) {
+    if (memory[key] === undefined) continue;
+    const n = Number(memory[key]);
+    if (Number.isInteger(n) && n > 0) config.memory[key] = n;
+    else warnings.push(`memory.${key} must be a positive integer; using ${config.memory[key]}`);
+  }
 
   const remote = plainObject(raw.t3Remote) ? raw.t3Remote : {};
   if (raw.t3Remote !== undefined && !plainObject(raw.t3Remote)) warnings.push('t3Remote must be an object');
@@ -353,6 +447,30 @@ function normalize(raw) {
   if (remote.environmentId !== undefined) config.t3Remote.environmentId = text(remote.environmentId, 200);
   if (remote.tokenFile !== undefined) config.t3Remote.tokenFile = text(remote.tokenFile, 400);
 
+  // Read from this user file only: a crew file sits in the repo, where a worker
+  // with edit rights could widen its successor's permissions.
+  const claude = plainObject(raw.claude) ? raw.claude : {};
+  if (raw.claude !== undefined && !plainObject(raw.claude)) warnings.push('claude must be an object');
+  for (const key of ['allowedTools', 'disallowedTools']) {
+    if (claude[key] === undefined || claude[key] === null) continue;
+    if (Array.isArray(claude[key])) config.claude[key] = claude[key].map((v) => text(v, 200)).filter(Boolean);
+    else warnings.push(`claude.${key} must be an array; using the defaults`);
+  }
+
+  // Read from this user file only, like `claude`: a repo must not be able to
+  // hand its own workers more secrets.
+  const workerEnv = plainObject(raw.workerEnv) ? raw.workerEnv : {};
+  if (raw.workerEnv !== undefined && !plainObject(raw.workerEnv)) warnings.push('workerEnv must be an object');
+  if (Array.isArray(workerEnv.pass)) {
+    for (const item of workerEnv.pass) {
+      // A bare `*` is refused: it would hand every worker the whole environment.
+      if (typeof item === 'string' && /^[A-Za-z_][A-Za-z0-9_]*\*?$/.test(item)) config.workerEnv.pass.push(item);
+      else warnings.push(`workerEnv.pass entry "${text(String(item), 80)}" is not a name or PREFIX*; ignoring it`);
+    }
+  } else if (workerEnv.pass !== undefined) {
+    warnings.push('workerEnv.pass must be an array of variable names');
+  }
+
   const share = plainObject(raw.share) ? raw.share : {};
   const shareMode = text(share.mode, 4).toLowerCase();
   if (shareMode) {
@@ -375,6 +493,27 @@ function normalize(raw) {
     }
   }
 
+  // Read from this user file only, like `claude`: a repo crew file must not
+  // choose which commands run or where a notification goes.
+  const notify = plainObject(raw && raw.notify) ? raw.notify : {};
+  if (raw && raw.notify !== undefined && !plainObject(raw.notify)) warnings.push('notify must be an object');
+  for (const key of ['url', 'linkUrl']) {
+    if (notify[key] === undefined || notify[key] === '') continue;
+    const value = typeof notify[key] === 'string' ? notify[key].trim() : '';
+    if (envHttpUrl(value) && !/[\x00-\x20\x7f]/.test(value)) config.notify[key] = value;
+    else warnings.push(`notify.${key} must be an http(s) URL; ignoring it`);
+  }
+  for (const key of ['tokenCommand', 'userCommand']) {
+    const v = notify[key];
+    // Unset, or the empty default a saved config writes back.
+    if (v === undefined || (Array.isArray(v) && v.length === 0)) continue;
+    if (Array.isArray(v) && v.length && v.length <= 32 && v.every((x) => typeof x === 'string' && x.length > 0 && x.length <= 1000)) {
+      config.notify[key] = v.slice();
+    } else {
+      warnings.push(`notify.${key} must be a non-empty array of strings (an argv, never a shell line); ignoring it`);
+    }
+  }
+
   return { config, warnings };
 }
 
@@ -387,12 +526,37 @@ function loadConfig() {
   const envMode = String(process.env.ROOSTR_SHARE || '').trim().toLowerCase();
   const envSkills = String(process.env.ROOSTR_SKILLS || '').trim().toLowerCase();
   const labelsEnv = process.env.ROOSTR_SHARE_LABELS;
-  if (!SHARE_MODES.includes(envMode) && envSkills !== 'off' && labelsEnv === undefined) return loaded;
+  const memUrl = envHttpUrl(process.env.ROOSTR_MUSESIGHT_URL);
+  const memToken = process.env.ROOSTR_MUSESIGHT_TOKEN;
+  const memMode = String(process.env.ROOSTR_MEMORY || '').trim().toLowerCase();
+  const memOff = ['off', '0', 'false', 'no'].includes(memMode);
+  const memOn = ['on', '1', 'true', 'yes'].includes(memMode);
+  const hasMemoryEnv = Boolean(memUrl) || memToken !== undefined || memOff || memOn;
+  if (!SHARE_MODES.includes(envMode) && envSkills !== 'off' && labelsEnv === undefined && !hasMemoryEnv) return loaded;
   const config = { ...loaded.config };
   if (SHARE_MODES.includes(envMode)) config.share = { ...config.share, mode: envMode };
   if (labelsEnv !== undefined) config.share = { ...config.share, taskLabels: labelsFromEnv(labelsEnv, config.share.taskLabels) };
   if (envSkills === 'off') config.skills = { ...config.skills, enabled: false };
+  if (hasMemoryEnv) {
+    config.memory = { ...config.memory };
+    if (memUrl) config.memory.url = memUrl;
+    if (memToken !== undefined) config.memory.token = text(memToken, 400);
+    if (memOff) config.memory.enabled = false;
+    else if (config.memory.url) config.memory.enabled = true;
+  }
   return { ...loaded, config };
+}
+
+// Validate an http(s) URL from the environment; a bad value leaves memory off.
+function envHttpUrl(value) {
+  const raw = text(value, 400).replace(/\/+$/, '');
+  if (!raw) return '';
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? raw : '';
+  } catch {
+    return '';
+  }
 }
 
 function loadRaw(p) {

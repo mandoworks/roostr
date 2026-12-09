@@ -27,8 +27,8 @@ function fail(message, statusCode = 400) {
   return err;
 }
 
-function resolveMaxBytes(value) {
-  if (value === undefined || value === null || value === '') return MAX_BYTES;
+function resolveMaxBytes(value, fallback = MAX_BYTES) {
+  if (value === undefined || value === null || value === '') return fallback;
   const n = Number(value);
   if (!Number.isInteger(n) || n <= 0) throw fail(`invalid max bytes: ${value}`);
   if (n > HARD_MAX_BYTES) throw fail(`max bytes ${n} exceeds the hard limit ${HARD_MAX_BYTES}`);
@@ -58,6 +58,10 @@ function createManagedLibrary(config = {}) {
   const libraryFile = config.libraryFile || (optDir ? path.join(optDir, libraryFileName) : '');
   const rootDir = config.rootDir || (optDir ? path.join(optDir, rootDirName) : '');
   const execFn = config.execFile || execFile;
+  // A library may raise its own default size limit (skills do); the hard cap still applies.
+  const defaultMaxBytes = Number.isInteger(config.defaultMaxBytes) && config.defaultMaxBytes > 0
+    ? Math.min(config.defaultMaxBytes, HARD_MAX_BYTES)
+    : MAX_BYTES;
 
   function emptyDoc() {
     return { schema: 1, trustedSources: [], [itemsKey]: [] };
@@ -84,7 +88,7 @@ function createManagedLibrary(config = {}) {
           bytes: Number.isFinite(Number(r.bytes)) ? Number(r.bytes) : 0,
           maxBytes: Number.isInteger(Number(r.maxBytes)) && Number(r.maxBytes) > 0
             ? Math.min(Number(r.maxBytes), HARD_MAX_BYTES)
-            : MAX_BYTES,
+            : defaultMaxBytes,
           createdAt: text(r.createdAt, 40),
           checks: Array.isArray(r.checks)
             ? r.checks.map((c) => ({ id: text(c && c.id, 40), ok: Boolean(c && c.ok), detail: text(c && c.detail, 400) }))
@@ -328,7 +332,7 @@ function createManagedLibrary(config = {}) {
     const tree = meta.singleFile
       ? { files: [{ abs: meta.singleFile, rel: path.basename(meta.singleFile) }], root }
       : collectTree(root);
-    const maxBytes = resolveMaxBytes(meta.maxBytes);
+    const maxBytes = resolveMaxBytes(meta.maxBytes, defaultMaxBytes);
     const validated = config.validate(tree, { ...meta, maxBytes });
     const name = text(validated.name, 80);
     if (!NAME_RE.test(name)) throw fail(`invalid ${noun} name: ${name || '(missing)'}`);
@@ -357,6 +361,7 @@ function createManagedLibrary(config = {}) {
       tree,
       source: meta.source,
       seed: Boolean(meta.seed),
+      actor: text(meta.actor, 120),
       maxBytes,
       kind: validated.kind || null,
       entryFile: validated.entryFile || null,
@@ -379,17 +384,21 @@ function createManagedLibrary(config = {}) {
     }
     const trusted = staged.seed || doc.trustedSources.includes(staged.source);
     const createdAt = new Date().toISOString();
+    // A trusted source still names who ran the sync: the reviewer is the actor
+    // when one was given, and the mechanical seed only when it was not. A byte
+    // change always creates a new revision, so the name travels with the bytes.
+    const reviewer = trusted ? (staged.actor || 'seed') : '';
     const revision = {
       hash: staged.hash,
       treeHash: staged.treeHash || null,
       path: normalizedDest,
       bytes: staged.bytes.length,
-      maxBytes: staged.maxBytes || MAX_BYTES,
+      maxBytes: staged.maxBytes || defaultMaxBytes,
       createdAt,
       checks: staged.checks,
       state: trusted ? 'verified' : 'unverified',
-      reviewNote: staged.seed ? 'seeded from repo' : '',
-      reviewedBy: trusted ? 'seed' : '',
+      reviewNote: staged.seed ? 'seeded from repo' : (trusted ? 'trusted sync' : ''),
+      reviewedBy: reviewer,
       reviewedAt: trusted ? createdAt : '',
     };
     if (staged.kind) revision.kind = staged.kind;
@@ -448,7 +457,7 @@ function createManagedLibrary(config = {}) {
     const actor = text(opts.actor, 120) || 'cli';
     try {
       const value = mutate((doc) => {
-        const staged = stageImport(root, doc, { source, maxBytes: opts.maxBytes, replace: Boolean(opts.replace), singleFile: spec.singleFile });
+        const staged = stageImport(root, doc, { source, maxBytes: opts.maxBytes, replace: Boolean(opts.replace), singleFile: spec.singleFile, actor });
         if (staged.existing) return { doc, value: { [noun]: findItem(doc, staged.name), revision: staged.revision, existing: true } };
         const revision = applyImport(doc, staged);
         const item = findItem(doc, staged.name);

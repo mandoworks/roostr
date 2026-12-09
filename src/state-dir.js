@@ -111,25 +111,29 @@ function migrateLegacyDir(options = {}) {
   return { roostr, legacy, migrated };
 }
 
+const DIR_ENV_NAMES = ['ROOSTR_STATE_DIR', 'CREW_BOARD_STATE_DIR'];
+
 // Resolve a canonical path under ~/.roostr/, migrating from ~/.crew-board/ if needed.
 // Explicit env overrides are checked first so tests stay isolated.
 function resolvePath(relPath, envNames = [], options = {}) {
+  const env = options.env || process.env;
   for (const name of envNames) {
-    const val = process.env[name];
+    const val = env[name];
     if (val) return val;
   }
   if (options.dirEnvNames) {
     for (const name of options.dirEnvNames) {
-      const dirVal = process.env[name];
+      const dirVal = env[name];
       if (dirVal) return path.join(dirVal, relPath);
     }
   }
-  const homeDir = options.homeDir || os.homedir();
+  const homeDir = options.homeDir || (options.env && options.env.HOME) || os.homedir();
   migrateLegacyDir({ homeDir });
   return path.join(roostrDir(homeDir), relPath);
 }
 
 module.exports = {
+  DIR_ENV_NAMES,
   RUNTIME_FILES,
   RUNTIME_DIRS,
   roostrDir,

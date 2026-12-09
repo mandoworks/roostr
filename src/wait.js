@@ -184,39 +184,48 @@ function usageText() {
   ].join('\n') + '\n';
 }
 
-async function main(argv = []) {
+async function main(argv = [], deps = {}) {
+  const stdout = deps.stdout || process.stdout;
+  const stderr = deps.stderr || process.stderr;
   let opts;
   try {
     opts = parseArgs(argv);
   } catch (err) {
-    process.stderr.write(`roostr wait: ${err.message}\n`);
+    stderr.write(`roostr wait: ${err.message}\n`);
     return 1;
   }
 
   if (opts.help) {
-    process.stdout.write(usageText());
+    stdout.write(usageText());
     return 0;
   }
 
-  const res = await waitForWorkers(opts);
+  // With no ids and no owner, --any settles on the first worker in the whole
+  // registry, including other orchestrators' runs. Say so instead of silently
+  // watching everyone.
+  if (opts.mode === 'any' && opts.ids.length === 0 && !opts.owner) {
+    stderr.write('roostr wait: warning: no ids or --owner given; watching every worker in the registry\n');
+  }
+
+  const res = await waitForWorkers(opts, deps);
 
   if (res.exitCode === 2) {
-    process.stderr.write('roostr wait: no matching active workers found\n');
+    stderr.write('roostr wait: no matching active workers found\n');
     if (opts.json) {
-      process.stdout.write(JSON.stringify({ status: 'no-match', mode: res.mode, settled: [], pending: [], elapsedMs: res.elapsedMs }) + '\n');
+      stdout.write(JSON.stringify({ status: 'no-match', mode: res.mode, settled: [], pending: [], elapsedMs: res.elapsedMs }) + '\n');
     }
     return 2;
   }
 
   if (opts.json) {
     const { status, mode, settled, pending, elapsedMs } = res;
-    process.stdout.write(JSON.stringify({ status, mode, settled, pending, elapsedMs }) + '\n');
+    stdout.write(JSON.stringify({ status, mode, settled, pending, elapsedMs }) + '\n');
   } else {
     for (const w of res.settled) {
-      process.stdout.write(`${w.id}\t${w.state}${w.task ? `\t${w.task}` : ''}\n`);
+      stdout.write(`${w.id}\t${w.state}${w.task ? `\t${w.task}` : ''}\n`);
     }
     if (res.status === 'timeout') {
-      process.stderr.write(`roostr wait: timed out after ${res.elapsedMs}ms (${res.pending.length} pending)\n`);
+      stderr.write(`roostr wait: timed out after ${res.elapsedMs}ms (${res.pending.length} pending)\n`);
     }
   }
 

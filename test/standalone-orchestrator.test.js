@@ -86,8 +86,12 @@ test('tasks approve and dispatch with --owner auto-register an orchestrator', as
 
   try {
     const io1 = makeIo();
+    // Approval is human-only: inject the terminal and the person's answer.
     const approveCode = await tasks.approve(['--file', taskFile, '--owner', 'lead-a'], {
-      stdout: io1.stdout,
+      stdout: Object.assign(io1.stdout, { isTTY: true }),
+      stdin: { isTTY: true },
+      env: {},
+      ask: async () => 'y',
       stderr: io1.stderr,
       cwd: repoDir,
       registryOptions: { dir },

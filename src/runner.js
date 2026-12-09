@@ -10,28 +10,123 @@
 
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 const crypto = require('node:crypto');
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 
 const stateDir = require('./state-dir');
 const fileState = require('./state');
 const ram = require('./ram');
+const governor = require('./governor');
 const t3 = require('./t3');
 const t3remote = require('./t3remote');
 const t3mcp = require('./t3mcp');
 const skillLibrary = require('./skill-library');
 const capabilities = require('./tools/capabilities');
 const ledger = require('./ledger');
+const config = require('./config');
 
-const KINDS = ['opencode', 'kilo', 'claude', 'agy', 'codex', 't3', 'custom'];
+const KINDS = ['opencode', 'kilo', 'claude', 'agy', 'codex', 'dsh', 't3', 'custom'];
 const LOG_DIR_ENV = ['ROOSTR_STATE_DIR', 'CREW_BOARD_STATE_DIR'];
 const REGISTRY_ENV = ['ROOSTR_REGISTRY', 'CREW_BOARD_REGISTRY'];
 const ID_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
 const TERMINAL_STATES = new Set(['done', 'failed']);
+const KILLED_EXIT_CODES = new Set([128, 129, 130, 137, 143]);
 const SKILLS_WINDOW_MS = 2 * 60 * 1000;
 
+function exitOutcomeFor({ state, exitCode, killed = false, t3Status = null } = {}) {
+  if (killed) return 'blocked';
+  if (typeof exitCode === 'number' && KILLED_EXIT_CODES.has(exitCode)) return 'blocked';
+  if (t3Status === 'stopped') return 'blocked';
+  if (state === 'failed') return 'fail';
+  if (state === 'done') return 'pass';
+  return null;
+}
+
+// Write one stage=exit outcome row to the ledger when a worker turns terminal.
+// Idempotent per runId across both in-memory flags and the ledger file itself.
+function recordExitOutcome(worker, options = {}) {
+  if (!worker || !worker.runId || worker.exitOutcomeRecorded) return false;
+  const state = options.state !== undefined ? options.state : worker.state;
+  const exitCode = options.exitCode !== undefined ? options.exitCode : worker.exitCode;
+  const outcome = options.outcome || exitOutcomeFor({
+    state,
+    exitCode,
+    killed: options.killed === true,
+    t3Status: options.t3Status || null,
+  });
+  if (!outcome) return false;
+
+  const nowMs = options.now instanceof Date
+    ? options.now.getTime()
+    : (typeof options.now === 'number' ? options.now : Date.now());
+  const when = new Date(nowMs).toISOString();
+  const startedMs = worker.startedAt ? new Date(worker.startedAt).getTime() : NaN;
+  const durationMs = options.late || !Number.isFinite(startedMs) ? null : Math.max(0, nowMs - startedMs);
+  const hasExplicitLedger = Boolean(
+    options.ledgerFile
+    || process.env.ROOSTR_LEDGER
+    || process.env.CREW_BOARD_LEDGER
+    || process.env.ROOSTR_STATE_DIR
+    || process.env.CREW_BOARD_STATE_DIR
+  );
+
+  let recorded = false;
+  if (hasExplicitLedger || !process.env.NODE_TEST_CONTEXT) {
+    const targetFile = options.ledgerFile || ledger.ledgerPath();
+    try {
+      fileState.withFileLock(targetFile, () => {
+        const entries = ledger.readEntries(targetFile);
+        if (entries.some((e) => e && e.event === 'outcome' && e.stage === 'exit' && e.runId === worker.runId)) {
+          return;
+        }
+        ledger.append({
+          at: when,
+          event: 'outcome',
+          stage: 'exit',
+          runId: worker.runId,
+          outcome,
+          rework: 0,
+          cost: worker.costUsd ?? null,
+          durationMs,
+          exitCode: exitCode ?? null,
+          note: options.note ?? null,
+        }, targetFile);
+        recorded = true;
+      });
+    } catch {
+      // A ledger hiccup never fails a heartbeat or reconcile tick.
+    }
+  }
+  worker.exitOutcomeRecorded = true;
+  return recorded;
+}
+
+// A headless claude has nobody to answer a permission prompt, so edits are
+// accepted and routine commands are allowed up front. `claude.allowedTools` and
+// `claude.disallowedTools` in config.json replace these lists.
+const CLAUDE_ALLOWED_TOOLS = Object.freeze([
+  'Read', 'Edit', 'Write', 'Glob', 'Grep',
+  'Bash(tsc:*)', 'Bash(vitest:*)', 'Bash(npm test:*)',
+  'Bash(npx tsc:*)', 'Bash(npx vitest:*)', 'Bash(npm run build:*)', 'Bash(./verify.sh:*)',
+  'Bash(git add:*)', 'Bash(git commit:*)', 'Bash(git diff:*)', 'Bash(git status:*)', 'Bash(git log:*)',
+  'Bash(grep:*)', 'Bash(rg:*)', 'Bash(ls:*)', 'Bash(cat:*)', 'Bash(sed -n:*)', 'Bash(mkdir:*)',
+]);
+const CLAUDE_DISALLOWED_TOOLS = Object.freeze([
+  'Bash(git push:*)', 'Bash(docker:*)', 'Bash(rm -rf:*)', 'Bash(systemctl:*)',
+]);
+
+// dsh (DeepSeek Harness) keeps its provider overlay and per-run selection
+// overlays under ~/.roostr/dsh. The provider list carries no secret; the API
+// key is read from the secrets dir at spawn time and passed only in the child
+// environment.
+const DSH_DIR_ENV = ['ROOSTR_DSH_DIR'];
+const DSH_DEFAULT_MODEL = 'explabs/deepseek-v4.1-flash';
+const DSH_SECRETS_DIR_ENV = ['ROOSTR_SECRETS_DIR'];
+const DSH_KEY_FILE = 'explabs_api_key';
+
 const USAGE = [
-  'usage: roostr run --kind <opencode|kilo|claude|agy|codex|t3|custom> --task <text> [--cwd <dir>] [--owner <name>] [--model <m>] [--effort <e>] [--session <id>] [--placement ovh|mac] [--mac-reason <why>] [--json]',
+  'usage: roostr run --kind <opencode|kilo|claude|agy|codex|dsh|t3|custom> --task <text> [--cwd <dir>] [--owner <name>] [--model <m>] [--effort <e>] [--session <id>] [--placement ovh|mac] [--mac-reason <why>] [--ignore-governor] [--json]',
   '       roostr run --kind t3 --t3-provider <id> --t3-option <id=value> [--t3-option <id=value>] ...',
   '       roostr run logs <id> [--lines 40]',
   '       roostr run refresh [--json]',
@@ -47,6 +142,167 @@ function logsDir(options = {}) {
 function registryFile(options = {}) {
   if (options.registryFile) return options.registryFile;
   return stateDir.resolvePath('registry.json', REGISTRY_ENV, { dirEnvNames: LOG_DIR_ENV });
+}
+
+// ---- dsh (DeepSeek Harness) -----------------------------------------------
+// dsh has no --model/--effort flag. A provider overlay declares the pi-ai
+// route; a second per-run overlay picks the provider, model and reasoning
+// effort. The API key is read from disk at spawn time and handed to the child
+// only through its environment.
+
+function dshDir(options = {}) {
+  if (options.dshDir) return options.dshDir;
+  for (const name of DSH_DIR_ENV) {
+    if (process.env[name]) return process.env[name];
+  }
+  return path.join(os.homedir(), '.roostr', 'dsh');
+}
+
+function dshProvidersPatch(options = {}) {
+  return options.dshProviders || path.join(dshDir(options), 'providers.yml');
+}
+
+function dshOverlayPath(id, options = {}) {
+  return options.dshOverlay || path.join(dshDir(options), 'runs', `${id}.yml`);
+}
+
+// `explabs/deepseek-v4.1-flash` -> { provider, model }; a bare id keeps the
+// explabs route, which is the only DeepSeek route roostr ships.
+function splitDshModel(model) {
+  const raw = typeof model === 'string' && model.trim() ? model.trim() : DSH_DEFAULT_MODEL;
+  const slash = raw.indexOf('/');
+  if (slash > 0) return { provider: raw.slice(0, slash), model: raw.slice(slash + 1) };
+  return { provider: 'explabs', model: raw };
+}
+
+function dshOverlayYaml(model, effort) {
+  const { provider, model: name } = splitDshModel(model);
+  const lines = [
+    '- id: agent-default-model',
+    '  config:',
+    `    provider: ${provider}`,
+    `    model: ${name}`,
+  ];
+  if (effort) lines.push(`    reasoningEffort: ${effort}`);
+  return `${lines.join('\n')}\n`;
+}
+
+// Write the per-run selection overlay (provider, model and effort only). The
+// file is 0600; the provider overlay and the secret never live here.
+function writeDshOverlay(id, model, effort, options = {}) {
+  const file = dshOverlayPath(id, options);
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(file, dshOverlayYaml(model, effort), { mode: 0o600 });
+  try {
+    fs.chmodSync(file, 0o600);
+  } catch {
+    // Non-POSIX filesystems have no chmod.
+  }
+  return file;
+}
+
+function dshKeyFile(options = {}) {
+  if (options.dshKeyFile) return options.dshKeyFile;
+  for (const name of DSH_SECRETS_DIR_ENV) {
+    if (process.env[name]) return path.join(process.env[name], DSH_KEY_FILE);
+  }
+  return path.join(os.homedir(), '.secrets', DSH_KEY_FILE);
+}
+
+// The key lives in a 0600 secrets file, never in argv, a log or the ledger. An
+// injected options.dshKey lets tests avoid the real file entirely.
+function readDshKey(options = {}) {
+  if (typeof options.dshKey === 'string' && options.dshKey.trim()) return options.dshKey.trim();
+  const file = dshKeyFile(options);
+  const raw = fs.readFileSync(file, 'utf8').trim();
+  return raw || null;
+}
+
+// A git worktree's commits need the shared git dir, which dsh is allowed to
+// reach with --add-dir. Resolves `<cwd>/.git` file / relative common dir.
+function resolveGitCommonDir(cwd, options = {}) {
+  if (options.gitCommonDir) return options.gitCommonDir;
+  const run = options.execFileSync || execFileSync;
+  try {
+    const out = run('git', ['rev-parse', '--git-common-dir'], {
+      cwd: cwd || process.cwd(),
+      encoding: 'utf8',
+      timeout: 4000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const value = String(out || '').trim();
+    if (!value) return null;
+    return path.isAbsolute(value) ? value : path.resolve(cwd || process.cwd(), value);
+  } catch {
+    return null;
+  }
+}
+
+// dsh --json prints NDJSON. Fold the events into the session id, the usage the
+// run reported, and the final text. Anything unparseable is skipped.
+function parseDshEvents(text) {
+  const out = { sessionId: null, usage: null, finalText: null, reason: null };
+  let promptTokens = 0;
+  let completionTokens = 0;
+  let totalTokens = 0;
+  let sawUsage = false;
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const raw = line.trim();
+    if (!raw || raw[0] !== '{') continue;
+    let ev;
+    try {
+      ev = JSON.parse(raw);
+    } catch {
+      continue;
+    }
+    if (!ev || typeof ev !== 'object') continue;
+    if (ev.sessionId != null && out.sessionId == null) out.sessionId = String(ev.sessionId);
+    const usage = ev.usage && typeof ev.usage === 'object' ? ev.usage : null;
+    if (usage) {
+      const input = Number(usage.inputTokens ?? usage.promptTokens ?? usage.input_tokens);
+      const output = Number(usage.outputTokens ?? usage.completionTokens ?? usage.output_tokens);
+      const total = Number(usage.totalTokens ?? usage.total_tokens);
+      if (Number.isFinite(input)) { promptTokens += input; sawUsage = true; }
+      if (Number.isFinite(output)) { completionTokens += output; sawUsage = true; }
+      if (Number.isFinite(total)) totalTokens += total;
+    }
+    if (ev.type === 'final') {
+      if (ev.text != null) out.finalText = String(ev.text);
+      if (ev.reason && ev.reason.kind) out.reason = String(ev.reason.kind);
+    }
+  }
+  if (sawUsage) {
+    out.usage = {
+      promptTokens: Number.isFinite(promptTokens) ? promptTokens : null,
+      completionTokens: Number.isFinite(completionTokens) ? completionTokens : null,
+      totalTokens: totalTokens > 0 ? totalTokens : (promptTokens + completionTokens || null),
+    };
+  }
+  return out;
+}
+
+// Read a bounded slice of a run's log and fold it with parseDshEvents.
+function readDshEvents(id, options = {}) {
+  if (!id || !ID_RE.test(String(id))) return parseDshEvents('');
+  const file = options.logFile || path.join(logsDir(options), `${id}.log`);
+  let text = '';
+  try {
+    const fd = fs.openSync(file, 'r');
+    try {
+      const size = fs.fstatSync(fd).size;
+      const max = Number(options.maxBytes) > 0 ? Number(options.maxBytes) : 2 * 1024 * 1024;
+      const start = Math.max(0, size - max);
+      const len = size - start;
+      const buf = Buffer.alloc(len);
+      if (len > 0) fs.readSync(fd, buf, 0, len, start);
+      text = buf.toString('utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return parseDshEvents('');
+  }
+  return parseDshEvents(text);
 }
 
 // Build the argv a headless kind runs under. OpenCode and Kilo use `run` and
@@ -71,13 +327,22 @@ function buildRunnerCommand(kind, opts = {}) {
       if (session) args.push('--session', session);
       if (model) args.push('--model', model);
       break;
-    case 'claude':
+    case 'claude': {
       bin = 'claude';
-      args.push('-p', task, '--output-format', 'json');
+      // stream-json (which -p only allows with --verbose) writes each event as
+      // it happens, so the log grows while the worker runs.
+      args.push('-p', task, '--output-format', 'stream-json', '--verbose');
+      args.push('--permission-mode', 'acceptEdits');
+      // Both flags are variadic, so each list travels as one comma-joined value.
+      const allowed = opts.allowedTools || CLAUDE_ALLOWED_TOOLS;
+      const disallowed = opts.disallowedTools || CLAUDE_DISALLOWED_TOOLS;
+      if (allowed.length) args.push('--allowedTools', allowed.join(','));
+      if (disallowed.length) args.push('--disallowedTools', disallowed.join(','));
       if (session) args.push('--resume', session);
       if (model) args.push('--model', model);
       if (effort) args.push('--effort', effort);
       break;
+    }
     case 'agy':
       // agy reads the prompt only from --print (or stdin), never positionally.
       // Headless runs must not stall on a permission prompt, so auto mode and
@@ -95,6 +360,24 @@ function buildRunnerCommand(kind, opts = {}) {
       if (model) args.push('--model', model);
       const eff = capabilities.effectiveEffort('codex', effort);
       if (eff) args.push('-c', `model_reasoning_effort=${eff}`);
+      break;
+    }
+    case 'dsh': {
+      // dsh owns model + effort selection through patch overlays. The provider
+      // overlay declares the route; the per-run overlay (written by the caller)
+      // picks the model and effort. Commits from a worktree also need the shared
+      // git dir, so --add-dir points at the git common dir.
+      //
+      // The launcher flags (--profile, --patch) must come before the headless
+      // app's own args: once an app arg is seen, everything after is app-args.
+      bin = 'dsh';
+      args.push('--profile', 'headless');
+      args.push('--patch', dshProvidersPatch(opts));
+      args.push('--patch', dshOverlayPath(opts.id, opts));
+      args.push('--json', '--permission-mode', 'workspace-write', '--approval-policy', 'never');
+      if (opts.gitCommonDir) args.push('--add-dir', opts.gitCommonDir);
+      if (session) args.push('--session-id', session);
+      args.push(task);
       break;
     }
     case 't3': {
@@ -227,8 +510,15 @@ function upsertWorker(entry, options = {}) {
   return fileState.withFileLock(file, () => {
     const { workers, container, extra } = readRegistry(file);
     const idx = workers.findIndex((w) => w && w.id === entry.id);
-    if (idx >= 0) workers[idx] = { ...workers[idx], ...entry };
-    else workers.push(entry);
+    if (idx >= 0) {
+      const old = { ...workers[idx] };
+      // A new run under a reused id has not exited yet.
+      if (entry.runId && old.runId !== entry.runId) {
+        delete old.exitCode;
+        delete old.exitOutcomeRecorded;
+      }
+      workers[idx] = { ...old, ...entry };
+    } else workers.push(entry);
     writeRegistry(file, workers, container, extra);
     return entry;
   });
@@ -245,6 +535,17 @@ function commandString(bin, args) {
   return [bin, ...args].map((p) => String(p)).join(' ');
 }
 
+// The environment a worker process gets: the allow-listed part of the parent's
+// (see tools/capabilities.js), plus the two markers. A marker inherited from a
+// parent worker is overwritten with this run's id.
+function workerEnv(base, runId, { kind, pass } = {}) {
+  return {
+    ...capabilities.allowedEnv(kind, base || {}, pass),
+    ROOSTR_WORKER: '1',
+    ROOSTR_RUN_ID: String(runId || ''),
+  };
+}
+
 // Open the log, spawn detached with stdin on /dev/null and stdout/stderr on the
 // log, drop the parent's handle, and register the run.
 async function spawnHeadless(opts = {}, deps = {}) {
@@ -254,6 +555,23 @@ async function spawnHeadless(opts = {}, deps = {}) {
   }
   if (placement === 'mac' && !opts.placementReason) {
     return { error: 'mac placement requires placementReason' };
+  }
+
+  // A local worker starts only when the host can carry it. A resume of a worker
+  // that already ran (`ungoverned`) and a mac placement (another machine's RAM)
+  // skip the gate; `--ignore-governor` and ROOSTR_GOVERNOR=off are the overrides.
+  if (placement === 'ovh' && opts.ungoverned !== true) {
+    const gate = governor.checkCapacity({
+      config: deps.governorConfig,
+      sample: deps.hostSample,
+      env: deps.env,
+    });
+    if (!gate.allowed) {
+      return {
+        error: `host is full: ${gate.reason}. Wait and retry, or pass --ignore-governor`,
+        held: true,
+      };
+    }
   }
 
   const kind = opts.kind;
@@ -321,6 +639,47 @@ async function spawnHeadless(opts = {}, deps = {}) {
   }
   if (transport === 'mcp') opts = { ...opts, mcpThread, mcpOptions };
 
+  // dsh needs a model + effort overlay and the API key in the child env only.
+  // The other CLIs validate their effort here too: a tool that cannot pass one
+  // (opencode, kilo) records null, never the requested value.
+  let spawnEnv = null;
+  if (kind === 'dsh') {
+    const model = opts.model || DSH_DEFAULT_MODEL;
+    const decision = capabilities.validateEffort('dsh', model, opts.effort);
+    if (decision.error) return { error: decision.error };
+    writeDshOverlay(id, model, decision.effort, opts);
+    let key;
+    try {
+      key = readDshKey(opts);
+    } catch (e) {
+      return { error: `dsh cannot read ${dshKeyFile(opts)}: ${e.message}` };
+    }
+    if (!key) return { error: `dsh needs an API key in ${dshKeyFile(opts)}` };
+    spawnEnv = { ...process.env, EXPLABS_API_KEY: key };
+    opts = {
+      ...opts,
+      id,
+      model,
+      effort: decision.effort,
+      gitCommonDir: resolveGitCommonDir(spawnCwd, opts),
+    };
+  } else if (kind !== 't3' && kind !== 'custom') {
+    const decision = capabilities.validateEffort(kind, opts.model, opts.effort);
+    if (decision.status === 'unsupported' || decision.status === 'invalid') {
+      return { error: decision.error };
+    }
+    opts = { ...opts, effort: decision.effort };
+  }
+
+  if (kind === 'claude') {
+    const lists = config.loadConfig().config.claude;
+    opts = {
+      ...opts,
+      allowedTools: opts.allowedTools || lists.allowedTools,
+      disallowedTools: opts.disallowedTools || lists.disallowedTools,
+    };
+  }
+
   let built;
   try {
     built = buildRunnerCommand(kind, opts);
@@ -362,14 +721,23 @@ async function spawnHeadless(opts = {}, deps = {}) {
   const spawnArgs = [path.join(__dirname, 'supervise.js'), '--exit', exitFile, '--', bin, ...args];
 
   const spawnFn = deps.spawn || spawn;
+  const spawnOpts = {
+    cwd: spawnCwd,
+    detached: true,
+    stdio: ['ignore', logFd, logFd],
+    shell: false,
+  };
+  // Every spawned worker is marked, whatever path started it (dispatch, run,
+  // daemon, approval resume, a mac ssh or MCP poller). The CLI refuses the
+  // human-only commands when ROOSTR_WORKER is set. The run id falls back to the
+  // worker id for callers that have no ledger run.
+  spawnOpts.env = workerEnv(spawnEnv || process.env, opts.runId || id, {
+    kind,
+    pass: config.loadConfig().config.workerEnv.pass,
+  });
   let child;
   try {
-    child = spawnFn(spawnBin, spawnArgs, {
-      cwd: spawnCwd,
-      detached: true,
-      stdio: ['ignore', logFd, logFd],
-      shell: false,
-    });
+    child = spawnFn(spawnBin, spawnArgs, spawnOpts);
   } catch (e) {
     try {
       fs.closeSync(logFd);
@@ -454,7 +822,7 @@ async function spawnHeadless(opts = {}, deps = {}) {
     localCwd: remote ? spawnCwd : null,
     model: opts.model || null,
     effort: opts.effort || null,
-    effortSupported: Boolean(capabilities.getCapability(kind) && capabilities.getCapability(kind).effortFlag),
+    effortSupported: capabilities.capabilityPassesEffort(capabilities.getCapability(kind)),
     t3Provider: opts.t3Provider || null,
     t3Options: opts.kind === 't3' && opts.t3Options ? [...opts.t3Options] : null,
     skills: Array.isArray(opts.skills)
@@ -608,6 +976,20 @@ async function refreshHeadless(options = {}) {
   for (const w of workers) {
     if (!w || w.mode !== 'headless') continue;
 
+    // dsh reports its session id and token usage as NDJSON. Fold both back onto
+    // the row so resume works and reportsTokens has data behind it.
+    if (w.kind === 'dsh') {
+      const parsed = readDshEvents(w.id, options);
+      if (parsed.sessionId && w.session !== parsed.sessionId) {
+        w.session = parsed.sessionId;
+        changed = true;
+      }
+      if (parsed.usage && (!w.usage || w.usage.totalTokens !== parsed.usage.totalTokens)) {
+        w.usage = parsed.usage;
+        changed = true;
+      }
+    }
+
     // Attachment compliance: within two minutes of spawn, look for each
     // attached `<name>/SKILL.md` in the log. A skill still unread stays false.
     // Checked even for a finished run, since a short run can end before the
@@ -626,7 +1008,7 @@ async function refreshHeadless(options = {}) {
         try {
           lib.recordCompliance({
             at: when,
-            runId: w.id,
+            runId: w.runId || w.id,
             name: skill.name,
             hash: skill.hash,
             path: skill.file || '',
@@ -648,7 +1030,7 @@ async function refreshHeadless(options = {}) {
         try {
           lib.recordCompliance({
             at: when,
-            runId: w.id,
+            runId: w.runId || w.id,
             name: skill.name,
             hash: skill.hash,
             path: skill.file || '',
@@ -663,7 +1045,13 @@ async function refreshHeadless(options = {}) {
       changed = true;
     }
 
-    if (TERMINAL_STATES.has(w.state)) continue;
+    if (TERMINAL_STATES.has(w.state)) {
+      if (w.runId && !w.exitOutcomeRecorded) {
+        recordExitOutcome(w, { state: w.state, exitCode: w.exitCode, late: true, now, ledgerFile: options.ledgerFile });
+        changed = true;
+      }
+      continue;
+    }
     result.checked += 1;
 
     // A t3 worker's truth is the thread, not the local CLI pid: killing the CLI
@@ -722,6 +1110,9 @@ async function refreshHeadless(options = {}) {
           if (mapped === 'failed') result.failed += 1;
           else if (mapped === 'done') result.done += 1;
           else result.alive += 1;
+          if (TERMINAL_STATES.has(w.state)) {
+            recordExitOutcome(w, { state: w.state, t3Status: st.status, now, ledgerFile: options.ledgerFile });
+          }
           changed = true;
           result.workers.push({ id: w.id, pid: w.pid || null, state: w.state, rssKb: w.rssKb });
           continue;
@@ -730,21 +1121,33 @@ async function refreshHeadless(options = {}) {
     }
 
     const rss = w.pid ? ram.treeRss(table, w.pid) : null;
-    if (rss != null) {
-      w.rssKb = rss;
-      w.lastHeartbeat = when;
-      w.updatedAt = when;
-      result.alive += 1;
-    } else {
-      let code = w.exitCode;
+    let code = w.exitCode;
+    let alive = rss != null;
+    if (!alive) {
       if (typeof code !== 'number') {
         try {
-          const raw = fs.readFileSync(`${logsDir(options)}${path.sep}${w.id}.log.exit`, 'utf8').trim();
+          const exitFile = w.logFile
+            ? `${w.logFile}.exit`
+            : path.join(logsDir(options), `${w.id}.log.exit`);
+          const raw = fs.readFileSync(exitFile, 'utf8').trim();
           if (/^\d+$/.test(raw)) code = Number(raw);
         } catch {
           // No code yet.
         }
       }
+      // A failed or partial process table is not death: probe the pid, and
+      // without an exit code the supervisor's process group too.
+      if (w.pid) {
+        alive = Boolean((options.processAlive || ram.pidAlive)(w.pid))
+          || (typeof code !== 'number' && Boolean((options.groupAlive || ram.groupAlive)(w.pid)));
+      }
+    }
+    if (alive) {
+      if (rss != null) w.rssKb = rss;
+      w.lastHeartbeat = when;
+      w.updatedAt = when;
+      result.alive += 1;
+    } else {
       if (typeof code === 'number') w.exitCode = code;
       const failed = typeof code === 'number' && code !== 0 && ![129, 130, 143].includes(code);
       w.state = failed ? 'failed' : 'done';
@@ -753,29 +1156,8 @@ async function refreshHeadless(options = {}) {
       if (failed) result.failed += 1;
       else result.done += 1;
     }
-    if (TERMINAL_STATES.has(w.state) && w.runId && !w.exitOutcomeRecorded) {
-      const failed = w.state === 'failed';
-      const startedMs = w.startedAt ? new Date(w.startedAt).getTime() : NaN;
-      const durationMs = Number.isFinite(startedMs) ? Math.max(0, now.getTime() - startedMs) : null;
-      if (options.ledgerFile || !process.env.NODE_TEST_CONTEXT) {
-        try {
-          ledger.append({
-            at: when,
-            event: 'outcome',
-            stage: 'exit',
-            runId: w.runId,
-            outcome: failed ? 'fail' : 'pass',
-            rework: 0,
-            cost: w.costUsd ?? null,
-            durationMs,
-            exitCode: w.exitCode ?? null,
-            note: null,
-          }, options.ledgerFile);
-        } catch {
-          // A ledger hiccup never fails a heartbeat.
-        }
-      }
-      w.exitOutcomeRecorded = true;
+    if (TERMINAL_STATES.has(w.state)) {
+      recordExitOutcome(w, { state: w.state, exitCode: w.exitCode, now, ledgerFile: options.ledgerFile });
     }
     changed = true;
     result.workers.push({ id: w.id, pid: w.pid || null, state: w.state, rssKb: w.rssKb });
@@ -859,6 +1241,8 @@ function parseRunArgs(argv) {
     } else if (a === '--mac-reason' || a === '--placement-reason') {
       o.placementReason = next();
       if (!o.placementReason) return { error: `${a} needs a reason` };
+    } else if (a === '--ignore-governor') {
+      o.ungoverned = true;
     } else if (a === '--id') {
       o.id = next();
       if (!o.id || !ID_RE.test(o.id)) return { error: '--id must be 1-64 of A-Za-z0-9_.:-' };
@@ -955,6 +1339,20 @@ async function main(argv = [], options = {}) {
     err.write(`roostr run: --kind must be one of: ${KINDS.join(', ')}\n`);
     return 2;
   }
+  const effortRequested = o.effort ? String(o.effort).toLowerCase() : null;
+  // Refuse an effort the model cannot honour, and never silently drop one the
+  // tool cannot pass: opencode/kilo record null with a warning.
+  if (o.kind !== 't3' && o.kind !== 'custom') {
+    const model = o.model || (o.kind === 'dsh' ? DSH_DEFAULT_MODEL : null);
+    const decision = capabilities.validateEffort(o.kind, model, o.effort);
+    if (decision.status === 'unsupported' || decision.status === 'invalid') {
+      err.write(`roostr run: ${decision.error}\n`);
+      return 2;
+    }
+    if (decision.warning) err.write(`roostr run: warning: ${decision.warning}\n`);
+    o.effort = decision.effort;
+    if (o.kind === 'dsh' && !o.model) o.model = model;
+  }
   if (o.kind !== 'custom' && !o.task) {
     err.write(`roostr run: --task is required for ${o.kind}\n`);
     return 2;
@@ -1022,10 +1420,34 @@ async function main(argv = [], options = {}) {
     }
   }
 
-  const result = await spawnHeadless(o, options);
-  if (result.error) {
-    err.write(`roostr run: ${result.error}\n`);
+  // A generated worker id is unique, so it doubles as the run id. A caller's
+  // --id can be reused, so that run gets its own.
+  const chosenId = o.id;
+  o.id = chosenId || newRunId(o.kind);
+  o.runId = chosenId ? ledger.newRunId() : o.id;
+  const at = new Date().toISOString();
+  const spawned = await spawnHeadless(o, options);
+  if (spawned.error) {
+    err.write(`roostr run: ${spawned.error}\n`);
     return 2;
+  }
+  const result = { ...spawned, runId: o.runId };
+  try {
+    ledger.recordSpawn({
+      runId: o.runId,
+      at,
+      paneId: result.id,
+      // The ledger never stores a prompt, only the id.
+      task: result.id,
+      describe: o.task,
+      tool: o.kind,
+      model: o.model,
+      // t3 and custom skip the effort check above, so unknown values are dropped.
+      effort: config.EFFORTS.includes(effortRequested) ? effortRequested : null,
+      t3Options: o.t3Options,
+    }, options.ledgerFile);
+  } catch (e) {
+    err.write(`roostr run: warning: spawn row not written: ${e.message}\n`);
   }
   // A provider that is disabled or a model that is not advertised fails inside
   // the worker, not in the argv. Report the server text and the setting to fix.
@@ -1042,20 +1464,37 @@ async function main(argv = [], options = {}) {
 module.exports = {
   KINDS,
   USAGE,
+  CLAUDE_ALLOWED_TOOLS,
+  CLAUDE_DISALLOWED_TOOLS,
+  DSH_DEFAULT_MODEL,
   parseRunArgs,
   logsDir,
   registryFile,
   logFileFor,
   buildRunnerCommand,
+  dshDir,
+  dshProvidersPatch,
+  dshOverlayPath,
+  dshOverlayYaml,
+  writeDshOverlay,
+  dshKeyFile,
+  readDshKey,
+  resolveGitCommonDir,
+  parseDshEvents,
+  readDshEvents,
   parseVmRss,
   samplePidRssKb,
   readRegistry,
   writeRegistry,
   spawnHeadless,
+  workerEnv,
   tailLog,
   detectSkillsRead,
   skillsWindowOpen,
   watchStart,
+  KILLED_EXIT_CODES,
+  exitOutcomeFor,
+  recordExitOutcome,
   refreshHeadless,
   main,
 };

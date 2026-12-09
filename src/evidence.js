@@ -6,12 +6,18 @@
 
 const fs = require('fs');
 const stateDir = require('./state-dir');
+const config = require('./config');
 
-const EFFORTS = ['low', 'medium', 'high'];
 const TIERS = ['fast', 'balanced', 'reasoning'];
-const EFFORT_TIER = { low: 'fast', medium: 'balanced', high: 'reasoning' };
 const OUTCOME_ALIASES = { accepted: 'pass', abandoned: 'fail' };
-const STAGE_PRECEDENCE = { review: 3, verify: 2, exit: 1 };
+const STAGE_PRECEDENCE = { survived: 4, review: 3, verify: 2, exit: 1 };
+// The label ladder: how far a run's outcome has been checked. L0 the worker
+// exited, L1 verify ran, L2 a reviewer accepted or rejected it, L3 the merged
+// work survived. Rows written before labels existed carry only a stage, so the
+// level is read from the stage.
+const LABELS = ['L0', 'L1', 'L2', 'L3'];
+const LABEL_BY_STAGE = { exit: 'L0', verify: 'L1', review: 'L2', survived: 'L3' };
+const STALE_SPAWN_MS = 24 * 60 * 60 * 1000;
 
 const BUILTIN_MODEL_ALIASES = {
   'deepseek-v4.1-flash-1017': 'explabs/deepseek-v4.1-flash-1017',
@@ -61,18 +67,37 @@ function reworkOf(value) {
   return 0;
 }
 
+function labelOf(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  if (LABELS.includes(entry.label)) return entry.label;
+  return LABEL_BY_STAGE[entry.stage] || null;
+}
+
 function stageRank(stage) {
   if (typeof stage !== 'string') return 0;
   return STAGE_PRECEDENCE[stage] || 0;
 }
 
+// The higher rung of the ladder decides a run's outcome.
+function outcomeRank(entry) {
+  const label = labelOf(entry);
+  return label ? LABELS.indexOf(label) + 1 : stageRank(entry && entry.stage);
+}
+
+// An attempt is 1 unless a re-dispatch recorded a later one. Old spawn rows
+// have no attempt field and read as a first attempt.
+function attemptOf(value) {
+  const n = Number(value);
+  return Number.isInteger(n) && n > 0 ? n : 1;
+}
+
 function tierOf(value, effort) {
   if (TIERS.includes(value)) return value;
-  return EFFORT_TIER[effort] || 'unknown';
+  return config.TIER_BY_EFFORT[effort] || 'unknown';
 }
 
 function normalizeJoinedRow(raw, options = {}) {
-  const effort = EFFORTS.includes(raw.effort) ? raw.effort : 'unknown';
+  const effort = config.EFFORTS.includes(raw.effort) ? raw.effort : 'unknown';
   const outcome = outcomeOf(raw.outcome);
   const rework = reworkOf(raw.rework);
   const row = {
@@ -86,6 +111,9 @@ function normalizeJoinedRow(raw, options = {}) {
     skills: Array.isArray(raw.skills) ? raw.skills : [],
     outcome,
     stage: typeof raw.stage === 'string' && raw.stage ? raw.stage : null,
+    label: labelOf(raw),
+    attempt: attemptOf(raw.attempt),
+    parentRunId: typeof raw.parentRunId === 'string' && raw.parentRunId ? raw.parentRunId : null,
     rework,
     cost: finiteNumber(raw.cost, null),
     durationMs: finiteNumber(raw.durationMs, null),
@@ -115,9 +143,9 @@ function rowsFromEntries(entries, options = {}) {
       if (!existing) {
         outcomes.set(e.runId, e);
       } else {
-        const nextRank = stageRank(e.stage);
-        const prevRank = stageRank(existing.stage);
-        if (nextRank > prevRank) {
+        const nextRank = outcomeRank(e);
+        const prevRank = outcomeRank(existing);
+        if (nextRank > prevRank || (nextRank === prevRank && nextRank > 0)) {
           outcomes.set(e.runId, e);
         } else if (nextRank === prevRank && onWarn) {
           onWarn(`ignoring duplicate outcome for run ${e.runId}`);
@@ -131,6 +159,8 @@ function rowsFromEntries(entries, options = {}) {
   const rows = [];
   for (const [runId, spawn] of spawns) {
     const outcome = outcomes.get(runId);
+    // A run nobody labelled says nothing about the model, so it never enters a
+    // pass rate. coverageFromEntries() counts it instead.
     if (!outcome) continue;
     const atStr = spawn.at || outcome.at || null;
     if (cutoff !== null) {
@@ -141,13 +171,16 @@ function rowsFromEntries(entries, options = {}) {
       runId,
       at: atStr,
       kind: spawn.kind,
-      tool: spawn.tool || spawn.recommendedTool,
+      tool: spawn.tool,
       model: spawn.model,
       effort: spawn.effort,
       tier: spawn.tier,
       skills: spawn.skills,
       outcome: outcome.outcome,
       stage: outcome.stage,
+      label: outcome.label,
+      attempt: spawn.attempt,
+      parentRunId: spawn.parentRunId,
       rework: outcome.rework,
       cost: finiteNumber(outcome.cost_usd, finiteNumber(outcome.cost, null)),
       durationMs: outcome.durationMs,
@@ -173,6 +206,9 @@ function rowsFromEntries(entries, options = {}) {
       skills: e.skills,
       outcome: e.outcome,
       stage: e.stage,
+      label: e.label,
+      attempt: e.attempt,
+      parentRunId: e.parentRunId,
       rework: e.rework,
       cost: finiteNumber(e.cost_usd, finiteNumber(e.cost, null)),
       durationMs: e.durationMs,
@@ -182,6 +218,57 @@ function rowsFromEntries(entries, options = {}) {
   }
 
   return rows;
+}
+
+function coverageFromEntries(entries, options = {}) {
+  if (!Array.isArray(entries)) return { labelled: 0, total: 0, unknown: 0 };
+  const cutoff = Number.isFinite(options.cutoff) ? options.cutoff : null;
+  const now = Number.isFinite(options.now) ? options.now : Date.now();
+  const staleAfterMs = Number.isFinite(options.staleAfterMs) ? options.staleAfterMs : STALE_SPAWN_MS;
+
+  const spawns = new Map();
+  const outcomes = new Map();
+  let globalCount = 0;
+
+  for (const e of entries) {
+    if (!e || typeof e !== 'object' || Array.isArray(e)) continue;
+    if (e.event === 'spawn' && e.runId) {
+      spawns.set(e.runId, e);
+    } else if (e.event === 'outcome' && e.runId) {
+      if (!outcomes.has(e.runId)) outcomes.set(e.runId, e);
+    } else if (!e.event && typeof e.outcome === 'string' && e.outcome) {
+      const atStr = e.date || e.at || e.ts || null;
+      if (cutoff !== null) {
+        const at = Date.parse(atStr || '');
+        if (Number.isFinite(at) && at < cutoff) continue;
+      }
+      globalCount++;
+    }
+  }
+
+  let labelledSpawns = 0;
+  let totalSpawns = 0;
+  let unknownSpawns = 0;
+  for (const [runId, spawn] of spawns) {
+    const outcome = outcomes.get(runId);
+    const atStr = spawn.at || (outcome && outcome.at) || null;
+    const at = Date.parse(atStr || '');
+    if (cutoff !== null) {
+      if (!Number.isFinite(at) || at < cutoff) continue;
+    }
+    totalSpawns++;
+    if (outcome) {
+      labelledSpawns++;
+    } else if (Number.isFinite(at) && (now - at) > staleAfterMs) {
+      unknownSpawns++;
+    }
+  }
+
+  return {
+    labelled: labelledSpawns + globalCount,
+    total: totalSpawns + globalCount,
+    unknown: unknownSpawns,
+  };
 }
 
 function loadRows(options = {}) {
@@ -342,7 +429,9 @@ function statSafe(p) {
 
 function loadCachedSummary(options = {}) {
   const sPath = options.summaryPath || stateDir.resolvePath('summary.json', ['ROOSTR_SUMMARY', 'CREW_BOARD_SUMMARY']);
-  const lPath = options.ledgerPath || stateDir.resolvePath('orchestration.jsonl', ['ROOSTR_LEDGER', 'CREW_BOARD_LEDGER']);
+  const lPath = options.ledgerPath || stateDir.resolvePath('orchestration.jsonl', ['ROOSTR_LEDGER', 'CREW_BOARD_LEDGER'], {
+    dirEnvNames: stateDir.DIR_ENV_NAMES,
+  });
   const sStat = statSafe(sPath);
   const lStat = statSafe(lPath);
 
@@ -382,9 +471,14 @@ function clearSummaryCache() {
 }
 
 module.exports = {
+  STALE_SPAWN_MS,
+  LABELS,
+  labelOf,
+  attemptOf,
   normalizeModel,
   isFirstTryPass,
   rowsFromEntries,
+  coverageFromEntries,
   loadRows,
   summarizeRows,
   loadCachedSummary,

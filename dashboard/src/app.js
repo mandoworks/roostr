@@ -467,10 +467,12 @@ function createApp({ config, store, auth, herdr, rateLimiter, audit, names, fetc
           note: body.note,
           grillSpecPath: body.grillSpecPath,
         });
+        // A plan request reports whether its block reached the tasks file.
+        const planApply = decided.approval && decided.approval.planApply;
         audit.log({
           ip: clientIp,
           action: 'approvals.decide',
-          summary: `id=${rawId} decision=${body.decision} via=${authType}`,
+          summary: `id=${rawId} decision=${body.decision} via=${authType}${planApply ? ` plan=${planApply.applied ? 'written' : 'not-written'}` : ''}`,
           ok: true,
         });
         return sendJson(res, 200, { ok: true, approval: decided.approval });

@@ -390,6 +390,12 @@ function main(argv = [], deps = {}) {
     return 0;
   }
   const { flags, positional } = pair(argv.slice(1));
+  // Marking content as reviewed or trusted is a human act. A guardrail, not a
+  // sandbox: see docs/wiki/approvals.md.
+  if ((sub === 'verify' || sub === 'trust') && (deps.env || process.env).ROOSTR_WORKER) {
+    stderr.write(`roostr workflows ${sub}: refused inside a worker (ROOSTR_WORKER is set); a person must run it\n`);
+    return 4;
+  }
   try {
     if (sub === 'import') {
       const value = lib.importWorkflow(positional[0], {

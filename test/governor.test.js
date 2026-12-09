@@ -222,3 +222,67 @@ test('main: status prints the config and counts, reap previews without --yes and
   assert.equal(code, 1);
   assert.match(err, /herdr unavailable/);
 });
+
+// ---- host capacity gate ------------------------------------------------------
+
+const ram = require('../src/ram');
+const config = require('../src/config');
+const runner = require('../src/runner');
+
+const ROOMY = { availableKb: 8 * 1024 * 1024, totalKb: 16 * 1024 * 1024, swapUsedPct: 10, load1: 1, cpus: 8 };
+
+test('checkCapacity: a roomy host can take a worker', () => {
+  assert.deepEqual(governor.checkCapacity({ sample: ROOMY, env: {} }), { allowed: true, reason: null });
+});
+
+test('checkCapacity: low RAM, swap pressure and load each refuse and name the number', () => {
+  const lowRam = governor.checkCapacity({ sample: { ...ROOMY, availableKb: 500 * 1024 }, env: {} });
+  assert.equal(lowRam.allowed, false);
+  assert.match(lowRam.reason, /500 MB RAM available \(need 1024 MB\)/);
+  const swap = governor.checkCapacity({ sample: { ...ROOMY, swapUsedPct: 85 }, env: {} });
+  assert.match(swap.reason, /swap 85% used \(limit 80%\)/);
+  const busy = governor.checkCapacity({ sample: { ...ROOMY, load1: 40 }, env: {} });
+  assert.match(busy.reason, /load 40\.0 on 8 CPUs \(limit 4 per CPU\)/);
+});
+
+test('checkCapacity: a number it could not read never refuses', () => {
+  const blind = { availableKb: null, totalKb: null, swapUsedPct: null, load1: null, cpus: null };
+  assert.equal(governor.checkCapacity({ sample: blind, env: {} }).allowed, true);
+});
+
+test('checkCapacity: thresholds come from config, and the overrides skip the gate', () => {
+  const tight = { minAvailableMb: 16 * 1024 };
+  assert.equal(governor.checkCapacity({ sample: ROOMY, config: tight, env: {} }).allowed, false);
+  assert.equal(governor.checkCapacity({ sample: ROOMY, config: tight, env: { ROOSTR_GOVERNOR: 'off' } }).allowed, true);
+  assert.equal(governor.checkCapacity({ sample: ROOMY, config: tight, env: {}, ignore: true }).allowed, true);
+});
+
+test('hostCapacity: parses meminfo and the load average, and survives a missing /proc', () => {
+  const meminfo = 'MemTotal:       16000000 kB\nMemAvailable:    4000000 kB\nSwapTotal:       8000000 kB\nSwapFree:        6000000 kB\n';
+  const fake = { loadavg: () => [2.5, 1, 1], cpus: () => [{}, {}, {}, {}] };
+  const got = ram.hostCapacity({ readFile: () => meminfo, os: fake });
+  assert.deepEqual(got, { availableKb: 4000000, totalKb: 16000000, swapUsedPct: 25, load1: 2.5, cpus: 4 });
+  const none = ram.hostCapacity({ readFile: () => { throw new Error('no /proc'); }, os: fake });
+  assert.equal(none.availableKb, null);
+  assert.equal(none.load1, 2.5);
+});
+
+test('config: governor limits default, validate and fall back with a warning', () => {
+  const ok = config.normalize({ governor: { minAvailableMb: 2048, maxLoadPerCpu: 2.5 } });
+  assert.equal(ok.config.governor.minAvailableMb, 2048);
+  assert.equal(ok.config.governor.maxLoadPerCpu, 2.5);
+  assert.equal(ok.config.governor.swapThresholdPct, 80);
+  const bad = config.normalize({ governor: { swapThresholdPct: 500, minAvailableMb: 'lots' } });
+  assert.equal(bad.config.governor.swapThresholdPct, 80);
+  assert.equal(bad.config.governor.minAvailableMb, 1024);
+  assert.equal(bad.warnings.filter((w) => /^governor\./.test(w)).length, 2);
+});
+
+test('spawnHeadless: a full host is refused before anything starts, and ungoverned skips the gate', async () => {
+  const full = { ...ROOMY, availableKb: 100 * 1024 };
+  const refused = await runner.spawnHeadless({ kind: 'opencode', task: 'x' }, { env: {}, hostSample: full });
+  assert.equal(refused.held, true);
+  assert.match(refused.error, /host is full: 100 MB RAM available/);
+  const skipped = await runner.spawnHeadless({ kind: 'nope', task: 'x', ungoverned: true }, { env: {}, hostSample: full });
+  assert.doesNotMatch(String(skipped.error), /host is full/);
+});

@@ -338,3 +338,34 @@ test('executeSpawn: extracts runId from real ledger.spawn shape { entry: { runId
   );
   assert.equal(res.runId, 'run-real-shape-1');
 });
+
+test('executeSpawn: passes real tool to ledger on fresh split and reuse so evidence does not report unknown', async () => {
+  const ledger = require('../src/ledger');
+  const evidence = require('../src/evidence');
+  const ledgerFile = path.join(dir, 'orch-evidence.jsonl');
+
+  const fakeRunner = async (args) => {
+    if (args[0] === 'pane' && args[1] === 'split') return JSON.stringify({ result: { pane_id: 'w1:p91' } });
+    return '';
+  };
+  const ledgerModule = { spawn: (opts) => ledger.recordSpawn(opts, ledgerFile) };
+
+  const fresh = await orchestrator.executeSpawn(
+    { task: 'audit tokens', name: 'auditor', role: 'worker', kind: 'claude' },
+    { herdrRunner: fakeRunner, reportModule: { writeReport: () => {} }, ledgerModule }
+  );
+  assert.ok(fresh.runId);
+  ledger.outcome({ runId: fresh.runId, result: 'pass' }, ledgerFile);
+
+  const reused = await orchestrator.executeSpawn(
+    { task: 'quick check', reuse: 'w1:p92', name: 'reuser', role: 'worker', kind: 'opencode' },
+    { herdrRunner: fakeRunner, reportModule: { writeReport: () => {} }, ledgerModule }
+  );
+  assert.ok(reused.runId);
+  ledger.outcome({ runId: reused.runId, result: 'pass' }, ledgerFile);
+
+  const rows = evidence.rowsFromEntries(ledger.readEntries(ledgerFile));
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].tool, 'claude');
+  assert.equal(rows[1].tool, 'opencode');
+});

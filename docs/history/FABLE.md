@@ -1,3 +1,7 @@
+> Historical: review brief written 2026-11-13, last updated 2026-11-18. It describes the
+> Herdr-plugin era; Herdr is now an optional viewer. Kept as the record of what a review
+> was asked to check. Current architecture is in [../wiki/architecture.md](../wiki/architecture.md).
+
 # FABLE.md
 
 A review invitation for Fable 5.2.

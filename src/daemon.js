@@ -526,27 +526,31 @@ async function executePlan(plan, crewConfig, options = {}) {
     const assignedTool = tierConfig.tool || 'agy';
     const assignedWorktree = path.join(options.worktreesRoot || os.tmpdir(), `wt-${t.id}`);
 
-    // Record in ledger
-    let ledgerEntry = null;
-    if (options.recordLedger !== false) {
+    // One run id for the launch and its ledger row.
+    const runId = options.recordLedger === false ? null : ledger.newRunId();
+    const startedAt = new Date().toISOString();
+    const record = (extra = {}) => {
+      if (!runId) return null;
       try {
-        const spawned = ledger.spawn(
-          {
-            pane: t.pane || `pane-${t.id}`,
-            task: t.id,
-            role: 'worker',
-            kind: t.kind || 'feature',
-            tier,
-            model: assignedModel,
-            effort: assignedEffort,
-          },
-          ledgerFile
-        );
-        ledgerEntry = spawned.entry;
-      } catch {
-        // test fixture safe
+        return ledger.recordSpawn({
+          runId,
+          at: startedAt,
+          paneId: t.pane || `pane-${t.id}`,
+          task: t.id,
+          role: 'worker',
+          kind: t.kind || 'feature',
+          tier,
+          tool: assignedTool,
+          model: assignedModel,
+          effort: assignedEffort,
+          ...extra,
+        }, ledgerFile).entry;
+      } catch (e) {
+        // A live worker is never killed over a lost row.
+        (options.stderr || process.stderr).write(`roostr daemon: task ${t.id}: spawn row not written: ${e.message}\n`);
+        return null;
       }
-    }
+    };
 
     const dispatch = {
       taskId: t.id,
@@ -556,7 +560,7 @@ async function executePlan(plan, crewConfig, options = {}) {
       effort: assignedEffort,
       tool: assignedTool,
       tier,
-      ledgerEntry,
+      ledgerEntry: null,
       hygiene: 'context_reset_only',
       spawned: false,
     };
@@ -572,6 +576,8 @@ async function executePlan(plan, crewConfig, options = {}) {
           await options.herdr.renamePane(newPane, t.title);
           dispatch.pane = newPane;
           dispatch.spawned = true;
+          // The viewer path passes only the model to the agent.
+          dispatch.ledgerEntry = record({ paneId: newPane, effortPassed: false });
           emitDispatch('worker.spawned', dispatch, t, options);
           emitDispatch('worker.heartbeat', dispatch, t, options);
         } catch (err) {
@@ -592,6 +598,7 @@ async function executePlan(plan, crewConfig, options = {}) {
         try {
           const out = await spawnHeadless({
             id: t.id,
+            runId,
             kind: assignedTool,
             task: t.title,
             cwd: assignedWorktree,
@@ -608,6 +615,7 @@ async function executePlan(plan, crewConfig, options = {}) {
           dispatch.pane = out.id;
           dispatch.worker = out;
           dispatch.spawned = true;
+          dispatch.ledgerEntry = record({ paneId: out.id });
           emitDispatch('worker.spawned', dispatch, t, options);
           emitDispatch('worker.heartbeat', dispatch, t, options);
         } catch (err) {
@@ -624,6 +632,9 @@ async function executePlan(plan, crewConfig, options = {}) {
           });
         }
       }
+    } else {
+      // A plan-only run still records what it assigned.
+      dispatch.ledgerEntry = record();
     }
 
     dispatches.push(dispatch);

@@ -45,6 +45,36 @@ test('tasks: a valid list validates and keeps optional fields', () => {
   assert.deepEqual(out.tasks[0].fallbacks, ['model-b']);
 });
 
+test('tasks validate: rejects an effort the model does not support', () => {
+  const bad = tasks.validate({
+    tasks: [{
+      id: 'ds-medium', title: 'x', kind: 'feature', brief: 'b', report: 'r',
+      model: 'explabs/deepseek-v4.1-flash', effort: 'medium',
+    }],
+  });
+  assert.ok(bad.errors.some((e) => /does not support effort "medium"/.test(e)));
+
+  const ok = tasks.validate({
+    tasks: [{
+      id: 'ds-high', title: 'x', kind: 'feature', brief: 'b', report: 'r',
+      model: 'explabs/deepseek-v4.1-flash', effort: 'high',
+    }],
+  });
+  assert.deepEqual(ok.errors, []);
+});
+
+test('tasks validate: a tool that cannot pass effort warns without failing', () => {
+  const out = tasks.validate({
+    tasks: [{
+      id: 'oc-high', title: 'x', kind: 'feature', brief: 'b', report: 'r',
+      tool: 'opencode', model: 'explabs/deepseek-v4.1-flash', effort: 'high',
+    }],
+  });
+  assert.deepEqual(out.errors, []);
+  assert.ok(out.warnings.some((w) => /cannot pass effort/.test(w)));
+});
+
+
 test('tasks: schema, owners and dependsOn aliases are accepted', () => {
   const out = tasks.validate({
     schema: 1,
@@ -175,6 +205,16 @@ function dispatchDeps(fx, drawName) {
       config: { ...config.defaultConfig(), headLanguage: 'en' },
       skillsIndex: null,
       drawName,
+      // The capacity gate reads the real host unless a sample is injected: on a
+      // loaded machine the dispatch wave is held and these tests fail. The
+      // host-full test below overrides this with a loaded sample on purpose.
+      hostSample: () => ({
+        availableKb: 8 * 1024 * 1024,
+        totalKb: 16 * 1024 * 1024,
+        swapUsedPct: 0,
+        load1: 0.5,
+        cpus: 8,
+      }),
     },
   };
 }
@@ -243,6 +283,27 @@ test('tasks dispatch survives a naming draw that returns nothing and the board f
   }
 });
 
+test('tasks dispatch: a pinned opencode records effort null, never the request', async () => {
+  const fx = dispatchFixture(1);
+  try {
+    const h = dispatchDeps(fx, () => 'mateo');
+    const doc = JSON.parse(fs.readFileSync(fx.taskFile, 'utf8'));
+    doc.tasks[0].tool = 'opencode';
+    doc.tasks[0].effort = 'high';
+    doc.tasks[0].model = 'explabs/deepseek-v4.1-flash';
+    doc.approval.hash = tasks.planHash(doc);
+    fs.writeFileSync(fx.taskFile, JSON.stringify(doc, null, 2));
+    const code = await tasks.dispatch(['--file', fx.taskFile, '--owner', 'jefa-c'], h.deps);
+    assert.equal(code, 0, h.err());
+    assert.equal(h.captured[0].kind, 'opencode');
+    assert.equal(h.captured[0].effort, null);
+    assert.match(h.err(), /cannot pass effort/);
+  } finally {
+    fs.rmSync(fx.repoDir, { recursive: true, force: true });
+    fs.rmSync(fx.stateDir, { recursive: true, force: true });
+  }
+});
+
 test('tasks dispatch persists runId, increments reworkCount on re-dispatch, and verify/accept/reject record joined outcomes', async () => {
   const fx = dispatchFixture(1);
   try {
@@ -252,9 +313,10 @@ test('tasks dispatch persists runId, increments reworkCount on re-dispatch, and 
 
     const doc = JSON.parse(fs.readFileSync(fx.taskFile, 'utf8'));
     doc.tasks[0].owns = ['src/t1.js'];
+    doc.approval.hash = tasks.planHash(doc);
     fs.writeFileSync(fx.taskFile, JSON.stringify(doc, null, 2));
 
-    const code = await tasks.dispatch(['--file', fx.taskFile, '--owner', 'jefa-a', '--force'], h.deps);
+    const code = await tasks.dispatch(['--file', fx.taskFile, '--owner', 'jefa-a'], h.deps);
     assert.equal(code, 0, h.err());
 
     const afterDispatch = JSON.parse(fs.readFileSync(fx.taskFile, 'utf8'));
@@ -265,10 +327,14 @@ test('tasks dispatch persists runId, increments reworkCount on re-dispatch, and 
     const entries = [];
     let verifyOut = '';
     let verifyErr = '';
+    const tipSha = 'c'.repeat(40);
     const verifyCode = await tasks.verifyTask(['t1', '--file', fx.taskFile, '--json'], {
       file: fx.taskFile,
       cwd: fx.repoDir,
+      env: {},
+      verifyCwd: fx.repoDir,
       execFile: async (cmd, args) => {
+        if (cmd === 'git' && args[0] === 'rev-parse' && args[1] === 'HEAD') return { code: 0, stdout: `${tipSha}\n`, stderr: '' };
         if (cmd === 'git') return { code: 0, stdout: '', stderr: '' };
         return { code: 0, stdout: 'ok\n', stderr: '' };
       },
@@ -285,6 +351,9 @@ test('tasks dispatch persists runId, increments reworkCount on re-dispatch, and 
     assert.equal(entries[1].stage, 'verify');
     assert.equal(entries[1].runId, firstRunId);
     assert.equal(entries[1].outcome, 'pass');
+    assert.equal(entries[1].label, 'L1');
+    assert.equal(entries[1].attempt, 1);
+    assert.equal(entries[1].rework, 0);
 
     const rejectEntries = [];
     const rejectCode = await tasks.rejectTask(['t1', '--file', fx.taskFile, '--note', 'needs tests'], {
@@ -297,6 +366,8 @@ test('tasks dispatch persists runId, increments reworkCount on re-dispatch, and 
     const afterReject = JSON.parse(fs.readFileSync(fx.taskFile, 'utf8'));
     assert.equal(afterReject.tasks[0].status, 'pending');
     assert.equal(afterReject.tasks[0].reworkCount, 1);
+    assert.equal(afterReject.tasks[0].rejectionNote, 'needs tests');
+    assert.equal(tasks.approvalStatus(afterReject).ok, true);
     assert.equal(rejectEntries[0].stage, 'review');
     assert.equal(rejectEntries[0].outcome, 'fail');
     assert.equal(rejectEntries[0].runId, firstRunId);
@@ -306,6 +377,11 @@ test('tasks dispatch persists runId, increments reworkCount on re-dispatch, and 
     const acceptEntries = [];
     const acceptCode = await tasks.acceptTask(['t1', '--file', fx.taskFile, '--cost', '0.12', '--note', 'lgtm'], {
       file: fx.taskFile,
+      env: {},
+      // Accept reads the passing verify of this run from the ledger, and the
+      // branch tip must still be the commit it verified.
+      readLedger: () => entries,
+      execFile: async (cmd, args) => ({ code: 0, stdout: args[0] === 'rev-parse' ? `${tipSha}\n` : '', stderr: '' }),
       ledgerAppend: (e) => acceptEntries.push(e),
       stdout: { write: () => {} },
       stderr: { write: () => {} },
@@ -313,6 +389,7 @@ test('tasks dispatch persists runId, increments reworkCount on re-dispatch, and 
     assert.equal(acceptCode, 0);
     const afterAccept = JSON.parse(fs.readFileSync(fx.taskFile, 'utf8'));
     assert.equal(afterAccept.tasks[0].status, 'done');
+    assert.equal(afterAccept.tasks[0].rejectionNote, undefined);
     assert.equal(acceptEntries[0].stage, 'review');
     assert.equal(acceptEntries[0].outcome, 'pass');
     assert.equal(acceptEntries[0].cost, 0.12);
@@ -494,6 +571,7 @@ test('verifyTask: runs custom task.verify via sh -c when set and defaults to ./v
     doc.tasks[0].owns = ['src/a.js'];
     doc.tasks[0].verify = 'node --test test/a.test.js';
     doc.tasks[1].owns = ['src/b.js'];
+    doc.approval.hash = tasks.planHash(doc);
     fs.writeFileSync(fx.taskFile, JSON.stringify(doc, null, 2));
 
     const calls = [];
@@ -506,6 +584,8 @@ test('verifyTask: runs custom task.verify via sh -c when set and defaults to ./v
     const code1 = await tasks.verifyTask(['t1', '--file', fx.taskFile], {
       file: fx.taskFile,
       cwd: fx.repoDir,
+      verifyCwd: fx.repoDir,
+      env: {},
       execFile: exec,
       ledgerAppend: () => {},
       stdout: { write: () => {} },
@@ -519,6 +599,8 @@ test('verifyTask: runs custom task.verify via sh -c when set and defaults to ./v
     const code2 = await tasks.verifyTask(['t2', '--file', fx.taskFile], {
       file: fx.taskFile,
       cwd: fx.repoDir,
+      verifyCwd: fx.repoDir,
+      env: {},
       execFile: exec,
       ledgerAppend: () => {},
       stdout: { write: () => {} },
@@ -627,6 +709,8 @@ test('verifyTask: evaluates worktree changes and ignores untracked root files', 
     const wtDir = path.join(repo, '.worktrees', 't1');
     await git(['worktree', 'add', wtDir, '-b', 'crew/t1']);
     fs.writeFileSync(path.join(wtDir, 'src', 'a.js'), 'const a = 2;\n');
+    // A pass names one commit, so the work is committed before verify.
+    await git(['commit', '-qam', 'task work'], wtDir);
 
     const taskFile = path.join(repo, 'docs', 'orchestration', 'tasks.json');
     fs.writeFileSync(taskFile, JSON.stringify({
@@ -650,6 +734,7 @@ test('verifyTask: evaluates worktree changes and ignores untracked root files', 
     const code = await tasks.verifyTask(['t1', '--file', taskFile, '--json'], {
       file: taskFile,
       cwd: repo,
+      env: {},
       execFile: async (bin, args, opts) => {
         if (bin === 'env') {
           verifyCalls.push({ bin, args, cwd: opts && opts.cwd });
@@ -670,30 +755,85 @@ test('verifyTask: evaluates worktree changes and ignores untracked root files', 
     assert.equal(verifyCalls.length, 1);
     assert.equal(verifyCalls[0].cwd, wtDir);
 
-    // Explicit --cwd override takes precedence over resolved worktree path.
+    // Explicit --cwd must name a checkout of crew/t1 in the same repository:
+    // a directory on another branch is refused before anything runs (L1).
     const customDir = path.join(repo, 'custom-wt');
     await git(['worktree', 'add', customDir, '-b', 'crew/custom']);
     fs.writeFileSync(path.join(customDir, 'src', 'a.js'), 'const a = 3;\n');
-    let out2 = '';
-    const code2 = await tasks.verifyTask(['t1', '--file', taskFile, '--cwd', customDir, '--json'], {
-      file: taskFile,
-      cwd: repo,
-      execFile: async (bin, args, opts) => {
-        if (bin === 'env') {
-          verifyCalls.push({ bin, args, cwd: opts && opts.cwd });
-          return { code: 0, stdout: 'ok\n', stderr: '' };
-        }
-        return tasks.execFileP(bin, args, opts);
-      },
-      ledgerAppend: () => {},
-      stdout: { write: (s) => { out2 += s; } },
-      stderr: { write: () => {} },
-    });
-    assert.equal(code2, 0);
-    assert.equal(JSON.parse(out2).cwd, customDir);
-    assert.equal(verifyCalls[1].cwd, customDir);
+    const viaCwd = async (dir) => {
+      let out2 = '';
+      let err2 = '';
+      const code2 = await tasks.verifyTask(['t1', '--file', taskFile, '--cwd', dir, '--json'], {
+        file: taskFile,
+        cwd: repo,
+        env: {},
+        execFile: async (bin, args, opts) => {
+          if (bin === 'env') {
+            verifyCalls.push({ bin, args, cwd: opts && opts.cwd });
+            return { code: 0, stdout: 'ok\n', stderr: '' };
+          }
+          return tasks.execFileP(bin, args, opts);
+        },
+        ledgerAppend: () => {},
+        stdout: { write: (s) => { out2 += s; } },
+        stderr: { write: (s) => { err2 += s; } },
+      });
+      return { code: code2, out: out2, err: err2 };
+    };
+    const refused = await viaCwd(customDir);
+    assert.equal(refused.code, 1);
+    assert.match(refused.err, /does not have crew\/t1 checked out/);
+    assert.equal(verifyCalls.length, 1);
+    const named = await viaCwd(wtDir);
+    assert.equal(named.code, 0, named.err);
+    assert.equal(JSON.parse(named.out).cwd, wtDir);
+    assert.equal(verifyCalls[1].cwd, wtDir);
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });
   }
 });
 
+
+test('tasks dispatch holds the wave when the host is full, and --ignore-governor lets it through', async () => {
+  const fx = dispatchFixture(2);
+  try {
+    const full = { availableKb: 100 * 1024, totalKb: 16 * 1024 * 1024, swapUsedPct: 10, load1: 1, cpus: 8 };
+    const h = dispatchDeps(fx, () => 'mateo');
+    h.deps.env = {};
+    h.deps.hostSample = () => full;
+    const held = await tasks.dispatch(['--file', fx.taskFile, '--owner', 'jefa-h', '--force', '--json'], h.deps);
+    assert.equal(held, 0, h.err());
+    assert.equal(h.captured.length, 0, 'nothing was started');
+    assert.match(h.err(), /host is full \(100 MB RAM available/);
+    assert.equal(registry.getWorker('t1', { dir: fx.stateDir }), null);
+
+    const h2 = dispatchDeps(fx, () => 'mateo');
+    h2.deps.env = {};
+    h2.deps.hostSample = () => full;
+    const code = await tasks.dispatch(['--file', fx.taskFile, '--owner', 'jefa-h', '--force', '--ignore-governor'], h2.deps);
+    assert.equal(code, 0, h2.err());
+    assert.ok(h2.captured.length >= 1, 'the override dispatches');
+    assert.equal(h2.captured[0].ungoverned, true);
+  } finally {
+    fs.rmSync(fx.repoDir, { recursive: true, force: true });
+    fs.rmSync(fx.stateDir, { recursive: true, force: true });
+  }
+});
+
+test('tasks dispatch deps replace the real host sample with the injected one', async () => {
+  const fx = dispatchFixture(1);
+  const ram = require('../src/ram');
+  const realHostCapacity = ram.hostCapacity;
+  ram.hostCapacity = () => { throw new Error('read the real host'); };
+  try {
+    const h = dispatchDeps(fx, () => 'mateo');
+    const code = await tasks.dispatch(['--file', fx.taskFile, '--owner', 'jefa-host', '--force'], h.deps);
+    assert.equal(code, 0, h.err());
+    assert.equal(h.captured.length, 1, 'the injected sample allowed the spawn');
+    assert.doesNotMatch(h.err(), /host is full/);
+  } finally {
+    ram.hostCapacity = realHostCapacity;
+    fs.rmSync(fx.repoDir, { recursive: true, force: true });
+    fs.rmSync(fx.stateDir, { recursive: true, force: true });
+  }
+});

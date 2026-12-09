@@ -664,3 +664,52 @@ test('t3 mcp-token surfaces a refused decision verbatim', async () => {
   assert.equal(code, 2);
   assert.match(streams.err, /cannot grant this access/);
 });
+
+test('a mac task leaves out a skill the Mac cannot read instead of failing', () => withEnv(async () => {
+  const dir = tmpDir('skill-left-out');
+  const file = writeTaskFile(dir);
+  const streams = io();
+  const spawned = [];
+  const skillFile = path.join(dir, 'skills', 'local-only', 'SKILL.md');
+  const deps = {
+    ...streams,
+    config: config.defaultConfig(),
+    t3Remote: {
+      settings: () => ({ sshHost: 'mac', cwdMap: { '/tmp/local-repo': '/mnt/mac/repo' }, connectTimeoutMs: 2000 }),
+      probe: async () => true,
+    },
+    execFile: fakeCmd(),
+    skillsIndex: { skills: [{ name: 'local-only', description: 'doc work for the mac task', tags: ['docs'], bytes: 100, hash: 'h', dir: path.dirname(skillFile) }] },
+    spawnHeadless: async (opts) => { spawned.push(opts); return { id: 'mac-doc', pid: 9 }; },
+  };
+  const code = await tasks.dispatch(['--file', file, '--root', '/tmp/local-repo/wt', '--json'], deps);
+  assert.equal(code, 0, streams.err + streams.out);
+  assert.equal(spawned.length, 1);
+  assert.doesNotMatch(spawned[0].task, /local-only/, 'the unreadable skill is not in the Mac brief');
+}));
+
+test('a mac task gets the text of a skill the Mac cannot read, whatever its size', () => withEnv(async () => {
+  const dir = tmpDir('skill-inlined');
+  const file = writeTaskFile(dir);
+  const streams = io();
+  const spawned = [];
+  const skillDir = path.join(dir, 'skills', 'big-skill');
+  fs.mkdirSync(skillDir, { recursive: true });
+  const body = `---\nname: big-skill\ndescription: doc work for the mac task\n---\nUNIQUE-SKILL-MARKER\n${'x'.repeat(20000)}`;
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), body);
+  const deps = {
+    ...streams,
+    config: config.defaultConfig(),
+    t3Remote: {
+      settings: () => ({ sshHost: 'mac', cwdMap: { '/tmp/local-repo': '/mnt/mac/repo' }, connectTimeoutMs: 2000 }),
+      probe: async () => true,
+    },
+    execFile: fakeCmd(),
+    skillsIndex: { skills: [{ name: 'big-skill', description: 'doc work for the mac task', tags: ['docs'], bytes: body.length, hash: 'h', dir: skillDir }] },
+    spawnHeadless: async (opts) => { spawned.push(opts); return { id: 'mac-doc', pid: 9 }; },
+  };
+  const code = await tasks.dispatch(['--file', file, '--root', '/tmp/local-repo/wt', '--json'], deps);
+  assert.equal(code, 0, streams.err + streams.out);
+  assert.equal(spawned.length, 1);
+  assert.match(spawned[0].task, /UNIQUE-SKILL-MARKER/, 'the 20 KB skill text travels in the Mac brief');
+}));

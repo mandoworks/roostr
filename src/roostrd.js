@@ -133,43 +133,50 @@ function sampleHostMemory(options = {}) {
 }
 
 // Per-worker resident size from one process census. A pid that is gone reports
-// rssKb null and alive false.
-function sampleWorkerRss({ workers = [], table = null } = {}) {
+// rssKb null and alive false. A failed census (`ps` error or timeout) is
+// "unknown", so the pid is probed directly when a `processAlive` is supplied,
+// never reported dead from the bad sample alone.
+function sampleWorkerRss({ workers = [], table = null, processAlive = null } = {}) {
+  const usable = ram.tableUsable(table);
+  const failed = ram.tableFailed(table);
   return workers.map((w) => {
     let rssKb = null;
     let alive = false;
-    if (table && Number.isInteger(w.pid)) {
-      alive = table.has(w.pid);
-      if (alive) rssKb = ram.treeRss(table, w.pid);
+    const pid = Number.isInteger(w.pid) ? w.pid : null;
+    if (pid != null && failed) {
+      alive = typeof processAlive === 'function' ? Boolean(processAlive(pid)) : null;
+    } else if (pid != null && usable) {
+      alive = table.has(pid);
+      if (alive) rssKb = ram.treeRss(table, pid);
     }
     return { id: w.id, pid: w.pid == null ? null : w.pid, rssKb, alive };
   });
 }
 
-function isPidAlive(pid, kill = process.kill.bind(process)) {
-  const target = Number(pid);
-  if (!Number.isInteger(target) || target <= 0) return false;
-  try {
-    kill(target, 0);
-    return true;
-  } catch (err) {
-    // EPERM means the process exists but belongs to another user.
-    return Boolean(err && err.code === 'EPERM');
-  }
-}
+const isPidAlive = ram.pidAlive;
 
 // ---- reconciliation --------------------------------------------------------
 
 // Mark crashed `working` workers as `failed`. A worker parked in zero-RAM
 // hibernation has no live pid on purpose, so `hibernated: true` is skipped. The
 // update function is injected so a caller can point at any registry.
+//
+// A process table is never enough evidence of death: a pid it does not list is
+// probed directly, and a headless row with no exit file also keeps working while
+// its process group has members. Only a working row that has been dead for two
+// consecutive cycles with no exit file is finally marked `failed`. The missing
+// state is carried on the row as `missingSince` when the registry persists it,
+// and otherwise in `missingTracker` (a Map the daemon owns across ticks).
 function reconcileDeadWorkers({
   workers = [],
   table = null,
   updateStatus,
   now = Date.now(),
   processAlive = isPidAlive,
+  groupAlive = ram.groupAlive,
+  missingTracker = null,
   dispatchWakeup = wakeup.dispatchWakeup,
+  ledgerFile = null,
 } = {}) {
   const reconciled = [];
   for (const w of workers) {
@@ -183,23 +190,54 @@ function reconcileDeadWorkers({
     // A t3 worker's truth is the server-side thread, not the local CLI pid.
     if (w.kind === 't3' && w.session) continue;
     if (!Number.isInteger(w.pid)) continue;
-    const alive = table ? table.has(w.pid) : processAlive(w.pid);
-    if (alive) continue;
+    // Being listed proves life; being absent does not prove death, so an
+    // unlisted pid is always probed.
+    let alive = Boolean(table && typeof table.has === 'function' && table.has(w.pid))
+      || Boolean(processAlive(w.pid));
     // A supervised run leaves its exit code next to the log. A signal stop or a
     // clean exit is done, not a crash.
     let code = null;
-    try {
-      const raw = fs.readFileSync(path.join(stateDir.resolvePath('logs'), `${w.id}.log.exit`), 'utf8').trim();
-      if (/^\d+$/.test(raw)) code = Number(raw);
-    } catch {
-      // No code yet: treat as a crash.
+    if (!alive) {
+      try {
+        const exitFile = w.logFile
+          ? `${w.logFile}.exit`
+          : path.join(stateDir.resolvePath('logs'), `${w.id}.log.exit`);
+        const raw = fs.readFileSync(exitFile, 'utf8').trim();
+        if (/^\d+$/.test(raw)) code = Number(raw);
+      } catch {
+        // No code yet.
+      }
+      // No exit code and a populated group: the supervisor is gone but the
+      // agent is still working.
+      if (code == null && !hibernated && w.mode === 'headless') alive = Boolean(groupAlive(w.pid));
+    }
+    if (alive) {
+      // The pid came back: forget the miss so a later lapse starts over.
+      if (missingTracker && missingTracker.has(w.id)) missingTracker.delete(w.id);
+      if (w.missingSince) {
+        if (typeof updateStatus === 'function') updateStatus(w.id, { missingSince: null }, { now });
+      }
+      continue;
     }
     const stopped = code === 0 || code === 129 || code === 130 || code === 143;
+    // With no exit evidence, one bad sample must not kill a live row: a working
+    // worker has to be missing twice in a row before it is marked failed.
+    if (!hibernated && code == null && !stopped) {
+      const prior = w.missingSince || (missingTracker ? missingTracker.get(w.id) : null) || null;
+      if (prior == null) {
+        const since = new Date(now).toISOString();
+        if (missingTracker) missingTracker.set(w.id, since);
+        if (typeof updateStatus === 'function') updateStatus(w.id, { missingSince: since }, { now });
+        continue;
+      }
+    }
+    if (missingTracker) missingTracker.delete(w.id);
     const next = stopped && !hibernated ? 'done' : 'failed';
     if (typeof updateStatus === 'function') {
       updateStatus(w.id, {
         state: next,
         exitCode: code,
+        missingSince: null,
         ...(hibernated ? {
           hibernated: false,
           rssKb: null,
@@ -209,6 +247,7 @@ function reconcileDeadWorkers({
       }, { now });
     }
     reconciled.push(w.id);
+    runner.recordExitOutcome(w, { state: next, exitCode: code, now, ledgerFile });
     try {
       const event = next === 'done' ? 'worker.done' : 'worker.failed';
       Promise.resolve(dispatchWakeup(event, { ...w, state: next }, { now })).catch(() => {});
@@ -239,6 +278,7 @@ async function sweepT3Workers({
   statusFn = t3.threadStatus,
   statusCache = null,
   dispatchWakeup = wakeup.dispatchWakeup,
+  ledgerFile = null,
 } = {}) {
   const changed = [];
   for (const w of workers) {
@@ -259,6 +299,9 @@ async function sweepT3Workers({
     }
     if (typeof updateStatus === 'function') updateStatus(w.id, { state: next, rssKb: next === 'working' ? undefined : 0 }, { now });
     changed.push({ id: w.id, state: next });
+    if (next === 'done' || next === 'failed') {
+      runner.recordExitOutcome(w, { state: next, t3Status: st.status, now, ledgerFile });
+    }
     const event = next === 'done' ? 'worker.done' : next === 'failed' ? 'worker.failed' : 'worker.blocked';
     try {
       emit(event, {
@@ -286,32 +329,33 @@ async function sweepT3Workers({
 // ---- task lifecycle --------------------------------------------------------
 
 // A finished registry worker carries the task id. Mirror a terminal state into
-// tasks.json so a dependency chain can advance; a failed worker blocks its
-// dependants instead of leaving them ready.
+// tasks.json: a clean exit waits in `review`, a failed worker blocks its task.
+// Either way dependants stay unready until `tasks accept` writes `done`.
 function syncTaskOutcomes(workers = [], options = {}) {
   const tasks = options.tasks || require('./tasks');
   const file = options.tasksFile || process.env.ROOSTR_TASKS_FILE
     || tasks.taskFile(options.cwd || process.cwd());
-  let raw;
+  const finished = workers.filter((w) => w && w.id && (w.state === 'done' || w.state === 'failed'));
+  if (!finished.length) return [];
+  let changed = [];
+  const apply = (raw) => {
+    changed = [];
+    for (const w of finished) {
+      const row = (raw.tasks || []).find((t) => t && t.id === w.id);
+      // Only a working task takes its worker's exit. A rejected task is pending
+      // again and a reviewed one is settled: an old exit must not move either.
+      if (!row || row.status !== 'working') continue;
+      row.status = w.state === 'done' ? 'review' : 'blocked';
+      changed.push({ id: w.id, status: row.status });
+    }
+    return changed.length > 0;
+  };
   try {
-    raw = tasks.load(file);
+    // Look first without the lock, so a tick with nothing to do takes none.
+    if (!apply(tasks.load(file))) return [];
+    state.updateTaskFile(file, apply);
   } catch {
     return [];
-  }
-  const changed = [];
-  for (const w of workers) {
-    if (!w || !w.id || (w.state !== 'done' && w.state !== 'failed')) continue;
-    const row = (raw.tasks || []).find((t) => t && t.id === w.id);
-    if (!row || row.status === 'done' || row.status === 'blocked') continue;
-    row.status = w.state === 'done' ? 'done' : 'blocked';
-    changed.push({ id: w.id, status: row.status });
-  }
-  if (changed.length) {
-    try {
-      state.writeJson(file, raw);
-    } catch {
-      return [];
-    }
   }
   return changed;
 }
@@ -354,6 +398,7 @@ async function sweepT3Questions({
   statusFn = t3.threadStatus,
   statusCache = null,
   dispatchWakeup = wakeup.dispatchWakeup,
+  ledgerFile = null,
 } = {}) {
   const created = [];
   const answered = [];
@@ -462,12 +507,16 @@ async function sweepT3Questions({
           }
         }
         if (mirror || wantsReset) {
+          const nextState = t3State(st.status, false);
           patch(w.id, {
             pendingApprovalId: null,
-            state: t3State(st.status, false),
+            state: nextState,
             hibernated: false,
             rssKb: undefined,
           }, { now });
+          if (nextState === 'done' || nextState === 'failed') {
+            runner.recordExitOutcome(w, { state: nextState, t3Status: st.status, now, ledgerFile });
+          }
         }
       }
     } catch {
@@ -584,7 +633,8 @@ function reapIdle(options = {}) {
   const gov = options.governor || governor;
   const now = typeof options.now === 'number' ? options.now : Date.now();
   const workers = Array.isArray(options.workers) ? options.workers : [];
-  const thresholdMs = Number.isFinite(options.idleMinutes) ? options.idleMinutes * 60 * 1000 : undefined;
+  const idleMinutes = Number.isFinite(options.idleMinutes) ? options.idleMinutes : gov.configured().idleReapMinutes;
+  const thresholdMs = Number.isFinite(idleMinutes) ? idleMinutes * 60 * 1000 : undefined;
   const panes = workers.filter((w) => w && (w.state === 'idle' || w.state === 'done')).map(workerToPane);
   const statusMap = {};
   for (const p of panes) statusMap[p.pane_id] = { status: p.agent_status, since: p.status_since };
@@ -594,19 +644,34 @@ function reapIdle(options = {}) {
   for (const pane of idle) {
     const w = workers.find((x) => x.id === pane.pane_id);
     if (!w) continue;
+    const wasDone = w.state === 'done';
+    const baseReg = options.registry || registry;
+    // governor.reapWorker marks every reaped worker failed; keep done workers
+    // done so a finished run that is later reaped never turns into a failure.
+    const reapReg = wasDone && baseReg && typeof baseReg.updateStatus === 'function'
+      ? { ...baseReg, updateStatus: (id, patch, opts) => baseReg.updateStatus(id, { ...patch, state: 'done' }, opts) }
+      : options.registry;
     const res = gov.reapWorker({
       id: w.id,
       pid: w.pid,
       command: w.command,
       record: w,
       processTable: options.table,
-      registry: options.registry,
+      registry: reapReg,
       registryDir: options.registryDir,
       now,
       killImpl: options.killImpl,
     });
-    if (res && res.killed) reaped.push(w.id);
-    else skipped.push({ id: w.id, reason: (res && res.reason) || 'not reaped' });
+    if (res && res.killed) {
+      reaped.push(w.id);
+      if (wasDone) {
+        runner.recordExitOutcome(w, { state: 'done', exitCode: w.exitCode, late: true, now, ledgerFile: options.ledgerFile || null });
+      } else {
+        runner.recordExitOutcome(w, { state: 'failed', killed: true, now, ledgerFile: options.ledgerFile || null });
+      }
+    } else {
+      skipped.push({ id: w.id, reason: (res && res.reason) || 'not reaped' });
+    }
   }
   return { reaped, skipped, idle: idle.map((p) => p.pane_id) };
 }
@@ -653,14 +718,30 @@ async function runCycle(options = {}) {
     : (id, patch) => registry.updateStatus(id, patch, regOpts);
 
   const memory = sampleHostMemory(options);
-  const workerRss = sampleWorkerRss({ workers, table: processTable });
-  const reconciled = reconcileDeadWorkers({ workers, table: processTable, updateStatus, now });
+  const processAlive = typeof options.processAlive === 'function' ? options.processAlive : isPidAlive;
+  const workerRss = sampleWorkerRss({ workers, table: processTable, processAlive });
+  const reconciled = reconcileDeadWorkers({
+    workers,
+    table: processTable,
+    updateStatus,
+    now,
+    processAlive,
+    missingTracker: options.missingTracker || null,
+    ledgerFile: options.ledgerFile || null,
+  });
   const outcomeChanged = syncTaskOutcomes(
     registry.listWorkers(regOpts),
     { now, tasks: options.tasks, tasksFile: options.tasksFile }
   );
   const t3Status = new Map();
-  const t3Changed = await sweepT3Workers({ workers, updateStatus, now, statusFn: options.threadStatus, statusCache: t3Status });
+  const t3Changed = await sweepT3Workers({
+    workers,
+    updateStatus,
+    now,
+    statusFn: options.threadStatus,
+    statusCache: t3Status,
+    ledgerFile: options.ledgerFile || null,
+  });
   const t3Approvals = await sweepT3Questions({
     workers,
     updateStatus,
@@ -669,6 +750,7 @@ async function runCycle(options = {}) {
     statusCache: t3Status,
     approvalsApi: options.approvals,
     approvalsOptions: options.approvalsOptions || (options.dir ? { dir: options.dir } : {}),
+    ledgerFile: options.ledgerFile || null,
   });
   const archived = archiveStaleT3({
     workers,
@@ -679,16 +761,22 @@ async function runCycle(options = {}) {
     approvals: options.approvals,
     approvalsOptions: options.approvalsOptions || (options.dir ? { dir: options.dir } : {}),
   });
-  const reaped = reapIdle({
-    workers,
-    table: processTable,
-    now,
-    idleMinutes: options.idleMinutes,
-    registry: options.registry,
-    registryDir: options.registryDir,
-    governor: options.governor,
-    killImpl: options.killImpl,
-  });
+  // Reaping kills a process after the governor confirms its pid against the
+  // live table. Without a trusted table there is nothing to confirm against, so
+  // a bad `ps` sample skips the reaper instead of signalling blind.
+  const reaped = ram.tableUsable(processTable)
+    ? reapIdle({
+      workers,
+      table: processTable,
+      now,
+      idleMinutes: options.idleMinutes,
+      registry: options.registry,
+      registryDir: options.registryDir,
+      governor: options.governor,
+      killImpl: options.killImpl,
+      ledgerFile: options.ledgerFile || null,
+    })
+    : { reaped: [], skipped: [], idle: [] };
   const expired = expireApprovals(options, now);
   // Let any timeout-triggered resume land before the tick is broadcast, so the
   // board never shows a decided approval next to a still-parked row.
@@ -772,11 +860,60 @@ function cleanupFiles(options = {}) {
   }
 }
 
-// Bind the socket, write the pid file, and return a handle the caller drives.
-// `runOnce()` performs a single cycle; `stop()` tears everything down.
+// In-process guard for the single-instance lock: the same pid can start a
+// second server in tests (or by accident) without the pid file distinguishing
+// it. Keyed by the resolved pid-file path.
+const SERVE_LOCKS = new Set();
+
+function lockKey(options = {}) {
+  return path.resolve(pidFile(options));
+}
+
+// Single-instance lock under the state dir: the pid file is the lock. A live
+// holder refuses the start; a stale pid file is replaced. The in-process Set
+// closes the window between the liveness check and the socket bind for a second
+// start inside one process.
+function acquireDaemonLock(options = {}) {
+  const key = lockKey(options);
+  if (SERVE_LOCKS.has(key)) {
+    const held = readPidDoc(options);
+    return { ok: false, pid: held && held.pid != null ? held.pid : process.pid, file: pidFile(options) };
+  }
+  const doc = readPidDoc(options);
+  const holder = doc && Number.isInteger(Number(doc.pid)) ? Number(doc.pid) : null;
+  if (holder != null && holder !== process.pid && isPidAlive(holder, options.killImpl || undefined)) {
+    return { ok: false, pid: holder, file: pidFile(options) };
+  }
+  const file = pidFile(options);
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  state.writeJson(file, { pid: process.pid, socket: socketPath(options), startedAt: new Date().toISOString() });
+  try {
+    fs.chmodSync(file, 0o600);
+  } catch {
+    // Non-POSIX filesystems have no modes.
+  }
+  SERVE_LOCKS.add(key);
+  return { ok: true, file };
+}
+
+function releaseDaemonLock(options = {}) {
+  SERVE_LOCKS.delete(lockKey(options));
+  cleanupFiles(options);
+}
+
+// Bind the socket, take the single-instance lock, and return a handle the
+// caller drives. `runOnce()` performs a single cycle; `stop()` tears everything
+// down.
 async function startServer(options = {}) {
   const sock = socketPath(options);
   const pid = pidFile(options);
+  const lock = acquireDaemonLock(options);
+  if (!lock.ok) {
+    const err = new Error(`another roostrd instance is already running for ${pid} (pid ${lock.pid})`);
+    err.code = 'ROOSTR_DAEMON_LOCKED';
+    err.pid = lock.pid;
+    throw err;
+  }
   fs.mkdirSync(path.dirname(sock), { recursive: true, mode: 0o700 });
   try {
     if (fs.existsSync(sock)) fs.unlinkSync(sock);
@@ -784,31 +921,33 @@ async function startServer(options = {}) {
     // A stale socket will be replaced by listen() anyway.
   }
   const ctl = createServer(options);
-  await new Promise((resolve, reject) => {
-    const onError = (err) => {
-      ctl.server.off('listening', onListening);
-      reject(err);
-    };
-    const onListening = () => {
-      ctl.server.off('error', onError);
-      resolve();
-    };
-    ctl.server.once('error', onError);
-    ctl.server.once('listening', onListening);
-    ctl.server.listen(sock);
-  });
+  try {
+    await new Promise((resolve, reject) => {
+      const onError = (err) => {
+        ctl.server.off('listening', onListening);
+        reject(err);
+      };
+      const onListening = () => {
+        ctl.server.off('error', onError);
+        resolve();
+      };
+      ctl.server.once('error', onError);
+      ctl.server.once('listening', onListening);
+      ctl.server.listen(sock);
+    });
+  } catch (err) {
+    // Do not leave a pid file claiming a daemon that never bound.
+    releaseDaemonLock(options);
+    throw err;
+  }
   try {
     fs.chmodSync(sock, 0o600);
   } catch {
     // Non-POSIX filesystems have no modes.
   }
-  state.writeJson(pid, { pid: process.pid, socket: sock, startedAt: new Date().toISOString() });
-  try {
-    fs.chmodSync(pid, 0o600);
-  } catch {
-    // Non-POSIX filesystems have no modes.
-  }
 
+  // The reconcile miss count must survive between ticks of this daemon.
+  const missingTracker = new Map();
   let timer = null;
   const handle = {
     socket: sock,
@@ -816,7 +955,7 @@ async function startServer(options = {}) {
     server: ctl.server,
     broadcast: ctl.broadcast,
     clients: ctl.clients,
-    runOnce: () => runCycle({ ...options, broadcast: ctl.broadcast }),
+    runOnce: () => runCycle({ ...options, missingTracker, broadcast: ctl.broadcast }),
     setTimer(t) {
       if (timer) clearInterval(timer);
       timer = t;
@@ -826,7 +965,7 @@ async function startServer(options = {}) {
       if (timer) clearInterval(timer);
       timer = null;
       await ctl.close();
-      cleanupFiles(options);
+      releaseDaemonLock(options);
     },
   };
   return handle;
@@ -941,7 +1080,12 @@ async function main(argv = [], deps = {}) {
   }
 
   if (sub === 'serve') {
-    await serve({ ...options, ...(deps.tickMs ? { tickMs: deps.tickMs } : {}) });
+    try {
+      await serve({ ...options, ...(deps.tickMs ? { tickMs: deps.tickMs } : {}) });
+    } catch (err) {
+      stderr.write(`roostr daemon serve: ${(err && err.message) || String(err)}\n`);
+      return 1;
+    }
     return 0;
   }
 

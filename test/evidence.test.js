@@ -23,6 +23,16 @@ test('evidence: normalizeModel folds built-in and custom aliases while preservin
   assert.equal(evidence.normalizeModel(null), 'unknown');
 });
 
+test('evidence: tool is what ran, never the recommendation', () => {
+  const rows = evidence.rowsFromEntries([
+    { event: 'spawn', runId: 'r-no-tool', recommendedTool: 'claude', effort: 'max' },
+    { event: 'outcome', runId: 'r-no-tool', outcome: 'pass' },
+  ]);
+  assert.equal(rows[0].tool, 'unknown');
+  assert.equal(rows[0].effort, 'max');
+  assert.equal(rows[0].tier, 'reasoning');
+});
+
 test('evidence: isFirstTryPass requires pass outcome and zero rework', () => {
   assert.equal(evidence.isFirstTryPass({ outcome: 'pass', rework: 0 }), true);
   assert.equal(evidence.isFirstTryPass({ outcome: 'pass' }), true);
@@ -176,4 +186,56 @@ test('evidence: analytics analyzeByModel uses isFirstTryPass (excludes rework > 
   assert.equal(result[0].model, 'explabs/deepseek-v4.1-flash-1017');
   assert.equal(result[0].runs, 2);
   assert.equal(result[0].first_try_pass_rate, 50);
+});
+
+test('evidence: later outcome wins at the same label level while lower never replaces higher', () => {
+  const warnings = [];
+  const baseSpawn = {
+    event: 'spawn',
+    at: '2026-12-08T00:00:00Z',
+    kind: 'feature',
+    tool: 'claude',
+    model: 'm1',
+    effort: 'low',
+  };
+
+  // L1 pass then L1 fail -> later fail wins.
+  const l1PassThenFail = evidence.rowsFromEntries([
+    { ...baseSpawn, runId: 'r-l1' },
+    { event: 'outcome', runId: 'r-l1', stage: 'verify', label: 'L1', outcome: 'pass', rework: 0 },
+    { event: 'outcome', runId: 'r-l1', stage: 'verify', label: 'L1', outcome: 'fail', rework: 0 },
+  ], { onWarn: (m) => warnings.push(m) });
+  assert.equal(l1PassThenFail.length, 1);
+  assert.equal(l1PassThenFail[0].label, 'L1');
+  assert.equal(l1PassThenFail[0].outcome, 'fail');
+  assert.equal(l1PassThenFail[0].firstTryPass, false);
+
+  // L2 pass then L2 fail -> later fail wins; a subsequent L1 pass cannot downgrade L2.
+  const l2PassThenFail = evidence.rowsFromEntries([
+    { ...baseSpawn, runId: 'r-l2' },
+    { event: 'outcome', runId: 'r-l2', stage: 'review', label: 'L2', outcome: 'pass', rework: 0 },
+    { event: 'outcome', runId: 'r-l2', stage: 'review', label: 'L2', outcome: 'fail', rework: 1 },
+    { event: 'outcome', runId: 'r-l2', stage: 'verify', label: 'L1', outcome: 'pass', rework: 0 },
+  ], { onWarn: (m) => warnings.push(m) });
+  assert.equal(l2PassThenFail.length, 1);
+  assert.equal(l2PassThenFail[0].label, 'L2');
+  assert.equal(l2PassThenFail[0].outcome, 'fail');
+  assert.equal(l2PassThenFail[0].rework, 1);
+
+  // L0 pass then L0 fail -> later fail wins; L3 pass then L3 fail -> later fail wins.
+  const l0AndL3 = evidence.rowsFromEntries([
+    { ...baseSpawn, runId: 'r-l0' },
+    { event: 'outcome', runId: 'r-l0', stage: 'exit', outcome: 'pass', rework: 0 },
+    { event: 'outcome', runId: 'r-l0', label: 'L0', outcome: 'fail', rework: 0 },
+    { ...baseSpawn, runId: 'r-l3' },
+    { event: 'outcome', runId: 'r-l3', label: 'L3', outcome: 'pass', rework: 0 },
+    { event: 'outcome', runId: 'r-l3', label: 'L3', outcome: 'fail', rework: 0 },
+    { event: 'outcome', runId: 'r-l3', label: 'L2', outcome: 'pass', rework: 0 },
+  ], { onWarn: (m) => warnings.push(m) });
+  assert.equal(l0AndL3.find((r) => r.runId === 'r-l0').outcome, 'fail');
+  assert.equal(l0AndL3.find((r) => r.runId === 'r-l3').label, 'L3');
+  assert.equal(l0AndL3.find((r) => r.runId === 'r-l3').outcome, 'fail');
+
+  // Equal-rank labelled updates do not emit duplicate-outcome warnings.
+  assert.deepEqual(warnings, []);
 });

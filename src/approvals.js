@@ -17,8 +17,11 @@
 //
 // Authority rules (see docs/roostr-standalone.md section 4):
 //   routine      passkey on any host, OR the Hermita resident-operator token when
-//                host === 'ovh'. Mac routine requires a human passkey.
+//                host === 'ovh'. Mac routine requires a human passkey session.
 //   big-decision human passkey session only; a token is rejected with 403.
+// A "human passkey session" is actorAuth === 'passkey-session', which only the
+// dashboard sets after WebAuthn. A CLI or TUI passkey claim is refused with 403
+// wherever a session is required.
 //
 // Zero external dependencies (Node >= 22). Every write is atomic and mode 0600.
 
@@ -34,6 +37,7 @@ const t3 = require('./t3');
 const approvePolicy = require('./approve-policy');
 
 const DEFAULT_TTL_MS = 24 * 60 * 60 * 1000;
+const PLAN_MIN_TTL_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_WAIT_MS = 60 * 1000;
 // A resume must not fork a second client on a session the old process still
 // holds. Signal the stored pid, give it this long to leave, then spawn anyway.
@@ -46,6 +50,12 @@ const VALID_RISK_CLASSES = new Set(['routine', 'big-decision']);
 const VALID_STATUSES = new Set(['pending', 'approved', 'denied', 'denied-timeout', 'answered']);
 const VALID_DECISIONS = new Set(['approved', 'denied']);
 const VALID_AUTH_TYPES = new Set(['passkey', 'token']);
+// The only actorAuth value that stands for a verified WebAuthn session. The
+// dashboard sets it after its own passkey check. The CLI always records
+// `cli-passkey`, the TUI the same, and a passkey call that names nothing is an
+// unverified claim. None of those can decide where a human session is required.
+const PASSKEY_SESSION = 'passkey-session';
+const PASSKEY_UNVERIFIED = 'passkey-unverified';
 
 const DIR_ENV_NAMES = ['ROOSTR_STATE_DIR', 'CREW_BOARD_STATE_DIR'];
 
@@ -269,9 +279,19 @@ function normalizeContext(context) {
   return { summary: String(context) };
 }
 
+function isPlanContext(context) {
+  return isPlainObject(context) && context.kind === 'plan';
+}
+
+function isPlanApproval(item) {
+  return Boolean(item && isPlanContext(item.context));
+}
+
 function buildApproval(input = {}, now = Date.now()) {
   if (!isPlainObject(input)) throw new Error('createApproval requires an input object');
-  const riskClass = input.riskClass || 'routine';
+  // Approving a plan is always a big decision, so only a dashboard passkey
+  // session can decide it, whatever risk class the caller named.
+  const riskClass = isPlanContext(input.context) ? 'big-decision' : (input.riskClass || 'routine');
   if (!VALID_RISK_CLASSES.has(riskClass)) {
     const err = new Error(`Invalid riskClass: ${riskClass} (expected routine or big-decision)`);
     err.statusCode = 400;
@@ -282,7 +302,10 @@ function buildApproval(input = {}, now = Date.now()) {
     err.statusCode = 400;
     throw err;
   }
-  const ttlMs = Number(input.ttlMs) > 0 ? Number(input.ttlMs) : DEFAULT_TTL_MS;
+  let ttlMs = Number(input.ttlMs) > 0 ? Number(input.ttlMs) : DEFAULT_TTL_MS;
+  // A plan request waits for a person who may be away from the screen: it never
+  // expires in under 24 hours, whatever the caller asks for.
+  if (isPlanContext(input.context) && ttlMs < PLAN_MIN_TTL_MS) ttlMs = PLAN_MIN_TTL_MS;
   const host = String(input.host || 'ovh').toLowerCase();
   // argv is the command that runs; command is the human-readable string. When
   // only argv is given, it fills command so the record and the UI still read.
@@ -323,7 +346,111 @@ function createApproval(input = {}, options = {}) {
     saveApprovals(list, options);
   });
   approvalBus.emit('created', item);
+  startNotification(item, options);
   return item;
+}
+
+// --- push notification -----------------------------------------------------
+
+// In-flight sends keyed by approval id, so a short-lived CLI can await its own
+// send before exiting. A send never throws and never changes the approval.
+const pendingNotifications = new Map();
+
+// The notify settings for this state dir: an explicit `options.notifyConfig`
+// wins (tests), then the config.json beside an explicit state dir, then the
+// user's config. A read failure is "off".
+function notifyConfigFor(options = {}) {
+  if (Object.prototype.hasOwnProperty.call(options, 'notifyConfig')) return options.notifyConfig || null;
+  try {
+    const config = require('./config');
+    if (options.dir) return config.loadRaw(path.join(options.dir, 'config.json')).config.notify || null;
+    return config.loadConfig().config.notify || null;
+  } catch {
+    return null;
+  }
+}
+
+function startNotification(item, options = {}) {
+  if (!item || item.riskClass !== 'big-decision') return null;
+  const settings = notifyConfigFor(options);
+  const notify = require('./notify');
+  if (!notify.settings(settings)) return null;
+  const promise = notify.send(item, settings, options.notifyDeps || {})
+    .catch(() => ({ ok: false, error: 'send failed' }));
+  pendingNotifications.set(item.id, promise);
+  promise.finally(() => pendingNotifications.delete(item.id));
+  return promise;
+}
+
+// The send started for this approval, or null when none was started.
+function notificationFor(id) {
+  return pendingNotifications.get(id) || null;
+}
+
+// --- plan approvals ----------------------------------------------------------
+
+// The pending request for exactly this tasks file and plan hash, if any.
+function findPendingPlan(list, { tasksFile, planHash } = {}) {
+  return (Array.isArray(list) ? list : []).find((a) => a
+    && a.status === 'pending'
+    && isPlanApproval(a)
+    && a.context.tasksFile === tasksFile
+    && a.context.planHash === planHash) || null;
+}
+
+// File at most one pending plan request per tasks file and hash. A second call
+// returns the pending one with `created: false`.
+function createPlanApproval(input = {}, options = {}) {
+  const now = Number.isFinite(options.now) ? options.now : Date.now();
+  const ctx = isPlainObject(input.context) ? input.context : {};
+  if (ctx.kind !== 'plan' || typeof ctx.tasksFile !== 'string' || !path.isAbsolute(ctx.tasksFile)
+    || typeof ctx.planHash !== 'string' || !/^[0-9a-f]{64}$/.test(ctx.planHash)) {
+    const err = new Error('a plan approval needs context.kind "plan", an absolute tasksFile and a planHash');
+    err.statusCode = 400;
+    throw err;
+  }
+  const result = state.withFileLock(approvalsFile(options), () => {
+    const list = expireStaleApprovals(now, options);
+    const existing = findPendingPlan(list, ctx);
+    if (existing) return { approval: existing, created: false };
+    const item = buildApproval({ ...input, riskClass: 'big-decision' }, now);
+    list.push(item);
+    saveApprovals(list, options);
+    return { approval: item, created: true };
+  });
+  if (result.created) {
+    approvalBus.emit('created', result.approval);
+    startNotification(result.approval, options);
+  }
+  return result;
+}
+
+// Write the approval block into the tasks file after a decision. Only an
+// approved big-decision decided by a verified dashboard passkey session
+// writes; everything else records why it did not. `actorAuth` on the item is
+// what decideApproval resolved, so a caller cannot name itself a session
+// without going through resolvePasskeyAuth, and the CLI never passes one.
+// Runs inside decideApproval's lock on the approvals file, after the decision
+// fields are set and before they are saved, so nobody sees an approved plan
+// request without its outcome. Touches only the tasks file.
+function applyPlanDecision(item, deps = {}) {
+  if (!isPlanApproval(item) || item.status !== 'approved') return null;
+  let result;
+  if (item.riskClass !== 'big-decision' || item.authType !== 'passkey' || item.actorAuth !== PASSKEY_SESSION) {
+    result = { applied: false, reason: 'not decided by a verified dashboard passkey session' };
+  } else {
+    try {
+      const tasks = deps.tasks || require('./tasks');
+      result = tasks.applyPlanApproval(item.context, {
+        by: item.decidedBy, at: item.decidedAt, approvalId: item.id,
+      });
+    } catch (err) {
+      result = { applied: false, reason: `could not apply: ${err && err.message ? err.message : 'error'}` };
+    }
+  }
+  const planApply = { applied: result.applied === true, reason: result.reason || null, at: new Date().toISOString() };
+  item.planApply = planApply;
+  return planApply;
 }
 
 // Find the one pending approval that already mirrors a T3 question for this
@@ -394,18 +521,47 @@ function findTokenLabel(label, options = {}) {
   };
 }
 
-// Resolve whether a token caller may decide this approval.
-function assertAuthority(item, { authType, actor, actorRole, actorHostScope }) {
+// A big-decision, a routine approval off the primary host, and any risk class
+// this file does not know all need a human passkey session. A row without a
+// host was created on the primary host (createApproval defaults it to ovh).
+function requiresHumanSession(item) {
+  if (!item || item.riskClass !== 'routine') return true;
+  return String(item.host || 'ovh').toLowerCase() !== 'ovh';
+}
+
+// What a passkey caller actually proved. Only the exact dashboard marker is a
+// session; anything else, including nothing, is an unverified claim.
+function resolvePasskeyAuth(actorAuth) {
+  const value = actorAuth == null ? '' : String(actorAuth);
+  return value === PASSKEY_SESSION ? PASSKEY_SESSION : (value || PASSKEY_UNVERIFIED);
+}
+
+// Resolve whether a caller may decide this approval.
+function assertAuthority(item, { authType, actor, actorRole, actorHostScope, actorAuth }) {
   const type = String(authType || '');
   if (!VALID_AUTH_TYPES.has(type)) {
     const err = new Error(`unsupported authType: ${type || '(none)'}`);
     err.statusCode = 403;
     throw err;
   }
-  if (type === 'passkey') return;
+  if (type === 'passkey') {
+    const proved = resolvePasskeyAuth(actorAuth);
+    if (requiresHumanSession(item) && proved !== PASSKEY_SESSION) {
+      const what = item.riskClass === 'routine'
+        ? `routine approvals on host=${item.host}`
+        : `${item.riskClass} approvals`;
+      const err = new Error(
+        `${what} require a human passkey session from the dashboard; a ${proved} claim is not one`
+      );
+      err.statusCode = 403;
+      throw err;
+    }
+    return;
+  }
   // Token authority from here down.
-  if (item.riskClass === 'big-decision') {
-    const err = new Error('big-decision approvals require human passkey session');
+  // Any class other than routine, including one this file does not know.
+  if (item.riskClass !== 'routine') {
+    const err = new Error(`${item.riskClass} approvals require human passkey session`);
     err.statusCode = 403;
     throw err;
   }
@@ -467,7 +623,7 @@ function decideApproval({
       throw err;
     }
 
-    assertAuthority(found, { authType, actor, actorRole, actorHostScope });
+    assertAuthority(found, { authType, actor, actorRole, actorHostScope, actorAuth });
 
     found.status = decision;
     found.decidedAt = new Date(at).toISOString();
@@ -475,13 +631,18 @@ function decideApproval({
       actor || (authType === 'passkey' ? 'operator-passkey' : 'unknown')
     );
     // Keep the claimed authority on the object and in the log. A CLI passkey
-    // claim is an assertion, not a verified WebAuthn session, so it is named.
+    // claim is an assertion, not a verified WebAuthn session, so it is named,
+    // and a passkey call that names nothing is recorded as unverified.
     found.authType = String(authType);
-    found.actorAuth = String(actorAuth || (authType === 'passkey' ? 'passkey-session' : 'token'));
+    found.actorAuth = authType === 'passkey'
+      ? resolvePasskeyAuth(actorAuth)
+      : String(actorAuth || 'token');
     found.actorHostScope = actorHostScope ? String(actorHostScope) : null;
     found.decisionNote = note ? String(note) : null;
     if (grillSpecPath) found.grillSpecPath = String(grillSpecPath);
     if (auto === true) found.auto = true;
+    // A plan approval writes its block now, saved with the decision.
+    applyPlanDecision(found, deps);
     saveApprovals(list, options);
     return found;
   });
@@ -522,6 +683,9 @@ function markApprovalAnswered(id, { decidedBy = 't3', note, now } = {}, options 
 // If the worker behind this approval is hibernated, wake it up. Best-effort:
 // a resume failure must never undo or block the recorded decision.
 function maybeResumeAfterDecision(item, { options = {}, deps = {} } = {}) {
+  // A plan request has no worker behind it: the decision is applied to the
+  // tasks file, and nothing resumes.
+  if (isPlanApproval(item)) return null;
   let worker = null;
   try {
     worker = findWorkerForApproval(item, options);
@@ -707,6 +871,9 @@ async function stopStoredPid(worker, deps = {}) {
 function resumeSpawnOpts(approval, w, task, options = {}) {
   return {
     id: approval.agentId,
+    // The resumed process is the same run, so it keeps the run id it was
+    // spawned with (and the registry row keeps it too).
+    runId: (w && w.runId) || null,
     kind: (w && w.kind) || (isT3Question(approval) ? 't3' : 'opencode'),
     session: (w && w.session) || (approval.context && approval.context.threadId) || null,
     task,
@@ -717,6 +884,8 @@ function resumeSpawnOpts(approval, w, task, options = {}) {
     effort: (w && w.effort) || null,
     placement: (w && w.placement) || 'ovh',
     placementReason: (w && w.placementReason) || null,
+    // A hibernated worker was admitted once; waking it must not wait on load.
+    ungoverned: true,
     ...(w && w.remoteHost ? { remote: { sshHost: w.remoteHost } } : {}),
     registryFile: registryFile(options),
     logsDir: logsDir(options),
@@ -898,18 +1067,36 @@ function waitForApproval(id, timeoutMs = DEFAULT_WAIT_MS, options = {}) {
 // Cross-process wait (used by the CLI): poll the approvals file so a decision
 // made by the dashboard or another CLI is observed. Returns the approval once
 // it is no longer pending, or the still-pending approval at the deadline.
-function waitForApprovalFile(id, { timeoutMs = DEFAULT_WAIT_MS, pollMs = 1000, options = {} } = {}) {
+//
+// The budget is measured on the monotonic clock, so a wall-clock step (an NTP
+// correction, a container clock jump) can neither end the wait early and report
+// a pending approval as final nor stretch a 60s poll into minutes. `onPoll` is
+// called with the approval after every read (null when the id is gone), which
+// lets a caller act only once the cross-process wait is actually live instead
+// of racing it with a sleep.
+function waitForApprovalFile(id, {
+  timeoutMs = DEFAULT_WAIT_MS,
+  pollMs = 1000,
+  options = {},
+  onPoll,
+} = {}) {
   return new Promise((resolve) => {
-    const deadline = Date.now() + Math.max(0, timeoutMs);
+    const budgetMs = Number.isFinite(Number(timeoutMs)) ? Math.max(0, Number(timeoutMs)) : DEFAULT_WAIT_MS;
+    const deadline = process.hrtime.bigint() + BigInt(Math.round(budgetMs * 1e6));
     const interval = Math.max(20, Number(pollMs) || 1000);
+    const report = typeof onPoll === 'function' ? onPoll : null;
 
     const check = () => {
       const current = expireStaleApprovals(Date.now(), options).find((a) => a.id === id);
+      if (report) {
+        // A caller's watcher is observability only; it must never break the wait.
+        try { report(current); } catch { /* ignore */ }
+      }
       if (!current) {
         clearInterval(timer);
         return resolve(null);
       }
-      if (current.status !== 'pending' || Date.now() >= deadline) {
+      if (current.status !== 'pending' || process.hrtime.bigint() >= deadline) {
         clearInterval(timer);
         return resolve(current);
       }
@@ -1092,6 +1279,21 @@ async function cmdWait(args, deps, out, err) {
     return 0;
   };
 
+  // A plan request has no worker to park: poll, then report. Exit 0 only when
+  // it was approved and the block was written into the tasks file.
+  if (isPlanApproval(item)) {
+    const waitPlan = deps.waitForApprovalFile || waitForApprovalFile;
+    item = await waitPlan(id, { timeoutMs, pollMs, options }) || item;
+    if (item.status === 'pending') {
+      if (flags.json) out.write(`${JSON.stringify({ pending: true, id: item.id }, null, 2)}\n`);
+      else out.write(`PENDING ${item.id}: approve or deny it in the dashboard, then wait again\n`);
+      return 3;
+    }
+    if (flags.json) out.write(`${JSON.stringify(item, null, 2)}\n`);
+    else out.write(`${item.status} ${item.id}${item.planApply ? ` (plan ${item.planApply.applied ? 'approval written' : `not written: ${item.planApply.reason}`})` : ''}\n`);
+    return item.status === 'approved' && item.planApply && item.planApply.applied ? 0 : 2;
+  }
+
   // A big-decision never fast-polls: the heavy process exits immediately.
   if (item.riskClass === 'big-decision') return hibernate();
 
@@ -1217,17 +1419,43 @@ async function cmdList(args, deps, out, err) {
   return 0;
 }
 
+// Every spawn path marks its child with ROOSTR_WORKER=1. A marked process may
+// ask for a decision (request, wait) but never make one or widen the routine
+// policy. This is a guardrail against a worker deciding for itself by
+// accident, not a sandbox: a worker running as the same user can unset the
+// variable or edit the state files directly.
+function isWorkerEnv(env) {
+  return Boolean(env && env.ROOSTR_WORKER);
+}
+
+function refuseWorker(what, err) {
+  err.write(`roostr ${what}: refused inside a worker (ROOSTR_WORKER is set); a person must run it\n`);
+  return 4;
+}
+
 async function main(argv = [], deps = {}) {
   const out = deps.stdout || process.stdout;
   const err = deps.stderr || process.stderr;
   const args = Array.isArray(argv) ? argv : [];
   const sub = args[0] && !args[0].startsWith('-') ? args[0] : 'list';
   const rest = sub === 'list' ? args : args.slice(1);
+  const worker = isWorkerEnv(deps.env || process.env);
   if (sub === 'request') return cmdRequest(rest, deps, out, err);
   if (sub === 'wait') return cmdWait(rest, deps, out, err);
-  if (sub === 'decide') return cmdDecide(rest, deps, out, err);
+  if (sub === 'decide') {
+    if (worker) return refuseWorker('approval decide', err);
+    return cmdDecide(rest, deps, out, err);
+  }
   if (sub === 'list') return cmdList(rest, deps, out, err);
-  if (sub === 'policy') return approvePolicy.main(rest, deps);
+  if (sub === 'policy') {
+    // `add` and `enable` widen what clears without a human; `list`, `remove`
+    // and `disable` only read or narrow it.
+    const policySub = rest[0] && !rest[0].startsWith('-') ? rest[0] : 'list';
+    if (worker && (policySub === 'add' || policySub === 'enable')) {
+      return refuseWorker(`approval policy ${policySub}`, err);
+    }
+    return approvePolicy.main(rest, deps);
+  }
   err.write(`roostr approval: unknown subcommand ${sub}\n${USAGE}\n`);
   return 2;
 }
@@ -1253,8 +1481,17 @@ module.exports = {
   createApproval,
   createT3Approval,
   findPendingT3Mirror,
+  PLAN_MIN_TTL_MS,
+  createPlanApproval,
+  findPendingPlan,
+  isPlanApproval,
+  applyPlanDecision,
+  notificationFor,
   updateApproval,
   decideApproval,
+  PASSKEY_SESSION,
+  requiresHumanSession,
+  isWorkerEnv,
   markApprovalAnswered,
   waitForApproval,
   waitForApprovalFile,
